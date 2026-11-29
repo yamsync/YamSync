@@ -19,18 +19,21 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
-enum class BackgroundPattern(val key: String, val title: String, internal val tileSize: Int) {
+enum class BackgroundPattern(
+    val key: String,
+    val title: String,
+    internal val tileSize: Int,
+    internal val artwork: BackgroundArtwork? = null,
+) {
     Plain("plain", "Однотонный", 0),
     Music("music", "Музыкальные значки", 144),
     Dots("dots", "Точки", 72),
@@ -43,6 +46,13 @@ enum class BackgroundPattern(val key: String, val title: String, internal val ti
     Diamonds("diamonds", "Ромбы", 96),
     Contours("contours", "Контуры", 224),
     VinylGrooves("vinyl_grooves", "Виниловые дуги", 240),
+    LilacSketches("lilac_sketches", "Сиреневые зарисовки", 300, BackgroundArtwork("sketches.png")),
+    Cats("cats", "Коты", 288, BackgroundArtwork("cats.png")),
+    ColorDoodles("color_doodles", "Цветные значки", 320, BackgroundArtwork("color_doodles.png", Color(0xFF536883))),
+    Instruments("instruments", "Инструменты", 320, BackgroundArtwork("instruments.png")),
+    DarkFoliage("dark_foliage", "Тёмная листва", 0, BackgroundArtwork("foliage.jpg")),
+    TealGeometry("teal_geometry", "Бирюзовая геометрия", 320, BackgroundArtwork("geometry.png", Color(0xFF16736F))),
+    MicroDoodles("micro_doodles", "Бирюзовые рисунки", 240, BackgroundArtwork("petrol_doodles.png", Color(0xFF16736F))),
     CustomImage("custom_image", "Своё изображение", 0);
 
     companion object {
@@ -68,24 +78,9 @@ internal fun Modifier.backgroundPattern(
 ): Modifier {
     if (pattern == BackgroundPattern.Plain) return this
     if (pattern == BackgroundPattern.CustomImage) {
-        if (image == null) return this
-        val opacity = if (preview) 1f else 0.25f
-        return drawWithCache {
-            // Crop to the measured bounds so a wallpaper cannot resize the content it decorates.
-            val painter = BitmapPainter(image)
-            val factor = maxOf(size.width / image.width, size.height / image.height)
-            val paintedSize = Size(image.width * factor, image.height * factor)
-            val left = (size.width - paintedSize.width) / 2f
-            val top = (size.height - paintedSize.height) / 2f
-            onDrawBehind {
-                clipRect {
-                    translate(left, top) {
-                        with(painter) { draw(paintedSize, alpha = opacity) }
-                    }
-                }
-            }
-        }
+        return if (image == null) this else croppedWallpaper(image, if (preview) 1f else 0.25f)
     }
+    if (pattern.artwork != null) return artworkWallpaper(pattern, preview)
     val ink = MaterialTheme.colorScheme.onBackground.copy(alpha = if (preview) 0.21f else 0.09f)
     return drawWithCache {
         // Rasterize one repeat per draw cache. A shader covers the screen without looping over tiles.
@@ -107,7 +102,10 @@ private const val PatternSize = 96f
 private fun DrawScope.drawTile(pattern: BackgroundPattern, ink: Color) {
     val outline = Stroke(width = 0.85f)
     when (pattern) {
-        BackgroundPattern.Plain, BackgroundPattern.CustomImage -> Unit
+        BackgroundPattern.Plain, BackgroundPattern.CustomImage,
+        BackgroundPattern.LilacSketches, BackgroundPattern.Cats, BackgroundPattern.ColorDoodles,
+        BackgroundPattern.Instruments, BackgroundPattern.DarkFoliage, BackgroundPattern.TealGeometry,
+        BackgroundPattern.MicroDoodles -> Unit
         BackgroundPattern.Music -> drawMusicTile(ink)
         BackgroundPattern.Dots -> {
             for (row in 0..3) for (column in 0..3) {
