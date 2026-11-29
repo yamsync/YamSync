@@ -52,7 +52,7 @@ enum class BackgroundPattern(
     Instruments("instruments", "Инструменты", 320, BackgroundArtwork("instruments.png")),
     DarkFoliage("dark_foliage", "Тёмная листва", 0, BackgroundArtwork("foliage.jpg")),
     TealGeometry("teal_geometry", "Бирюзовая геометрия", 320, BackgroundArtwork("geometry.png", Color(0xFF16736F))),
-    MicroDoodles("micro_doodles", "Бирюзовые рисунки", 240, BackgroundArtwork("petrol_doodles.png", Color(0xFF16736F))),
+    MicroDoodles("micro_doodles", "Бирюзовые рисунки", 480, BackgroundArtwork("petrol_doodles.png", Color(0xFF16736F))),
     CustomImage("custom_image", "Своё изображение", 0);
 
     companion object {
