@@ -373,7 +373,8 @@ private fun HomeListSurface(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceContainerLow,
+        color = wallpaperPanelColor(colors.surfaceContainerLow),
+        contentColor = colors.onSurface,
         border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
     ) {
         Column(content = content)
@@ -662,7 +663,8 @@ private fun ChartShowcaseCard(chart: ChartCollection, onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand),
         shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceContainerLow,
+        color = wallpaperPanelColor(colors.surfaceContainerLow),
+        contentColor = colors.onSurface,
         border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f))
     ) {
         Row(

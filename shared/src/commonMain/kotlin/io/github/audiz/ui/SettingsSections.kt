@@ -34,6 +34,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -71,7 +72,14 @@ internal enum class SettingsBlock {
             Crossfade -> CrossfadeSettings(state, actions)
             DownloadQuality -> DownloadQualitySettings(state, actions)
             Theme -> ThemeSettings(state, actions)
-            Background -> BackgroundPatternSettings(state.backgroundPattern, actions.onSaveBackgroundPattern)
+            Background -> BackgroundPatternSettings(
+                selectedPattern = state.backgroundPattern,
+                image = state.customWallpaper,
+                importing = state.isWallpaperImporting,
+                importError = state.wallpaperImportError,
+                onUpload = actions.onChooseWallpaper,
+                onSelect = actions.onSaveBackgroundPattern,
+            )
             InterfaceMode -> InterfaceModeSettings(state, actions)
             DownloadFolder -> DownloadFolderSettings(state, actions)
             YandexAccount -> YandexAccountSettings(state, actions)
@@ -363,11 +371,34 @@ private fun ThemeSettings(state: SettingsState, actions: SettingsActions) {
 @Composable
 internal fun BackgroundPatternSettings(
     selectedPattern: BackgroundPattern,
+    image: ImageBitmap? = null,
+    importing: Boolean = false,
+    importError: String? = null,
+    onUpload: () -> Unit = {},
     onSelect: (BackgroundPattern) -> Unit,
 ) {
     Text("Фон", style = MaterialTheme.typography.labelLarge)
     Spacer(Modifier.height(8.dp))
-    BoxWithConstraints(Modifier.fillMaxWidth().widthIn(max = 720.dp)) {
+    OutlinedButton(
+        onClick = onUpload,
+        enabled = !importing,
+        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+    ) {
+        Text(
+            when {
+                importing -> "Загрузка изображения…"
+                image == null -> "Загрузить своё изображение"
+                else -> "Заменить изображение"
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    importError?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+    Spacer(Modifier.height(8.dp))
+    BoxWithConstraints(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
         val columns = when {
             maxWidth >= 580.dp -> 4
             maxWidth >= 420.dp -> 3
@@ -383,7 +414,8 @@ internal fun BackgroundPatternSettings(
             horizontalArrangement = Arrangement.spacedBy(gap),
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
-            for (pattern in BackgroundPattern.entries) {
+            val patterns = BackgroundPattern.entries.filter { it != BackgroundPattern.CustomImage || image != null }
+            for (pattern in patterns) {
                 val selected = pattern == selectedPattern
                 Column(
                     modifier = Modifier.weight(1f)
@@ -393,7 +425,7 @@ internal fun BackgroundPatternSettings(
                             color = if (selected) colors.primary else colors.outlineVariant,
                             shape = shape,
                         )
-                        .selectable(selected = selected, role = Role.RadioButton) { onSelect(pattern) }
+                        .selectable(selected = selected, enabled = !importing, role = Role.RadioButton) { onSelect(pattern) }
                         .pointerHoverIcon(PointerIcon.Hand)
                         .padding(5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -403,7 +435,7 @@ internal fun BackgroundPatternSettings(
                         modifier = Modifier.fillMaxWidth().height(60.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(colors.background)
-                            .backgroundPattern(pattern, preview = true),
+                            .backgroundPattern(pattern, preview = true, image = image),
                         contentAlignment = Alignment.TopEnd,
                     ) {
                         if (selected) {
@@ -423,6 +455,8 @@ internal fun BackgroundPatternSettings(
                     )
                 }
             }
+            val remaining = (columns - patterns.size % columns) % columns
+            repeat(remaining) { Spacer(Modifier.weight(1f)) }
         }
     }
 }

@@ -22,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -55,6 +56,9 @@ data class SettingsState(
     val waveLoopProtectionEnabled: Boolean = false,
     val waveLoopHistoryLimit: Int = RecentPlaybackHistory.MAX_TRACKS,
     val backgroundPattern: BackgroundPattern = BackgroundPattern.Plain,
+    val customWallpaper: ImageBitmap? = null,
+    val isWallpaperImporting: Boolean = false,
+    val wallpaperImportError: String? = null,
 )
 
 data class SettingsActions(
@@ -80,6 +84,7 @@ data class SettingsActions(
     val onToggleWaveLoopProtection: (Boolean) -> Unit = {},
     val onSaveWaveLoopHistoryLimit: (Int) -> Unit = {},
     val onSaveBackgroundPattern: (BackgroundPattern) -> Unit = {},
+    val onChooseWallpaper: () -> Unit = {},
 )
 
 @Composable
@@ -130,7 +135,7 @@ fun SettingsDialog(
 
         Surface(modifier = Modifier.fillMaxSize()) {
             BoxWithConstraints(
-                modifier = Modifier.fillMaxSize().backgroundPattern()
+                modifier = Modifier.fillMaxSize().appWallpaper()
                     .windowInsetsPadding(WindowInsets.safeDrawing)
             ) {
                 val horizontalPadding = if (maxWidth < 450.dp) 12.dp else 16.dp

@@ -58,7 +58,9 @@ import io.github.audiz.ui.LogsDialog
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.ui.LocalAiBlacklist
 import io.github.audiz.ui.LocalBackgroundPattern
-import io.github.audiz.ui.backgroundPattern
+import io.github.audiz.ui.LocalCustomWallpaper
+import io.github.audiz.ui.appWallpaper
+import androidx.compose.ui.graphics.Color
 import io.github.audiz.ui.PlayerBar
 import io.github.audiz.player.PlayerActions
 import io.github.audiz.ui.SettingsDialog
@@ -135,13 +137,14 @@ fun App() {
             searchViewModel.aiFilterMode != AiFilterMode.OFF
         },
         LocalBackgroundPattern provides searchViewModel.backgroundPattern,
+        LocalCustomWallpaper provides searchViewModel.customWallpaper,
     ) {
     MaterialTheme(colorScheme = colors) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
         ) {
-        BoxWithConstraints(Modifier.fillMaxSize().backgroundPattern()) {
+        BoxWithConstraints(Modifier.fillMaxSize().appWallpaper()) {
             val isLandscapeMobile = searchViewModel.uiMode == "mobile" &&
                 maxWidth >= 600.dp && maxWidth > maxHeight
 
@@ -579,6 +582,7 @@ fun App() {
 
             Box(modifier = Modifier.fillMaxSize().onGloballyPositioned { appTopInRoot = it.positionInRoot().y }) {
             Scaffold(
+                containerColor = Color.Transparent,
                 snackbarHost = { SnackbarHost(messageHost) },
                 bottomBar = {
                     if (!usesCompactFullPlayer) Column(
@@ -688,6 +692,7 @@ fun App() {
                 }
             }
 
+            val chooseWallpaper = rememberWallpaperPicker(searchViewModel::setCustomWallpaper)
             SettingsDialog(
                 visible = nav.settingsExpanded,
                 state = SettingsState(
@@ -696,6 +701,9 @@ fun App() {
                     appTheme = searchViewModel.appTheme,
                     accentColor = searchViewModel.accentColor,
                     backgroundPattern = searchViewModel.backgroundPattern,
+                    customWallpaper = searchViewModel.customWallpaper,
+                    isWallpaperImporting = searchViewModel.isWallpaperImporting,
+                    wallpaperImportError = searchViewModel.wallpaperImportError,
                     musicStoragePath = searchViewModel.musicStoragePath,
                     currentAccessToken = searchViewModel.currentAccessToken,
                     authStatusMessage = searchViewModel.authStatusMessage,
@@ -720,6 +728,7 @@ fun App() {
                     onSaveTheme = { searchViewModel.saveTheme(it) },
                     onSaveAccentColor = { searchViewModel.saveAccentColor(it) },
                     onSaveBackgroundPattern = searchViewModel::saveBackgroundPattern,
+                    onChooseWallpaper = chooseWallpaper,
                     onSaveMusicPath = { searchViewModel.saveMusicPath(it) },
                     onSaveToken = { token, onComplete -> searchViewModel.saveNewToken(token, onComplete) },
                     onClearAuthStatus = { searchViewModel.authStatusMessage = null },

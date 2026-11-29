@@ -34,7 +34,7 @@ fun UpNextDialog(viewModel: SearchViewModel, onOpenPlaylist: () -> Unit, onDismi
             val contentPadding = if (compact) 10.dp else 12.dp
             val narrowRows = maxWidth - contentPadding * 2 < 360.dp
             Card(Modifier.widthIn(max = 620.dp).fillMaxWidth().heightIn(max = maxHeight * 0.9f)) {
-                Column(Modifier.padding(contentPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.appWallpaper().padding(contentPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Далее · ${state.pending.size}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                         IconButton(onClick = onDismiss, modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)) {

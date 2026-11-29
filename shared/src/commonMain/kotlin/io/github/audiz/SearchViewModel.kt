@@ -8,6 +8,8 @@ import io.github.audiz.api.MusicRepository
 import io.github.audiz.addons.AiBlacklist
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.ui.BackgroundPattern
+import androidx.compose.ui.graphics.ImageBitmap
+import org.jetbrains.compose.resources.decodeToImageBitmap
 import io.github.audiz.addons.loadBundledAiBlacklist
 import io.github.audiz.models.YandexMusicResponse
 import io.github.audiz.models.SearchResult
@@ -294,15 +296,54 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     var backgroundPattern by mutableStateOf(BackgroundPattern.Plain)
         private set
+    var customWallpaper by mutableStateOf<ImageBitmap?>(null)
+        private set
+    var isWallpaperImporting by mutableStateOf(false)
+        private set
+    var wallpaperImportError by mutableStateOf<String?>(null)
+        private set
     private var backgroundPatternEdited = false
     private val backgroundPatternSaveLock = Mutex()
 
     fun saveBackgroundPattern(pattern: BackgroundPattern) {
+        if (isWallpaperImporting || (pattern == BackgroundPattern.CustomImage && customWallpaper == null)) return
+        wallpaperImportError = null
         backgroundPatternEdited = true
         backgroundPattern = pattern
         launchSafe {
             backgroundPatternSaveLock.withLock {
                 withContext(DispatcherIO) { saveAppConfig(AppConfigKeys.BACKGROUND_PATTERN, pattern.key) }
+            }
+        }
+    }
+
+    fun setCustomWallpaper(source: String) {
+        if (isWallpaperImporting) return
+        isWallpaperImporting = true
+        wallpaperImportError = null
+        launchSafe {
+            try {
+                backgroundPatternSaveLock.withLock {
+                    val image = withContext(DispatcherIO) {
+                        val bitmap = importCustomWallpaper(source)?.decodeToImageBitmap() ?: return@withContext null
+                        saveAppConfig(AppConfigKeys.BACKGROUND_PATTERN, BackgroundPattern.CustomImage.key)
+                        bitmap
+                    }
+                    if (image == null) {
+                        wallpaperImportError = "Не удалось открыть изображение"
+                    } else {
+                        backgroundPatternEdited = true
+                        customWallpaper = image
+                        backgroundPattern = BackgroundPattern.CustomImage
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                wallpaperImportError = "Не удалось загрузить изображение"
+                AppLogger.e("SearchViewModel", "Ошибка загрузки изображения фона", error)
+            } finally {
+                isWallpaperImporting = false
             }
         }
     }
@@ -1014,8 +1055,26 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     init {
         launchSafe {
-            val saved = withContext(DispatcherIO) { loadAppConfig(AppConfigKeys.BACKGROUND_PATTERN) }
-            if (!backgroundPatternEdited) backgroundPattern = BackgroundPattern.fromKey(saved)
+            backgroundPatternSaveLock.withLock {
+                val (saved, image) = withContext(DispatcherIO) {
+                    val pattern = BackgroundPattern.fromKey(loadAppConfig(AppConfigKeys.BACKGROUND_PATTERN))
+                    val image = try {
+                        loadCustomWallpaper()?.decodeToImageBitmap()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        AppLogger.e("SearchViewModel", "Ошибка чтения изображения фона", error)
+                        null
+                    }
+                    pattern to image
+                }
+                customWallpaper = image
+                if (!backgroundPatternEdited) {
+                    backgroundPattern = if (saved == BackgroundPattern.CustomImage && image == null) {
+                        BackgroundPattern.Plain
+                    } else saved
+                }
+            }
         }
         viewModelScope.launch {
             snapshotFlow { Triple(playerActionTrack(), playlistsVersion, downloadManager.downloadVersion) }

@@ -120,7 +120,7 @@ fun MobileMiniPlayerBar(
         )
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().appWallpaper(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
@@ -481,9 +481,7 @@ fun MobileFullPlayerSheet(
         color = MaterialTheme.colorScheme.surface
     ) {
         BoxWithConstraints(
-            modifier = Modifier.fillMaxSize().backgroundPattern().graphicsLayer {
-                translationX = trackDragOffsetX.floatValue
-            }
+            modifier = Modifier.fillMaxSize().appWallpaper(),
         ) {
             val isNarrow = maxWidth < 360.dp
             val isVeryNarrow = maxWidth < 300.dp
@@ -496,6 +494,7 @@ fun MobileFullPlayerSheet(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer { translationX = trackDragOffsetX.floatValue }
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(horizontal = horizontalPadding)
