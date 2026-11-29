@@ -481,7 +481,7 @@ fun MobileFullPlayerSheet(
         color = MaterialTheme.colorScheme.surface
     ) {
         BoxWithConstraints(
-            modifier = Modifier.fillMaxSize().graphicsLayer {
+            modifier = Modifier.fillMaxSize().backgroundPattern().graphicsLayer {
                 translationX = trackDragOffsetX.floatValue
             }
         ) {

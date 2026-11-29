@@ -57,6 +57,8 @@ import io.github.audiz.ui.AddToPlaylistDialog
 import io.github.audiz.ui.LogsDialog
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.ui.LocalAiBlacklist
+import io.github.audiz.ui.LocalBackgroundPattern
+import io.github.audiz.ui.backgroundPattern
 import io.github.audiz.ui.PlayerBar
 import io.github.audiz.player.PlayerActions
 import io.github.audiz.ui.SettingsDialog
@@ -131,14 +133,15 @@ fun App() {
     CompositionLocalProvider(
         LocalAiBlacklist provides searchViewModel.aiBlacklist.takeIf {
             searchViewModel.aiFilterMode != AiFilterMode.OFF
-        }
+        },
+        LocalBackgroundPattern provides searchViewModel.backgroundPattern,
     ) {
     MaterialTheme(colorScheme = colors) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
         ) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize().backgroundPattern()) {
             val isLandscapeMobile = searchViewModel.uiMode == "mobile" &&
                 maxWidth >= 600.dp && maxWidth > maxHeight
 
@@ -692,6 +695,7 @@ fun App() {
                     selectedQuality = searchViewModel.selectedQuality,
                     appTheme = searchViewModel.appTheme,
                     accentColor = searchViewModel.accentColor,
+                    backgroundPattern = searchViewModel.backgroundPattern,
                     musicStoragePath = searchViewModel.musicStoragePath,
                     currentAccessToken = searchViewModel.currentAccessToken,
                     authStatusMessage = searchViewModel.authStatusMessage,
@@ -715,6 +719,7 @@ fun App() {
                     onSaveQuality = { searchViewModel.saveQuality(it) },
                     onSaveTheme = { searchViewModel.saveTheme(it) },
                     onSaveAccentColor = { searchViewModel.saveAccentColor(it) },
+                    onSaveBackgroundPattern = searchViewModel::saveBackgroundPattern,
                     onSaveMusicPath = { searchViewModel.saveMusicPath(it) },
                     onSaveToken = { token, onComplete -> searchViewModel.saveNewToken(token, onComplete) },
                     onClearAuthStatus = { searchViewModel.authStatusMessage = null },

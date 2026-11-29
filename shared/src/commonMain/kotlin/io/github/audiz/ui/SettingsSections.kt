@@ -10,6 +10,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -51,6 +52,7 @@ internal enum class SettingsBlock {
     Crossfade,
     DownloadQuality,
     Theme,
+    Background,
     InterfaceMode,
     DownloadFolder,
     YandexAccount,
@@ -69,6 +71,7 @@ internal enum class SettingsBlock {
             Crossfade -> CrossfadeSettings(state, actions)
             DownloadQuality -> DownloadQualitySettings(state, actions)
             Theme -> ThemeSettings(state, actions)
+            Background -> BackgroundPatternSettings(state.backgroundPattern, actions.onSaveBackgroundPattern)
             InterfaceMode -> InterfaceModeSettings(state, actions)
             DownloadFolder -> DownloadFolderSettings(state, actions)
             YandexAccount -> YandexAccountSettings(state, actions)
@@ -351,6 +354,73 @@ private fun ThemeSettings(state: SettingsState, actions: SettingsActions) {
                         }
                     }
                     repeat(columns - rowItems.size) { Spacer(modifier = Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BackgroundPatternSettings(
+    selectedPattern: BackgroundPattern,
+    onSelect: (BackgroundPattern) -> Unit,
+) {
+    Text("Фон", style = MaterialTheme.typography.labelLarge)
+    Spacer(Modifier.height(8.dp))
+    BoxWithConstraints(Modifier.fillMaxWidth().widthIn(max = 720.dp)) {
+        val columns = when {
+            maxWidth >= 580.dp -> 4
+            maxWidth >= 420.dp -> 3
+            else -> 2
+        }
+        val gap = 8.dp
+        val colors = MaterialTheme.colorScheme
+        val shape = RoundedCornerShape(10.dp)
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            maxItemsInEachRow = columns,
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            for (pattern in BackgroundPattern.entries) {
+                val selected = pattern == selectedPattern
+                Column(
+                    modifier = Modifier.weight(1f)
+                        .clip(shape)
+                        .border(
+                            width = if (selected) 2.dp else 1.dp,
+                            color = if (selected) colors.primary else colors.outlineVariant,
+                            shape = shape,
+                        )
+                        .selectable(selected = selected, role = Role.RadioButton) { onSelect(pattern) }
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .padding(5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(60.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.background)
+                            .backgroundPattern(pattern, preview = true),
+                        contentAlignment = Alignment.TopEnd,
+                    ) {
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                modifier = Modifier.padding(4.dp).size(16.dp),
+                                tint = colors.primary,
+                            )
+                        }
+                    }
+                    Text(
+                        text = pattern.title,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

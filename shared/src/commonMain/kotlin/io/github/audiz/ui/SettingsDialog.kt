@@ -54,6 +54,7 @@ data class SettingsState(
     val aiBlacklistVersion: Int? = null,
     val waveLoopProtectionEnabled: Boolean = false,
     val waveLoopHistoryLimit: Int = RecentPlaybackHistory.MAX_TRACKS,
+    val backgroundPattern: BackgroundPattern = BackgroundPattern.Plain,
 )
 
 data class SettingsActions(
@@ -78,6 +79,7 @@ data class SettingsActions(
     val onSaveAiFilterMode: (AiFilterMode) -> Unit = {},
     val onToggleWaveLoopProtection: (Boolean) -> Unit = {},
     val onSaveWaveLoopHistoryLimit: (Int) -> Unit = {},
+    val onSaveBackgroundPattern: (BackgroundPattern) -> Unit = {},
 )
 
 @Composable
@@ -128,7 +130,8 @@ fun SettingsDialog(
 
         Surface(modifier = Modifier.fillMaxSize()) {
             BoxWithConstraints(
-                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+                modifier = Modifier.fillMaxSize().backgroundPattern()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
             ) {
                 val horizontalPadding = if (maxWidth < 450.dp) 12.dp else 16.dp
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -224,7 +227,7 @@ private enum class SettingsSection(
         "Загрузки", Icons.Filled.Download,
         listOf(SettingsBlock.DownloadQuality, SettingsBlock.RecordToDisk, SettingsBlock.DownloadFolder, SettingsBlock.Storage)
     ),
-    Appearance("Оформление", Icons.Filled.Palette, listOf(SettingsBlock.Theme, SettingsBlock.InterfaceMode)),
+    Appearance("Оформление", Icons.Filled.Palette, listOf(SettingsBlock.Theme, SettingsBlock.Background, SettingsBlock.InterfaceMode)),
     Account("Аккаунт Яндекса", Icons.Filled.PersonOutline, listOf(SettingsBlock.YandexAccount)),
     MyWave("Моя волна", Icons.Filled.Waves, listOf(SettingsBlock.WaveLoopProtection)),
     Addons("Дополнения", Icons.Filled.Extension, emptyList()),

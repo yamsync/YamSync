@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.addons.AiBlacklist
 import io.github.audiz.addons.AiFilterMode
+import io.github.audiz.ui.BackgroundPattern
 import io.github.audiz.addons.loadBundledAiBlacklist
 import io.github.audiz.models.YandexMusicResponse
 import io.github.audiz.models.SearchResult
@@ -290,6 +291,21 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     val accentColor: String
         get() = settingsManager.accentColor
+
+    var backgroundPattern by mutableStateOf(BackgroundPattern.Plain)
+        private set
+    private var backgroundPatternEdited = false
+    private val backgroundPatternSaveLock = Mutex()
+
+    fun saveBackgroundPattern(pattern: BackgroundPattern) {
+        backgroundPatternEdited = true
+        backgroundPattern = pattern
+        launchSafe {
+            backgroundPatternSaveLock.withLock {
+                withContext(DispatcherIO) { saveAppConfig(AppConfigKeys.BACKGROUND_PATTERN, pattern.key) }
+            }
+        }
+    }
 
     fun saveQuality(quality: String) {
         settingsManager.saveQuality(quality)
@@ -997,6 +1013,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     }
 
     init {
+        launchSafe {
+            val saved = withContext(DispatcherIO) { loadAppConfig(AppConfigKeys.BACKGROUND_PATTERN) }
+            if (!backgroundPatternEdited) backgroundPattern = BackgroundPattern.fromKey(saved)
+        }
         viewModelScope.launch {
             snapshotFlow { Triple(playerActionTrack(), playlistsVersion, downloadManager.downloadVersion) }
                 .collectLatest { (track) ->
