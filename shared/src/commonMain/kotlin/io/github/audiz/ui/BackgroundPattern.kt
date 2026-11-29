@@ -3,8 +3,11 @@ package io.github.audiz.ui
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.paint
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -22,6 +25,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
@@ -40,7 +45,8 @@ enum class BackgroundPattern(val key: String, val title: String, internal val ti
     Equalizer("equalizer", "Эквалайзер", 112),
     Diamonds("diamonds", "Ромбы", 96),
     Contours("contours", "Контуры", 224),
-    VinylGrooves("vinyl_grooves", "Виниловые дуги", 240);
+    VinylGrooves("vinyl_grooves", "Виниловые дуги", 240),
+    CustomImage("custom_image", "Своё изображение", 0);
 
     companion object {
         fun fromKey(key: String?): BackgroundPattern = entries.firstOrNull { it.key == key } ?: Plain
@@ -48,13 +54,32 @@ enum class BackgroundPattern(val key: String, val title: String, internal val ti
 }
 
 internal val LocalBackgroundPattern = compositionLocalOf { BackgroundPattern.Plain }
+internal val LocalCustomWallpaper = compositionLocalOf<ImageBitmap?> { null }
+
+@Composable
+internal fun wallpaperPanelColor(color: Color): Color =
+    if (LocalBackgroundPattern.current == BackgroundPattern.Plain) color else color.copy(alpha = 0.68f)
+
+@Composable
+internal fun Modifier.appWallpaper(): Modifier = backgroundPattern(image = LocalCustomWallpaper.current)
 
 @Composable
 internal fun Modifier.backgroundPattern(
     pattern: BackgroundPattern = LocalBackgroundPattern.current,
     preview: Boolean = false,
+    image: ImageBitmap? = null,
 ): Modifier {
     if (pattern == BackgroundPattern.Plain) return this
+    if (pattern == BackgroundPattern.CustomImage) {
+        if (image == null) return this
+        val painter = remember(image) { BitmapPainter(image) }
+        return clipToBounds().paint(
+            painter,
+            sizeToIntrinsics = false,
+            contentScale = ContentScale.Crop,
+            alpha = if (preview) 1f else 0.25f,
+        )
+    }
     val ink = MaterialTheme.colorScheme.onBackground.copy(alpha = if (preview) 0.21f else 0.09f)
     return drawWithCache {
         // Rasterize one repeat per draw cache. A shader covers the screen without looping over tiles.
@@ -76,7 +101,7 @@ private const val PatternSize = 96f
 private fun DrawScope.drawTile(pattern: BackgroundPattern, ink: Color) {
     val outline = Stroke(width = 0.85f)
     when (pattern) {
-        BackgroundPattern.Plain -> Unit
+        BackgroundPattern.Plain, BackgroundPattern.CustomImage -> Unit
         BackgroundPattern.Music -> drawMusicTile(ink)
         BackgroundPattern.Dots -> {
             for (row in 0..3) for (column in 0..3) {

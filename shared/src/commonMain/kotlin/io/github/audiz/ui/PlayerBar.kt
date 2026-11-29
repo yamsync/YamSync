@@ -77,7 +77,7 @@ fun DesktopPlayerBar(
             contentColor = MaterialTheme.colorScheme.onSurface
         )
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth().appWallpaper().padding(horizontal = 10.dp, vertical = 8.dp)) {
             val buttonSize = 28.dp
             val controlsInOneRow = maxWidth >= 248.dp
             val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)

@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
 import java.io.File
 
 actual val isPlatformPickerSupported: Boolean = true
@@ -90,6 +93,14 @@ actual fun launchAudioOrPlaylistFilePicker(onResult: (String?) -> Unit) {
     } else {
         onResult(null)
     }
+}
+
+@Composable
+internal actual fun rememberWallpaperPicker(onResult: (String) -> Unit): () -> Unit {
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { onResult(it.toString()) }
+    }
+    return { launcher.launch(arrayOf("image/*")) }
 }
 
 actual fun getPlatformPresetDirectories(): List<Pair<String, String>> {

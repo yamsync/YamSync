@@ -78,12 +78,12 @@ internal fun PlaylistTrackRow(
         .pointerHoverIcon(PointerIcon.Hand)
 
     Column(
-        modifier = Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+        modifier = Modifier.fillMaxWidth().clip(shape).background(wallpaperPanelColor(colors.surfaceContainerHigh))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(if (isActive) colors.primary.copy(alpha = 0.10f) else colors.surfaceContainerHigh)
+                .background(if (isActive) colors.primary.copy(alpha = 0.10f) else Color.Transparent)
                 .then(playbackModifier)
                 .padding(start = 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp)
                 .heightIn(min = 54.dp),

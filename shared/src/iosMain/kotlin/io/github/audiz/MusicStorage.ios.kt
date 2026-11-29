@@ -685,7 +685,7 @@ actual fun listFolderContents(folderPath: String, rootPath: String?): FolderList
     )
 }
 
-private fun NSData.toByteArray(): ByteArray {
+internal fun NSData.toByteArray(): ByteArray {
     val len = this.length.toInt()
     if (len <= 0) return ByteArray(0)
     val bytes = ByteArray(len)

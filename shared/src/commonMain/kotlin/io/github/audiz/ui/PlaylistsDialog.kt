@@ -65,6 +65,7 @@ fun PlaylistsDialog(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .appWallpaper()
                     .padding(14.dp)
             ) {
                 if (browsingFolderSource != null) {

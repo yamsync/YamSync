@@ -1,5 +1,6 @@
 package io.github.audiz
 
+import androidx.compose.runtime.Composable
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import javax.swing.JFileChooser
@@ -156,6 +157,12 @@ actual fun launchDirectoryPicker(onResult: (String?) -> Unit) {
 
 actual fun launchAudioOrPlaylistFilePicker(onResult: (String?) -> Unit) {
     onResult(pickAudioOrPlaylistFile())
+}
+
+@Composable
+internal actual fun rememberWallpaperPicker(onResult: (String) -> Unit): () -> Unit = {
+    val filter = FileNameExtensionFilter("Изображения (JPEG, PNG)", "jpg", "jpeg", "png")
+    pickFileSwing("Выберите изображение для фона", filter)?.let(onResult)
 }
 
 actual fun getPlatformPresetDirectories(): List<Pair<String, String>> {
@@ -546,7 +553,13 @@ private fun pickDirectorySwing(title: String): String? {
     }
 }
 
-private fun pickFileSwing(title: String): String? {
+private fun pickFileSwing(
+    title: String,
+    filter: FileNameExtensionFilter = FileNameExtensionFilter(
+        "Аудиофайлы и плейлисты (*.mp3, *.flac, *.m4a, *.wav, *.ogg, *.m3u, *.m3u8)",
+        "mp3", "flac", "m4a", "aac", "opus", "wav", "ogg", "m3u", "m3u8"
+    ),
+): String? {
     return try {
         try {
             UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName())
@@ -555,10 +568,6 @@ private fun pickFileSwing(title: String): String? {
         val chooser = JFileChooser().apply {
             dialogTitle = title
             fileSelectionMode = JFileChooser.FILES_ONLY
-            val filter = FileNameExtensionFilter(
-                "Аудиофайлы и плейлисты (*.mp3, *.flac, *.m4a, *.wav, *.ogg, *.m3u, *.m3u8)",
-                "mp3", "flac", "m4a", "aac", "opus", "wav", "ogg", "m3u", "m3u8"
-            )
             fileFilter = filter
             isAcceptAllFileFilterUsed = true
         }

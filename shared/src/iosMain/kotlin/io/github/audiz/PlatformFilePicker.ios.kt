@@ -1,5 +1,6 @@
 package io.github.audiz
 
+import androidx.compose.runtime.Composable
 import platform.Foundation.*
 import platform.UIKit.*
 import platform.darwin.NSObject
@@ -88,6 +89,30 @@ actual fun launchAudioOrPlaylistFilePicker(onResult: (String?) -> Unit) {
     } catch (_: Throwable) {
         onResult(null)
     }
+}
+
+@Composable
+internal actual fun rememberWallpaperPicker(onResult: (String) -> Unit): () -> Unit =
+    { launchWallpaperPicker(onResult) }
+
+private fun launchWallpaperPicker(onResult: (String) -> Unit) {
+    val window = UIApplication.sharedApplication.keyWindow
+        ?: UIApplication.sharedApplication.windows.firstOrNull() as? UIWindow
+    var presenter = window?.rootViewController
+    while (true) presenter = presenter?.presentedViewController ?: break
+    if (presenter == null) return
+
+    val picker = UIDocumentPickerViewController(
+        documentTypes = listOf("public.image"),
+        inMode = UIDocumentPickerMode.UIDocumentPickerModeImport,
+    )
+    val delegate = IosDocPickerDelegate { path ->
+        activePickerDelegate = null
+        path?.let(onResult)
+    }
+    activePickerDelegate = delegate
+    picker.delegate = delegate
+    presenter.presentViewController(picker, animated = true, completion = null)
 }
 
 actual fun getPlatformPresetDirectories(): List<Pair<String, String>> {
