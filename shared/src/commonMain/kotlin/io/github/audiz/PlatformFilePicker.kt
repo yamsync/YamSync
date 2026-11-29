@@ -17,4 +17,4 @@ expect fun launchAudioOrPlaylistFilePicker(onResult: (String?) -> Unit)
 expect fun getPlatformPresetDirectories(): List<Pair<String, String>>
 
 @Composable
-internal expect fun rememberWallpaperPicker(onResult: (String) -> Unit): () -> Unit
+internal expect fun rememberWallpaperPicker(onResult: (String) -> Unit, onUnavailable: () -> Unit): () -> Unit

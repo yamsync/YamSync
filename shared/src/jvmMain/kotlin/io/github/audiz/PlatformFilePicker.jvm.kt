@@ -1,6 +1,14 @@
 package io.github.audiz
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import javax.swing.JFileChooser
@@ -13,6 +21,17 @@ actual val isPlatformPickerSupported: Boolean = true
 private val osName: String = System.getProperty("os.name")?.lowercase() ?: ""
 private val isLinux: Boolean = osName.contains("linux")
 private val isMac: Boolean = osName.contains("mac")
+
+private class DesktopFileFilter(val title: String, val extensions: List<String>) {
+    val patterns = extensions.map { "*.$it" }
+}
+
+private val audioFileFilter = DesktopFileFilter(
+    "Аудиофайлы и плейлисты", listOf("mp3", "flac", "m4a", "aac", "opus", "wav", "ogg", "m3u", "m3u8"),
+)
+private val wallpaperFileFilter = DesktopFileFilter(
+    "Изображения (JPEG, PNG)", listOf("jpg", "jpeg", "png"),
+)
 
 private sealed class NativePickerResult {
     data class Selected(val path: String) : NativePickerResult()
@@ -59,35 +78,29 @@ actual fun pickDirectory(): String? {
 
 actual fun pickAudioOrPlaylistFile(): String? {
     val title = "Выберите аудиофайл или плейлист"
+    return when (val result = pickNativeFile(title, audioFileFilter)) {
+        is NativePickerResult.Selected -> result.path
+        NativePickerResult.Cancelled -> null
+        NativePickerResult.NotAvailable -> pickFileSwing(title)
+    }
+}
 
+private fun pickNativeFile(title: String, filter: DesktopFileFilter): NativePickerResult {
     if (isLinux) {
-        when (val res = pickFileZenity(title)) {
-            is NativePickerResult.Selected -> return res.path
-            is NativePickerResult.Cancelled -> return null
-            is NativePickerResult.NotAvailable -> {}
-        }
-        when (val res = pickFileKDialog(title)) {
-            is NativePickerResult.Selected -> return res.path
-            is NativePickerResult.Cancelled -> return null
-            is NativePickerResult.NotAvailable -> {}
-        }
+        val preferKde = System.getenv("XDG_CURRENT_DESKTOP").orEmpty()
+            .split(':').any { it.equals("KDE", ignoreCase = true) }
+        val first = if (preferKde) pickFileKDialog(title, filter) else pickFileZenity(title, filter)
+        if (first != NativePickerResult.NotAvailable) return first
+        val second = if (preferKde) pickFileZenity(title, filter) else pickFileKDialog(title, filter)
+        if (second != NativePickerResult.NotAvailable) return second
     }
 
     if (isMac) {
-        when (val res = pickFileMac(title)) {
-            is NativePickerResult.Selected -> return res.path
-            is NativePickerResult.Cancelled -> return null
-            is NativePickerResult.NotAvailable -> {}
-        }
+        val result = pickFileMac(title, filter)
+        if (result != NativePickerResult.NotAvailable) return result
     }
 
-    when (val res = pickFileJavaFx(title)) {
-        is NativePickerResult.Selected -> return res.path
-        is NativePickerResult.Cancelled -> return null
-        is NativePickerResult.NotAvailable -> {}
-    }
-
-    return pickFileSwing(title)
+    return pickFileJavaFx(title, filter)
 }
 
 private fun resolveInitialSaveDirectory(): File? {
@@ -160,9 +173,26 @@ actual fun launchAudioOrPlaylistFilePicker(onResult: (String?) -> Unit) {
 }
 
 @Composable
-internal actual fun rememberWallpaperPicker(onResult: (String) -> Unit): () -> Unit = {
-    val filter = FileNameExtensionFilter("Изображения (JPEG, PNG)", "jpg", "jpeg", "png")
-    pickFileSwing("Выберите изображение для фона", filter)?.let(onResult)
+internal actual fun rememberWallpaperPicker(onResult: (String) -> Unit, onUnavailable: () -> Unit): () -> Unit {
+    val scope = rememberCoroutineScope()
+    var request by remember { mutableStateOf<Job?>(null) }
+    return {
+        if (request?.isActive != true) {
+            request = scope.launch {
+                val title = "Выберите изображение для фона"
+                val result = if (isMac) {
+                    pickNativeFile(title, wallpaperFileFilter)
+                } else {
+                    withContext(DispatcherIO) { pickNativeFile(title, wallpaperFileFilter) }
+                }
+                when (result) {
+                    is NativePickerResult.Selected -> onResult(result.path)
+                    NativePickerResult.Cancelled -> Unit
+                    NativePickerResult.NotAvailable -> onUnavailable()
+                }
+            }
+        }
+    }
 }
 
 actual fun getPlatformPresetDirectories(): List<Pair<String, String>> {
@@ -211,14 +241,14 @@ private fun pickDirectoryZenity(title: String): NativePickerResult {
     }
 }
 
-private fun pickFileZenity(title: String): NativePickerResult {
+private fun pickFileZenity(title: String, filter: DesktopFileFilter): NativePickerResult {
     return try {
         val userHome = System.getProperty("user.home")
         val cmd = mutableListOf(
             "zenity",
             "--file-selection",
             "--title=$title",
-            "--file-filter=Аудиофайлы и плейлисты | *.mp3 *.flac *.m4a *.aac *.opus *.wav *.ogg *.m3u *.m3u8",
+            "--file-filter=${filter.title} | ${filter.patterns.joinToString(" ")}",
             "--file-filter=Все файлы | *"
         )
         if (!userHome.isNullOrBlank()) {
@@ -230,7 +260,7 @@ private fun pickFileZenity(title: String): NativePickerResult {
         val process = ProcessBuilder(cmd)
             .redirectError(ProcessBuilder.Redirect.DISCARD)
             .start()
-        val output = process.inputStream.bufferedReader().use { it.readText().trim() }
+        val output = process.inputStream.bufferedReader().use { it.readText().trimEnd('\n', '\r') }
         val exitCode = process.waitFor()
         if (exitCode == 0 && output.isNotBlank() && File(output).exists()) {
             NativePickerResult.Selected(output)
@@ -265,15 +295,15 @@ private fun pickDirectoryKDialog(title: String): NativePickerResult {
     }
 }
 
-private fun pickFileKDialog(title: String): NativePickerResult {
+private fun pickFileKDialog(title: String, filter: DesktopFileFilter): NativePickerResult {
     return try {
         val userHome = System.getProperty("user.home") ?: "."
-        val filter = "Аудиофайлы и плейлисты (*.mp3 *.flac *.m4a *.aac *.opus *.wav *.ogg *.m3u *.m3u8)|*.mp3 *.flac *.m4a *.aac *.opus *.wav *.ogg *.m3u *.m3u8\nВсе файлы (*)|*"
-        val cmd = listOf("kdialog", "--getopenfilename", userHome, filter, "--title", title)
+        val patterns = "${filter.title} (${filter.patterns.joinToString(" ")})|Все файлы (*)"
+        val cmd = listOf("kdialog", "--getopenfilename", userHome, patterns, "--title", title)
         val process = ProcessBuilder(cmd)
             .redirectError(ProcessBuilder.Redirect.DISCARD)
             .start()
-        val output = process.inputStream.bufferedReader().use { it.readText().trim() }
+        val output = process.inputStream.bufferedReader().use { it.readText().trimEnd('\n', '\r') }
         val exitCode = process.waitFor()
         if (exitCode == 0 && output.isNotBlank() && File(output).exists()) {
             NativePickerResult.Selected(output)
@@ -370,13 +400,12 @@ private fun pickDirectoryMac(title: String): NativePickerResult {
     }
 }
 
-private fun pickFileMac(title: String): NativePickerResult {
+private fun pickFileMac(title: String, filter: DesktopFileFilter): NativePickerResult {
     return try {
         val dialog = java.awt.FileDialog(null as java.awt.Frame?, title, java.awt.FileDialog.LOAD)
-        val allowedExtensions = setOf("mp3", "flac", "m4a", "aac", "opus", "wav", "ogg", "m3u", "m3u8")
         dialog.setFilenameFilter { _, name ->
             val ext = name.substringAfterLast('.', "").lowercase()
-            ext in allowedExtensions
+            ext in filter.extensions
         }
         dialog.isVisible = true
         val dir = dialog.directory
@@ -450,7 +479,7 @@ private fun pickDirectoryJavaFx(title: String): NativePickerResult {
     }
 }
 
-private fun pickFileJavaFx(title: String): NativePickerResult {
+private fun pickFileJavaFx(title: String, filter: DesktopFileFilter): NativePickerResult {
     return try {
         try {
             javafx.application.Platform.startup {}
@@ -459,6 +488,7 @@ private fun pickFileJavaFx(title: String): NativePickerResult {
         val future = CompletableFuture<NativePickerResult>()
         javafx.application.Platform.runLater {
             try {
+                javafx.application.Platform.setImplicitExit(false)
                 val chooser = javafx.stage.FileChooser().apply {
                     this.title = title
                     val userHome = System.getProperty("user.home")
@@ -469,10 +499,7 @@ private fun pickFileJavaFx(title: String): NativePickerResult {
                         }
                     }
                     extensionFilters.addAll(
-                        javafx.stage.FileChooser.ExtensionFilter(
-                            "Аудиофайлы и плейлисты",
-                            listOf("*.mp3", "*.flac", "*.m4a", "*.aac", "*.opus", "*.wav", "*.ogg", "*.m3u", "*.m3u8")
-                        ),
+                        javafx.stage.FileChooser.ExtensionFilter(filter.title, filter.patterns),
                         javafx.stage.FileChooser.ExtensionFilter("Все файлы", listOf("*.*"))
                     )
                 }
@@ -553,13 +580,7 @@ private fun pickDirectorySwing(title: String): String? {
     }
 }
 
-private fun pickFileSwing(
-    title: String,
-    filter: FileNameExtensionFilter = FileNameExtensionFilter(
-        "Аудиофайлы и плейлисты (*.mp3, *.flac, *.m4a, *.wav, *.ogg, *.m3u, *.m3u8)",
-        "mp3", "flac", "m4a", "aac", "opus", "wav", "ogg", "m3u", "m3u8"
-    ),
-): String? {
+private fun pickFileSwing(title: String): String? {
     return try {
         try {
             UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName())
@@ -568,7 +589,7 @@ private fun pickFileSwing(
         val chooser = JFileChooser().apply {
             dialogTitle = title
             fileSelectionMode = JFileChooser.FILES_ONLY
-            fileFilter = filter
+            fileFilter = FileNameExtensionFilter(audioFileFilter.title, *audioFileFilter.extensions.toTypedArray())
             isAcceptAllFileFilterUsed = true
         }
         val result = chooser.showOpenDialog(null)

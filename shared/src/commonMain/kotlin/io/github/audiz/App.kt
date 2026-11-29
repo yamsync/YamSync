@@ -692,7 +692,10 @@ fun App() {
                 }
             }
 
-            val chooseWallpaper = rememberWallpaperPicker(searchViewModel::setCustomWallpaper)
+            val chooseWallpaper = rememberWallpaperPicker(
+                onResult = searchViewModel::setCustomWallpaper,
+                onUnavailable = searchViewModel::showWallpaperPickerUnavailable,
+            )
             SettingsDialog(
                 visible = nav.settingsExpanded,
                 state = SettingsState(
