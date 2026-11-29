@@ -46,13 +46,13 @@ enum class BackgroundPattern(
     Diamonds("diamonds", "Ромбы", 96),
     Contours("contours", "Контуры", 224),
     VinylGrooves("vinyl_grooves", "Виниловые дуги", 240),
-    LilacSketches("lilac_sketches", "Сиреневые зарисовки", 300, BackgroundArtwork("sketches.png")),
+    LilacSketches("lilac_sketches", "Сиреневые зарисовки", 300, BackgroundArtwork("sketches.png", darkThemeStrength = 0.65f)),
     Cats("cats", "Коты", 288, BackgroundArtwork("cats.png")),
-    ColorDoodles("color_doodles", "Цветные значки", 320, BackgroundArtwork("color_doodles.png", Color(0xFF536883))),
+    ColorDoodles("color_doodles", "Цветные значки", 320, BackgroundArtwork("color_doodles.png", Color(0xFF536883), darkThemeStrength = 0.88f)),
     Instruments("instruments", "Инструменты", 320, BackgroundArtwork("instruments.png")),
     DarkFoliage("dark_foliage", "Тёмная листва", 0, BackgroundArtwork("foliage.jpg")),
     TealGeometry("teal_geometry", "Бирюзовая геометрия", 320, BackgroundArtwork("geometry.png", Color(0xFF16736F))),
-    MicroDoodles("micro_doodles", "Бирюзовые рисунки", 480, BackgroundArtwork("petrol_doodles.png", Color(0xFF16736F))),
+    MicroDoodles("micro_doodles", "Бирюзовые рисунки", 480, BackgroundArtwork("petrol_doodles.png", Color(0xFF16736F), darkThemeStrength = 0.60f)),
     CustomImage("custom_image", "Своё изображение", 0);
 
     companion object {

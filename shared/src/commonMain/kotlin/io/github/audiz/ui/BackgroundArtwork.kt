@@ -39,7 +39,11 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import yandexmusicdownloader.shared.generated.resources.Res
 
-internal data class BackgroundArtwork(val file: String, val glow: Color? = null)
+internal data class BackgroundArtwork(
+    val file: String,
+    val glow: Color? = null,
+    val darkThemeStrength: Float = 1f,
+)
 
 private val artworkCache = mutableMapOf<String, ImageBitmap>()
 private val artworkCacheLock = Mutex()
@@ -90,11 +94,12 @@ internal fun Modifier.artworkWallpaper(pattern: BackgroundPattern, preview: Bool
         }
         ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated))
     }
+    val strength = if (darkTheme) artwork.darkThemeStrength else 1f
     val opacity = when {
         preview -> 0.85f
         darkTheme -> 0.43f
         else -> 0.33f
-    }
+    } * strength
     val ink = remember(darkTheme) {
         if (darkTheme) null else ColorFilter.colorMatrix(
             ColorMatrix().apply { setToScale(0.45f, 0.45f, 0.45f, 1f) },
@@ -104,8 +109,9 @@ internal fun Modifier.artworkWallpaper(pattern: BackgroundPattern, preview: Bool
         val scale = tilePixels.toFloat() / rasterSize
         val unscaledBounds = Size(size.width / scale, size.height / scale)
         val glow = artwork.glow?.let {
+            val glowOpacity = (if (darkTheme) 0.15f else 0.06f) * strength
             Brush.verticalGradient(
-                colors = listOf(Color.Transparent, it.copy(alpha = if (darkTheme) 0.15f else 0.06f), Color.Transparent),
+                colors = listOf(Color.Transparent, it.copy(alpha = glowOpacity), Color.Transparent),
             )
         }
         onDrawBehind {
