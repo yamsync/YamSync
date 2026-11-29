@@ -3,11 +3,8 @@ package io.github.audiz.ui
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.paint
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -22,11 +19,11 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.BitmapPainter
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
@@ -72,13 +69,22 @@ internal fun Modifier.backgroundPattern(
     if (pattern == BackgroundPattern.Plain) return this
     if (pattern == BackgroundPattern.CustomImage) {
         if (image == null) return this
-        val painter = remember(image) { BitmapPainter(image) }
-        return clipToBounds().paint(
-            painter,
-            sizeToIntrinsics = false,
-            contentScale = ContentScale.Crop,
-            alpha = if (preview) 1f else 0.25f,
-        )
+        val opacity = if (preview) 1f else 0.25f
+        return drawWithCache {
+            // Crop to the measured bounds so a wallpaper cannot resize the content it decorates.
+            val painter = BitmapPainter(image)
+            val factor = maxOf(size.width / image.width, size.height / image.height)
+            val paintedSize = Size(image.width * factor, image.height * factor)
+            val left = (size.width - paintedSize.width) / 2f
+            val top = (size.height - paintedSize.height) / 2f
+            onDrawBehind {
+                clipRect {
+                    translate(left, top) {
+                        with(painter) { draw(paintedSize, alpha = opacity) }
+                    }
+                }
+            }
+        }
     }
     val ink = MaterialTheme.colorScheme.onBackground.copy(alpha = if (preview) 0.21f else 0.09f)
     return drawWithCache {
