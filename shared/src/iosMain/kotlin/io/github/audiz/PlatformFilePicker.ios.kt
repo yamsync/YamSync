@@ -92,15 +92,15 @@ actual fun launchAudioOrPlaylistFilePicker(onResult: (String?) -> Unit) {
 }
 
 @Composable
-internal actual fun rememberWallpaperPicker(onResult: (String) -> Unit): () -> Unit =
-    { launchWallpaperPicker(onResult) }
+internal actual fun rememberWallpaperPicker(onResult: (String) -> Unit, onUnavailable: () -> Unit): () -> Unit =
+    { launchWallpaperPicker(onResult, onUnavailable) }
 
-private fun launchWallpaperPicker(onResult: (String) -> Unit) {
+private fun launchWallpaperPicker(onResult: (String) -> Unit, onUnavailable: () -> Unit) {
     val window = UIApplication.sharedApplication.keyWindow
         ?: UIApplication.sharedApplication.windows.firstOrNull() as? UIWindow
     var presenter = window?.rootViewController
     while (true) presenter = presenter?.presentedViewController ?: break
-    if (presenter == null) return
+    if (presenter == null) return onUnavailable()
 
     val picker = UIDocumentPickerViewController(
         documentTypes = listOf("public.image"),

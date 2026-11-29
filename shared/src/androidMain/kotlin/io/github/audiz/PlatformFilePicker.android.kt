@@ -1,5 +1,6 @@
 package io.github.audiz
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -96,11 +97,17 @@ actual fun launchAudioOrPlaylistFilePicker(onResult: (String?) -> Unit) {
 }
 
 @Composable
-internal actual fun rememberWallpaperPicker(onResult: (String) -> Unit): () -> Unit {
+internal actual fun rememberWallpaperPicker(onResult: (String) -> Unit, onUnavailable: () -> Unit): () -> Unit {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { onResult(it.toString()) }
     }
-    return { launcher.launch(arrayOf("image/*")) }
+    return {
+        try {
+            launcher.launch(arrayOf("image/*"))
+        } catch (_: ActivityNotFoundException) {
+            onUnavailable()
+        }
+    }
 }
 
 actual fun getPlatformPresetDirectories(): List<Pair<String, String>> {

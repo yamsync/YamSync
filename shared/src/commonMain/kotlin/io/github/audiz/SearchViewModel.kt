@@ -317,6 +317,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
+    fun showWallpaperPickerUnavailable() {
+        wallpaperImportError = "Не удалось открыть системное окно выбора файла"
+    }
+
     fun setCustomWallpaper(source: String) {
         if (isWallpaperImporting) return
         isWallpaperImporting = true
