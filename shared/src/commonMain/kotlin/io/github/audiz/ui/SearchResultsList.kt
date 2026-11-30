@@ -3,7 +3,7 @@ package io.github.audiz.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -14,7 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -30,6 +30,7 @@ import io.github.audiz.models.WaveSearchResultInfo
 import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.isLocal
+import io.github.audiz.player.PlaybackQueueManager
 
 @Composable
 fun SearchResultsList(
@@ -57,6 +58,7 @@ fun SearchResultsList(
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
+    val visibleTrackIndices by listState.rememberVisiblePlaylistTrackIndices()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
 
@@ -90,14 +92,19 @@ fun SearchResultsList(
         }
     }
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val narrowRows = maxWidth < 360.dp
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(searchItems) { item ->
+            itemsIndexed(searchItems) { index, item ->
+                val firstTrack = searchItems.getOrNull(index - 1)?.type != "track"
+                val lastTrack = searchItems.getOrNull(index + 1)?.type != "track"
+                val loadThumbnail by remember(index, listState, item.type) {
+                    derivedStateOf { item.type == "track" && index in visibleTrackIndices }
+                }
                 Column {
                     ResultCard(
                         item = item,
@@ -142,8 +149,15 @@ fun SearchResultsList(
                                 callback(wave)
                             }
                         },
-                        onAddToPlaylist = onAddToPlaylist
+                        onAddToPlaylist = onAddToPlaylist,
+                        firstTrack = firstTrack,
+                        lastTrack = lastTrack,
+                        narrowTrack = narrowRows,
+                        loadTrackThumbnail = loadThumbnail,
                     )
+                    if (index < searchItems.lastIndex && (item.type != "track" || lastTrack)) {
+                        Spacer(Modifier.height(8.dp))
+                    }
                 }
             }
         }
@@ -179,25 +193,30 @@ private fun ResultCard(
     isTrackDownloaded: (artistName: String, trackTitle: String) -> Boolean = { _, _ -> false },
     isTrackInPlaylist: ((FullTrackInfo) -> Boolean)? = null,
     onDeleteTrack: ((trackId: String, trackTitle: String, artistName: String) -> Unit)? = null,
-    onAddToPlaylist: ((FullTrackInfo) -> Unit)? = null
+    onAddToPlaylist: ((FullTrackInfo) -> Unit)? = null,
+    firstTrack: Boolean,
+    lastTrack: Boolean,
+    narrowTrack: Boolean,
+    loadTrackThumbnail: Boolean,
 ) {
     val track = item.track
     if (item.type == "track" && track != null) {
-        val fullTrack = track.toFullTrackInfo()
-        val artistsString = fullTrack.artists.joinToString { it.name }
+        val fullTrack = remember(track) { track.toFullTrackInfo().copy(albums = track.albums) }
+        val artistsString = remember(fullTrack) { fullTrack.artists.joinToString { it.name } }
         val isCurrentTrackDownloading = isTrackDownloading && downloadingTrackId == fullTrack.id
-        val isCurrentTrackActive = (
-            fullTrack.id == playingTrackId ||
-            fullTrack.realId == playingTrackId ||
-            (playingTrackId != null && fullTrack.id.removePrefix("local:") == playingTrackId.removePrefix("local:")) ||
-            (playingTrackId != null && fullTrack.realId?.removePrefix("local:") == playingTrackId.removePrefix("local:"))
-        ) && (isPlaying || isPaused)
+        val isCurrentTrackActive = (isPlaying || isPaused) &&
+            PlaybackQueueManager.isSameTrack(fullTrack, playingTrackId)
         val isCurrentTrackPlaying = isCurrentTrackActive && isPlaying && !isPaused
         val isDownloaded = fullTrack.isLocal || isTrackDownloaded(artistsString, fullTrack.title)
         val isInPlaylist = isTrackInPlaylist?.invoke(fullTrack) ?: false
 
-        CompactTrackRow(
+        SearchTrackRow(
             track = fullTrack,
+            artists = artistsString,
+            isFirst = firstTrack,
+            isLast = lastTrack,
+            narrow = narrowTrack,
+            loadThumbnail = loadTrackThumbnail,
             state = TrackItemState(
                 isDownloading = isCurrentTrackDownloading,
                 isActive = isCurrentTrackActive,

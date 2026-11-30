@@ -57,6 +57,8 @@ internal fun PlaylistTrackRow(
     onQueue: (() -> Unit)?,
     onRemove: (() -> Unit)?,
     extraMenuItems: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
+    bottomContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val corner = 14.dp
@@ -156,6 +158,7 @@ internal fun PlaylistTrackRow(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        trailingContent?.invoke()
                         PlaylistTrackMenu(onAddToPlaylist, onQueue, onRemove, extraMenuItems)
                     }
                 },
@@ -185,6 +188,7 @@ internal fun PlaylistTrackRow(
                 }
             }
         }
+        bottomContent?.invoke()
         if (!isLast) {
             HorizontalDivider(
                 modifier = Modifier.padding(horizontal = 12.dp),
