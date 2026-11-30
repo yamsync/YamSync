@@ -668,6 +668,9 @@ fun App() {
                         }
                     }
                     if (showFullPlayer) {
+                        val playback = searchViewModel.playbackManager
+                        val nextSwipe by remember(playback) { derivedStateOf { playback.planSwipe(previous = false) } }
+                        val previousSwipe by remember(playback) { derivedStateOf { playback.planSwipe(previous = true) } }
                         val miniPlayerTop = miniPlayerTopInRoot?.minus(appTopInRoot)
                         val overlayModifier = if (!nav.isMobilePlayerExpanded &&
                             !nav.isDraggingMobilePlayerOpen && miniPlayerTop != null
@@ -685,7 +688,11 @@ fun App() {
                                     }
                                     IntOffset(0, top.coerceIn(0f, heightPx).roundToInt())
                                 },
-                                backHandlerEnabled = nav.isMobilePlayerExpanded
+                                backHandlerEnabled = nav.isMobilePlayerExpanded,
+                                nextSwipe = nextSwipe,
+                                previousSwipe = previousSwipe,
+                                onCommitSwipe = playback::commitSwipe,
+                                findSwipeCoverFile = playback::findSwipeCoverFile,
                             )
                         }
                     }

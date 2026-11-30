@@ -28,5 +28,11 @@ interface WavePlaybackBridge {
 
     fun getNextWaveTrackCandidate(): FullTrackInfo?
 
+    fun getForwardWaveTrackCandidate(): FullTrackInfo? = null
+
+    fun getPreviousWaveTrackCandidate(): FullTrackInfo? = null
+
+    fun getWavePlaybackHistory(): List<FullTrackInfo> = emptyList()
+
     fun isRecentWaveRepeat(track: FullTrackInfo): Boolean = false
 }
