@@ -3,6 +3,11 @@ package io.github.audiz
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.player.NavigationTarget
+import io.github.audiz.player.PlaybackNavigator
+import io.github.audiz.player.PlaybackQueueManager
+import io.github.audiz.player.PlaybackQueueSource
+import io.github.audiz.player.UpNextQueue
 import io.github.audiz.wave.WaveManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +78,37 @@ class WaveManagerTest {
 
         wave.playNextWaveTrack()
         assertEquals("4", wave.currentWaveTrack?.id)
+    }
+
+    @Test
+    fun wavePreviewRespectsForwardHistoryAndAnExplicitNextTrack() {
+        val tracks = (1..10).map { createDummyTrack(it.toString(), "Track $it") }
+        val wave = WaveManager(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            repository = MusicRepository(),
+            getAccessToken = { "" },
+        )
+        wave.installInitialTracks(tracks)
+        wave.playWaveTrack(0)
+        wave.playNextWaveTrack()
+        wave.playPrevWaveTrack()
+
+        val queue = UpNextQueue()
+        val navigator = PlaybackNavigator(queue, PlaybackQueueManager(), object : PlaybackQueueSource {
+            override fun getLoadedTracks() = tracks
+        }, wave) { id -> tracks.firstOrNull { it.id == id } }
+        val regular = createDummyTrack("regular", "Regular queue item")
+        val urgent = createDummyTrack("urgent", "Play next")
+        queue.add(regular)
+        assertEquals(NavigationTarget.Wave(tracks[1]), navigator.planNext("1"))
+        assertEquals(NavigationTarget.Wave(tracks[1]), navigator.resolveNext("1"))
+        assertEquals(listOf(regular), queue.state.pending.map { it.track })
+
+        queue.add(urgent, first = true)
+        assertEquals(NavigationTarget.UpNext(urgent), navigator.planNext("1"))
+        assertEquals(NavigationTarget.UpNext(urgent), navigator.resolveNext("1"))
+        queue.clearPending()
+        assertEquals(NavigationTarget.UpNext(tracks[1]), navigator.planNext("urgent"))
     }
 
     @Test

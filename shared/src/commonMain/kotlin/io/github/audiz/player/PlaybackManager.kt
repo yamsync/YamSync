@@ -107,13 +107,20 @@ class PlaybackManager(
 
     private fun playUpNextTrack(track: FullTrackInfo, source: TrackPlaySource, crossfadeMs: Long = 0L) {
         val waveIndex = waveBridge?.waveTracks?.indexOfFirst { PlaybackQueueManager.isSameTrack(it, track.id) } ?: -1
-        if (waveBridge?.isWaveMode == true && upNextQueue.state.current?.inserted == false && waveIndex >= 0) {
-            waveBridge.playWaveTrack(waveIndex, source, crossfadeMs)
-        } else {
-            playTrack(track.id, track.title, track.artists.joinToString { it.name },
-                targetAlbumId = track.albums.firstOrNull()?.id, targetCoverUri = track.coverUri,
-                isManualSelection = false, source = source, crossfadeMs = crossfadeMs, queueSelection = true)
+        val bridge = waveBridge
+        if (bridge?.isWaveMode == true && upNextQueue.state.current?.inserted == false) {
+            if (source != TrackPlaySource.PREV && PlaybackQueueManager.isSameTrack(track, bridge.getForwardWaveTrackCandidate()?.id)) {
+                bridge.playNextWaveTrack(crossfadeMs, source)
+                return
+            }
+            if (waveIndex >= 0) {
+                bridge.playWaveTrack(waveIndex, source, crossfadeMs)
+                return
+            }
         }
+        playTrack(track.id, track.title, track.artists.joinToString { it.name },
+            targetAlbumId = track.albums.firstOrNull()?.id, targetCoverUri = track.coverUri,
+            isManualSelection = false, source = source, crossfadeMs = crossfadeMs, queueSelection = true)
     }
 
     /** Сейчас играет трек из очереди «Далее», а не из исходного списка или Волны. */
@@ -1227,9 +1234,57 @@ class PlaybackManager(
     fun playNextTrack(currentId: String? = trackId, source: TrackPlaySource = TrackPlaySource.NEXT, crossfadeMs: Long = 0L) {
         lastPrevClickTimestamp = 0L
         if (source == TrackPlaySource.NEXT) setLoadingFor(source)
-        when (val target = navigator.resolveNext(currentId ?: trackId)) {
-            is NavigationTarget.UpNext -> playUpNextTrack(target.track, source, crossfadeMs)
-            NavigationTarget.Wave -> waveBridge?.playNextWaveTrack(crossfadeMs, source)
+        playNextTarget(navigator.resolveNext(currentId ?: trackId), source, crossfadeMs)
+    }
+
+    internal fun planSwipe(previous: Boolean): PlayerSwipePlan? {
+        val current = trackId ?: return null
+        val target = if (previous) navigator.planPrevious(current) else navigator.planNext(current)
+        if (target == NavigationTarget.None) return null
+        if (previous) {
+            val track = target.preview ?: return null
+            if (PlaybackQueueManager.isSameTrack(track, current)) return null
+        }
+        return PlayerSwipePlan(current, previous, target)
+    }
+
+    internal fun commitSwipe(plan: PlayerSwipePlan): Boolean {
+        if (isNextLoading || isPrevLoading || isPlayLoading || planSwipe(plan.previous) != plan) return false
+        lastPrevClickTimestamp = 0L
+        return try {
+            if (plan.previous) {
+                setLoadingFor(TrackPlaySource.PREV)
+                playPreviousTarget(navigator.resolvePrevious(plan.currentId, plan.target), TrackPlaySource.PREV)
+            } else {
+                setLoadingFor(TrackPlaySource.NEXT)
+                playNextTarget(navigator.resolveNext(plan.currentId, plan.target), TrackPlaySource.NEXT, 0L)
+            }
+            true
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            resetLoadingFlags()
+            onError("Не удалось переключить трек")
+            io.github.audiz.util.AppLogger.e("PlaybackManager", "Ошибка переключения трека жестом", error)
+            false
+        }
+    }
+
+    internal suspend fun findSwipeCoverFile(track: FullTrackInfo): String? = withContext(DispatcherIO) {
+        try {
+            localTrackResolver.findLocalTrackFile(track.id, track.artists.joinToString { it.name }, track.title)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            io.github.audiz.util.AppLogger.e("PlaybackManager", "Ошибка поиска обложки", error)
+            null
+        }
+    }
+
+    private fun playNextTarget(target: NavigationTarget, source: TrackPlaySource, crossfadeMs: Long) {
+        when (target) {
+            is NavigationTarget.UpNext -> playUpNextTrack(target.preview, source, crossfadeMs)
+            is NavigationTarget.Wave -> waveBridge?.playNextWaveTrack(crossfadeMs, source)
             is NavigationTarget.Track -> playNavigationTrack(target, source, crossfadeMs)
             is NavigationTarget.LoadMoreAfter -> loadMoreAndPlayNext(target.currentIndex, source, crossfadeMs)
             NavigationTarget.WaveFallback -> waveBridge?.playNextWaveTrack(source = source)
@@ -1268,10 +1323,11 @@ class PlaybackManager(
 
     private fun playNavigationTrack(target: NavigationTarget.Track, source: TrackPlaySource, crossfadeMs: Long = 0L) {
         playTrack(
-            targetTrackId = target.track.id,
-            targetTrackTitle = target.track.title,
-            targetArtistName = target.track.artists.joinToString { it.name },
+            targetTrackId = target.preview.id,
+            targetTrackTitle = target.preview.title,
+            targetArtistName = target.preview.artists.joinToString { it.name },
             targetAlbumId = target.albumId,
+            targetCoverUri = target.preview.coverUri,
             isManualSelection = false,
             source = source,
             crossfadeMs = crossfadeMs
@@ -1302,17 +1358,21 @@ class PlaybackManager(
             lastPrevClickTimestamp = 0L
 
             if (source == TrackPlaySource.PREV) setLoadingFor(source)
-            when (val target = navigator.resolvePrevious(currentId ?: trackId)) {
-                is NavigationTarget.UpNext -> playUpNextTrack(target.track, source)
-                NavigationTarget.Wave, NavigationTarget.WaveFallback -> waveBridge?.playPrevWaveTrack()
-                is NavigationTarget.Track -> playNavigationTrack(target, source)
-                is NavigationTarget.LoadMoreAfter, NavigationTarget.None -> isPrevLoading = false
-            }
+            playPreviousTarget(navigator.resolvePrevious(currentId ?: trackId), source)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             io.github.audiz.util.AppLogger.e("PlaybackManager", "Ошибка playPrevTrack: ${t.message}", t)
             isPrevLoading = false
+        }
+    }
+
+    private fun playPreviousTarget(target: NavigationTarget, source: TrackPlaySource) {
+        when (target) {
+            is NavigationTarget.UpNext -> playUpNextTrack(target.preview, source)
+            is NavigationTarget.Wave, NavigationTarget.WaveFallback -> waveBridge?.playPrevWaveTrack()
+            is NavigationTarget.Track -> playNavigationTrack(target, source)
+            is NavigationTarget.LoadMoreAfter, NavigationTarget.None -> isPrevLoading = false
         }
     }
 
@@ -1324,7 +1384,13 @@ class PlaybackManager(
      * 4. Текущий список треков (loadedTracks) со случайным (Shuffle) или последовательным порядком
      * 5. Результаты поиска (searchTracks)
      */
-    fun calculateNextTrackCandidate(): FullTrackInfo? = navigator.calculateNextTrackCandidate(trackId)
+    fun calculateNextTrackCandidate(): FullTrackInfo? {
+        val target = navigator.planNext(trackId)
+        if (target !is NavigationTarget.UpNext && !isPlayingUpNextTrack) {
+            upNextQueue.captureShuffleCycle(queueManager.playedInCycleTrackIds)
+        }
+        return target.preview
+    }
 
     /** Следующий трек запустится без сети: файл на диске или аудио уже в памяти. */
     private fun isNextTrackLocal(): Boolean =
