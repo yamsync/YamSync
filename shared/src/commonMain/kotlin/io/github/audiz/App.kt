@@ -311,7 +311,7 @@ fun App() {
                                 enter = expandVertically() + fadeIn(),
                                 exit = shrinkVertically() + fadeOut()
                             ) {
-                                Column(Modifier.padding(top = 12.dp)) {
+                                Column(Modifier.padding(top = if (nav.showCollections) 4.dp else 12.dp)) {
                                     if (nav.showCollections) {
                                         CollectionsShowcaseScreen(
                                             personalPlaylists = searchViewModel.personalPlaylists,

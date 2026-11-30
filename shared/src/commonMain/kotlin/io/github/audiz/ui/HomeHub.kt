@@ -469,16 +469,21 @@ internal fun CollectionsShowcaseScreen(
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
-                }
+                TopBarIconButton(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Назад",
+                    size = 40.dp,
+                    outlined = true,
+                    onClick = onBack,
+                )
                 Text(
                     text = "Подборки и чарты",
                     modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -487,9 +492,12 @@ internal fun CollectionsShowcaseScreen(
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     }
                 } else {
-                    IconButton(onClick = onRefresh, modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Обновить")
-                    }
+                    TopBarIconButton(
+                        icon = Icons.Filled.Refresh,
+                        contentDescription = "Обновить",
+                        size = 40.dp,
+                        onClick = onRefresh,
+                    )
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
