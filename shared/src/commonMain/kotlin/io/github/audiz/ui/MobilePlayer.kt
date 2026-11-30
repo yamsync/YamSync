@@ -30,11 +30,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
+import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.PlayerActions
+import io.github.audiz.player.PlayerSwipePlan
 import io.github.audiz.player.PlayerUiState
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerId
@@ -390,12 +394,16 @@ private suspend fun PointerInputScope.detectPlayerDrag(
 }
 
 @Composable
-fun MobileFullPlayerSheet(
+internal fun MobileFullPlayerSheet(
     state: PlayerUiState,
     actions: PlayerActions,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    backHandlerEnabled: Boolean = true
+    backHandlerEnabled: Boolean = true,
+    nextSwipe: PlayerSwipePlan? = null,
+    previousSwipe: PlayerSwipePlan? = null,
+    onCommitSwipe: (PlayerSwipePlan) -> Boolean = { false },
+    findSwipeCoverFile: suspend (FullTrackInfo) -> String? = { null },
 ) {
     BackHandler(enabled = backHandlerEnabled, onBack = onDismiss)
 
@@ -407,43 +415,92 @@ fun MobileFullPlayerSheet(
     val currentState by rememberUpdatedState(state)
     val swipeGuard = remember { PlayerSwipeGuard() }
     val controlModifier = swipeGuard.controlModifier
-    val trackDragOffsetX = remember { mutableFloatStateOf(0f) }
+    val trackSwipeFraction = remember { mutableFloatStateOf(0f) }
+    val currentNextSwipe by rememberUpdatedState(nextSwipe)
+    val currentPreviousSwipe by rememberUpdatedState(previousSwipe)
+    val commitSwipe by rememberUpdatedState(onCommitSwipe)
+    var swipePlan by remember { mutableStateOf<PlayerSwipePlan?>(null) }
+    var outgoingState by remember { mutableStateOf<PlayerUiState?>(null) }
+    var swipeInProgress by remember { mutableStateOf(false) }
+    var slideFinished by remember { mutableStateOf(false) }
+    var slideJob by remember { mutableStateOf<Job?>(null) }
+    val nextCover = rememberTrackSwipeCover(nextSwipe?.track, findSwipeCoverFile)
+    val previousCover = rememberTrackSwipeCover(swipePlan?.takeIf { it.previous }?.track, findSwipeCoverFile)
+    val currentNextCover by rememberUpdatedState(nextCover)
+    val currentPreviousCover by rememberUpdatedState(previousCover)
+    // Hold the selected bitmap through the exit animation even if playback has already planned another track.
+    var confirmedCover by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    fun animateSwipe(destination: Float, onFinished: () -> Unit) {
+        slideJob?.cancel()
+        slideJob = coroutineScope.launch {
+            animate(trackSwipeFraction.floatValue, destination, animationSpec = tween(180, easing = FastOutSlowInEasing)) { value, _ ->
+                trackSwipeFraction.floatValue = value
+            }
+            onFinished()
+        }
+    }
+
+    fun cancelSwipe() {
+        swipeInProgress = false
+        animateSwipe(0f) { swipePlan = null }
+    }
+
+    LaunchedEffect(nextSwipe, previousSwipe) {
+        val plan = swipePlan
+        if (swipeInProgress && plan != null && plan != (if (plan.previous) previousSwipe else nextSwipe)) {
+            cancelSwipe()
+        }
+    }
+
+    LaunchedEffect(slideFinished, state.isNextLoading, state.isPrevLoading, state.isPlayLoading) {
+        if (slideFinished && !state.isNextLoading && !state.isPrevLoading && !state.isPlayLoading) {
+            trackSwipeFraction.floatValue = 0f
+            swipePlan = null
+            outgoingState = null
+            confirmedCover = null
+            slideFinished = false
+        }
+    }
+
     val trackSwipeModifier = Modifier.pointerInput(swipeGuard) {
         val swipeThreshold = 64.dp.toPx()
-        var dragDistance = 0f
-        var startingOffset = 0f
-        var settleJob: Job? = null
-
-        fun settle() {
-            settleJob = coroutineScope.launch {
-                animate(trackDragOffsetX.floatValue, 0f, animationSpec = tween(180, easing = FastOutSlowInEasing)) { value, _ ->
-                    trackDragOffsetX.floatValue = value
-                }
-            }
-        }
-
+        var distance = 0f
         detectPlayerDrag(
             guard = swipeGuard,
             orientation = Orientation.Horizontal,
             onDragStart = {
-                settleJob?.cancel()
-                startingOffset = trackDragOffsetX.floatValue
-                dragDistance = 0f
+                val playback = currentState
+                if (outgoingState == null && !playback.isNextLoading && !playback.isPrevLoading && !playback.isPlayLoading) {
+                    slideJob?.cancel()
+                    swipeInProgress = true
+                    distance = trackSwipeFraction.floatValue * size.width
+                }
             },
-            onDrag = { dragAmount ->
-                dragDistance += dragAmount
-                trackDragOffsetX.floatValue = startingOffset + dragDistance
+            onDrag = { amount ->
+                if (swipeInProgress) {
+                    val width = size.width.toFloat().coerceAtLeast(1f)
+                    distance = (distance + amount).coerceIn(-width, width)
+                    swipePlan = if (distance > 0f) currentPreviousSwipe else currentNextSwipe
+                    val fraction = distance / width
+                    trackSwipeFraction.floatValue = if (swipePlan == null) fraction * 0.12f else fraction
+                }
             },
             onDragEnd = {
-                when {
-                    dragDistance <= -swipeThreshold && !currentState.isNextLoading ->
-                        currentActions.onNext?.invoke()
-                    dragDistance >= swipeThreshold && !currentState.isPrevLoading ->
-                        currentActions.onPrev?.invoke()
+                if (swipeInProgress) {
+                    val plan = swipePlan
+                    swipeInProgress = false
+                    if (plan != null && kotlin.math.abs(distance) >= swipeThreshold && commitSwipe(plan)) {
+                        outgoingState = currentState
+                        confirmedCover = if (plan.previous) currentPreviousCover.value else currentNextCover.value
+                        val destination = if (plan.previous) 1f else -1f
+                        animateSwipe(destination) { slideFinished = true }
+                    } else {
+                        cancelSwipe()
+                    }
                 }
-                settle()
             },
-            onDragCancel = { settle() }
+            onDragCancel = { if (swipeInProgress) cancelSwipe() },
         )
     }
 
@@ -481,8 +538,26 @@ fun MobileFullPlayerSheet(
         color = MaterialTheme.colorScheme.surface
     ) {
         BoxWithConstraints(
-            modifier = Modifier.fillMaxSize().appWallpaper(),
+            modifier = Modifier.fillMaxSize().clipToBounds().appWallpaper(),
         ) {
+            val widthPx = constraints.maxWidth.toFloat()
+            val visiblePlan = swipePlan
+            if (visiblePlan != null) {
+                val cover = when {
+                    outgoingState != null -> confirmedCover
+                    visiblePlan.previous -> previousCover.value
+                    visiblePlan == nextSwipe -> nextCover.value
+                    else -> null
+                }
+                TrackSwipeCard(
+                    track = visiblePlan.track,
+                    cover = cover,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        translationX = (trackSwipeFraction.floatValue + if (visiblePlan.previous) -1f else 1f) * widthPx
+                    },
+                )
+            }
+            val state = outgoingState ?: state
             val isNarrow = maxWidth < 360.dp
             val isVeryNarrow = maxWidth < 300.dp
             val horizontalPadding = when {
@@ -494,7 +569,7 @@ fun MobileFullPlayerSheet(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { translationX = trackDragOffsetX.floatValue }
+                    .graphicsLayer { translationX = trackSwipeFraction.floatValue * widthPx }
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(horizontal = horizontalPadding)

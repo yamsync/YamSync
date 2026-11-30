@@ -373,9 +373,15 @@ class WaveManager(
 
     override fun getNextWaveTrackCandidate(): FullTrackInfo? {
         val currentId = currentWaveTrack?.id
-        val futureCandidate = waveFutureTracks.firstOrNull { it.id != currentId }
-        return futureCandidate ?: recommendedIndex(waveCurrentIndex + 1, currentId)?.let(waveTracks::get)
+        return getForwardWaveTrackCandidate() ?: recommendedIndex(waveCurrentIndex + 1, currentId)?.let(waveTracks::get)
     }
+
+    override fun getForwardWaveTrackCandidate(): FullTrackInfo? =
+        waveFutureTracks.firstOrNull { it.id != currentWaveTrack?.id }
+
+    override fun getPreviousWaveTrackCandidate(): FullTrackInfo? = wavePastTracks.lastOrNull()
+
+    override fun getWavePlaybackHistory(): List<FullTrackInfo> = wavePastTracks.toList()
 
     // 🌊 История навигации Моей Волны (до 5 треков назад / вперед):
     // Защита от повторов применяется к рекомендациям, история сохраняет порядок переходов.

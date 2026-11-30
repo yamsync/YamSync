@@ -71,6 +71,8 @@ class UpNextQueue {
         ?: state.pending.firstOrNull()?.track
         ?: state.resumeTrack?.takeIf { state.suspended && canResumeTrack(it) }
 
+    internal fun peekPrevious(): FullTrackInfo? = state.history.lastOrNull()?.track
+
     fun captureShuffleCycle(ids: Set<String>) {
         if (state.started) state = state.copy(shuffleCycle = ids.toSet())
     }
@@ -82,11 +84,13 @@ class UpNextQueue {
         shuffleCycle: () -> Set<String>,
         past: List<FullTrackInfo> = emptyList(),
         canResumeTrack: (FullTrackInfo) -> Boolean = { true },
+        initialForward: List<FullTrackInfo> = emptyList(),
     ): FullTrackInfo? {
         if (!state.started && state.pending.isEmpty()) return null
         if (!state.started) state = state.copy(
             current = current?.let { QueueVisit(it) }, started = true,
-            history = past.takeLast(PlaybackQueueManager.MAX_HISTORY_SIZE).map { QueueVisit(it) }
+            history = past.takeLast(PlaybackQueueManager.MAX_HISTORY_SIZE).map { QueueVisit(it) },
+            forward = initialForward.takeLast(PlaybackQueueManager.MAX_HISTORY_SIZE).map { QueueVisit(it) },
         )
         val future = state.forward.lastOrNull()
         if (future != null && state.pending.firstOrNull()?.playNext != true) {
