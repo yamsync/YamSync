@@ -377,10 +377,10 @@ fun CoverSpectrumVisualizer(
                         topLeft = Offset(x, reflectionTop),
                         size = Size(barW, h * reflectionScale),
                         cornerRadius = barRadius,
-                        alpha = opacity * 0.32f
+                        alpha = opacity * 0.38f
                     )
                     drawRect(
-                        color = Color.White.copy(alpha = 0.22f * opacity),
+                        color = Color.White.copy(alpha = 0.26f * opacity),
                         topLeft = Offset(x, reflectionTop + (maxH - peakY - taperedPeakH) * reflectionScale),
                         size = Size(barW, taperedPeakH * reflectionScale)
                     )
