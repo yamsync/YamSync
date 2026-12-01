@@ -412,7 +412,7 @@ YamSync создан на нативном стеке Compose Multiplatform, п�
 
 ## 🙏 Благодарности
 
-Спасибо **alexeyfv** и проекту **Slopless** за открытый датасет ИИ-исполнителей и API детектора. Эти данные используются при подготовке базы `yam-ai-blacklist`, на которой работает фильтр ИИ-музыки в YamSync. [Slopless на GitHub](https://github.com/alexeyfv/slopless)
+Спасибо **alexeyfv** и проекту **Slopless** за открытый датасет ИИ-исполнителей и API детектора. [Slopless на GitHub](https://github.com/alexeyfv/slopless)
 
 ---
 
