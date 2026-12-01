@@ -56,8 +56,8 @@
         <sub><b>📜 Главная и медиатека</b></sub>
       </td>
       <td align="center" style="border: none; padding: 6px;">
-        <img src="docs/screenshots/sync.png" width="175" alt="P2P синхронизация фонотеки YamSync по Wi-Fi" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
-        <sub><b>⚡ Wi-Fi-синхронизация</b></sub>
+        <img src="docs/screenshots/charts.png" width="175" alt="Музыкальные чарты в YamSync: рейтинг из 100 треков" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
+        <sub><b>📈 Чарты</b></sub>
       </td>
       <td align="center" style="border: none; padding: 6px;">
         <img src="docs/screenshots/equalizer.png" width="175" alt="10-полосный эквалайзер в плеере YamSync" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
