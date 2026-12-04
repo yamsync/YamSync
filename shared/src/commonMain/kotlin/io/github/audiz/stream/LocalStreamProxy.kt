@@ -12,7 +12,8 @@ expect object LocalStreamProxy {
         repository: MusicRepository,
         getMusicStoragePath: () -> String,
         isRecordToDisk: () -> Boolean,
-        onTrackSaved: ((trackId: String, filePath: String) -> Unit)? = null
+        onTrackSaved: ((trackId: String, filePath: String) -> Unit)? = null,
+        onStreamReadFailed: ((trackId: String) -> Unit)? = null
     )
     fun stop()
     fun getStreamUrl(trackId: String, quality: String, title: String, artist: String): String

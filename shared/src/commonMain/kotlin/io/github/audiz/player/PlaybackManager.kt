@@ -23,9 +23,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlin.concurrent.Volatile
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * 🎵 Выделенный менеджер воспроизведения музыки и управления очередью треков.
@@ -52,6 +57,11 @@ class PlaybackManager(
     private val onTrackMetadataChanged: ((FullTrackInfo) -> Unit)? = null,
     private val onPlaybackConfirmed: ((String) -> Unit)? = null,
 ) {
+    private val streamReadFailureEvents = Channel<String>(Channel.CONFLATED)
+    internal val streamReadFailures = streamReadFailureEvents.receiveAsFlow()
+    private var lastStreamWarningTrackId: String? = null
+    private var lastStreamWarningAt: TimeMark? = null
+
     val upNextQueue = UpNextQueue()
     private var restoringUpNext = false
     private val queuePersistence = PlaybackQueuePersistence(scope)
@@ -366,11 +376,23 @@ class PlaybackManager(
                         currentPlayingSizeBytes = getFileSize(filePath).takeIf { it > 0 }
                     }
                     onTrackSavedToDisk?.invoke()
+                },
+                onStreamReadFailed = { failedTrackId ->
+                    scope.launch { reportStreamReadFailure(failedTrackId) }
                 }
             )
         } catch (e: Throwable) {
             println("PlaybackManager: Ошибка запуска LocalStreamProxy: ${e.message}")
         }
+    }
+
+    private fun reportStreamReadFailure(failedTrackId: String) {
+        if (failedTrackId != trackId || currentPlayingFilePath != null || (!isPlaying && !isPlayLoading)) return
+        if (failedTrackId == lastStreamWarningTrackId && lastStreamWarningAt?.elapsedNow()?.let { it < 15.seconds } == true) return
+
+        lastStreamWarningTrackId = failedTrackId
+        lastStreamWarningAt = TimeSource.Monotonic.markNow()
+        streamReadFailureEvents.trySend(failedTrackId)
     }
 
     fun changeVolume(newVolume: Float) {
