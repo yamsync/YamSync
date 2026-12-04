@@ -94,6 +94,16 @@ fun App() {
         }
     }
 
+    val streamWarningHost = remember { SnackbarHostState() }
+    val activeTrackId = searchViewModel.playerTrackId
+    LaunchedEffect(searchViewModel, activeTrackId) {
+        searchViewModel.playbackManager.streamReadFailures.collectLatest { failedTrackId ->
+            if (failedTrackId == activeTrackId) {
+                streamWarningHost.showSnackbar("Сбой связи с аудиосервером", duration = SnackbarDuration.Short)
+            }
+        }
+    }
+
     val supportScope = rememberCoroutineScope()
     val starPromptManager = remember { io.github.audiz.support.StarPromptManager() }
 
@@ -696,6 +706,27 @@ fun App() {
                             )
                         }
                     }
+                }
+            }
+
+            SnackbarHost(
+                hostState = streamWarningHost,
+                modifier = Modifier.align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .widthIn(max = 400.dp),
+            ) { warning ->
+                Snackbar(
+                    dismissAction = {
+                        IconButton(
+                            onClick = warning::dismiss,
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Закрыть уведомление")
+                        }
+                    },
+                ) {
+                    Text(warning.visuals.message, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
