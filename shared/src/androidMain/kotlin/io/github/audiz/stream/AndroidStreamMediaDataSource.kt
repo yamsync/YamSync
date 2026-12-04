@@ -24,6 +24,7 @@ class AndroidStreamMediaDataSource(
     private val repository: MusicRepository,
     private val trackId: String,
     private val quality: String,
+    private val onStreamReadFailed: () -> Unit,
     private val onMetaLoaded: ((TrackStreamMeta) -> Unit)? = null
 ) : MediaDataSource() {
 
@@ -92,10 +93,13 @@ class AndroidStreamMediaDataSource(
             while (remaining > 0 && !isClosed.get()) {
                 val chunkIndex = currentPos / chunkSize
                 val offsetInChunk = (currentPos % chunkSize).toInt()
-                val chunkData = getOrFetchChunk(m, chunkIndex) ?: break
+                val chunkData = getOrFetchChunk(m, chunkIndex)
+                if (chunkData == null || chunkData.size <= offsetInChunk) {
+                    if (!isClosed.get()) onStreamReadFailed()
+                    break
+                }
 
                 val available = chunkData.size - offsetInChunk
-                if (available <= 0) break
 
                 val maxBufferCanHold = buffer.size - currentOffset
                 if (maxBufferCanHold <= 0) break

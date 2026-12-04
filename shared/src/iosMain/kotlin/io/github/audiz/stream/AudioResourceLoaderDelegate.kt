@@ -24,6 +24,7 @@ class AudioResourceLoaderDelegate(
     private val repository: MusicRepository,
     private val trackId: String,
     private val quality: String,
+    private val onStreamReadFailed: () -> Unit,
     private val onMetaLoaded: ((TrackStreamMeta) -> Unit)? = null
 ) : NSObject(), AVAssetResourceLoaderDelegateProtocol {
 
@@ -104,7 +105,16 @@ class AudioResourceLoaderDelegate(
 
                     while (pos <= targetEnd && isActive) {
                         val chunkEnd = minOf(pos + chunkSize - 1L, targetEnd)
-                        val enc = repository.fetchEncryptedRange(meta.directUrl, pos, chunkEnd)
+                        val enc = try {
+                            repository.fetchEncryptedRange(meta.directUrl, pos, chunkEnd).also {
+                                check(it.isNotEmpty()) { "Пустой ответ при загрузке аудио" }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (isActive) onStreamReadFailed()
+                            throw e
+                        }
                         val dec = decryptAesCtrChunk(enc, meta.aesKey, pos)
 
                         dec.usePinned { pinned ->
@@ -121,8 +131,8 @@ class AudioResourceLoaderDelegate(
                 } else {
                     shouldWaitForLoadingOfRequestedResource.finishLoading()
                 }
-            } catch (_: CancellationException) {
-                // Запрос отменен AVFoundation (например, при смене позиции или скипе)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 CoreLogger.e("ResourceLoader", "Ошибка обработки loadingRequest: ${e.message}")
                 shouldWaitForLoadingOfRequestedResource.finishLoadingWithError(

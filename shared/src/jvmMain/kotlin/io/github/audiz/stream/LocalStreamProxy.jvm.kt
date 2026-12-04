@@ -37,6 +37,7 @@ actual object LocalStreamProxy {
     @Volatile private var getMusicStoragePathFunc: (() -> String)? = null
     @Volatile private var isRecordToDiskFunc: (() -> Boolean)? = null
     @Volatile private var onTrackSavedCallback: ((trackId: String, filePath: String) -> Unit)? = null
+    @Volatile private var onStreamReadFailedCallback: ((trackId: String) -> Unit)? = null
 
     private val threadPool = Executors.newCachedThreadPool { runnable ->
         Thread(runnable).apply {
@@ -162,7 +163,8 @@ actual object LocalStreamProxy {
         repository: MusicRepository,
         getMusicStoragePath: () -> String,
         isRecordToDisk: () -> Boolean,
-        onTrackSaved: ((trackId: String, filePath: String) -> Unit)?
+        onTrackSaved: ((trackId: String, filePath: String) -> Unit)?,
+        onStreamReadFailed: ((trackId: String) -> Unit)?
     ) {
         synchronized(stateLock) {
             if (serverSocket?.isClosed == false) return
@@ -171,6 +173,7 @@ actual object LocalStreamProxy {
             this.getMusicStoragePathFunc = getMusicStoragePath
             this.isRecordToDiskFunc = isRecordToDisk
             this.onTrackSavedCallback = onTrackSaved
+            this.onStreamReadFailedCallback = onStreamReadFailed
 
             try {
                 val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
@@ -204,6 +207,7 @@ actual object LocalStreamProxy {
                 serverSocket?.close()
             } catch (_: Exception) {}
             serverSocket = null
+            onStreamReadFailedCallback = null
             assignedPort = 0
             sessions.values.forEach { it.close() }
             sessions.clear()
@@ -455,10 +459,13 @@ actual object LocalStreamProxy {
             while (currentPos <= rangeEnd && !session.isClosed && !socket.isClosed) {
                 val chunkIndex = (currentPos / chunkSize).toInt()
                 val offsetInChunk = (currentPos % chunkSize).toInt()
-                val chunk = session.getChunk(chunkIndex) ?: break
+                val chunk = session.getChunk(chunkIndex)
+                if (chunk == null || chunk.size <= offsetInChunk) {
+                    if (!session.isClosed) onStreamReadFailedCallback?.invoke(session.trackId)
+                    break
+                }
 
                 val available = chunk.size - offsetInChunk
-                if (available <= 0) break
 
                 val bytesToSend = minOf(available.toLong(), rangeEnd - currentPos + 1L).toInt()
                 out.write(chunk, offsetInChunk, bytesToSend)

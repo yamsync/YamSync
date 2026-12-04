@@ -23,6 +23,7 @@ actual object LocalStreamProxy {
     @Volatile private var getMusicStoragePathFunc: (() -> String)? = null
     @Volatile private var isRecordToDiskFunc: (() -> Boolean)? = null
     @Volatile private var onTrackSavedCallback: ((trackId: String, filePath: String) -> Unit)? = null
+    @Volatile private var onStreamReadFailedCallback: ((trackId: String) -> Unit)? = null
 
     private val proxyScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private val activeDownloadJobs = mutableMapOf<String, Job>()
@@ -31,7 +32,8 @@ actual object LocalStreamProxy {
         repository: MusicRepository,
         getMusicStoragePath: () -> String,
         isRecordToDisk: () -> Boolean,
-        onTrackSaved: ((trackId: String, filePath: String) -> Unit)?
+        onTrackSaved: ((trackId: String, filePath: String) -> Unit)?,
+        onStreamReadFailed: ((trackId: String) -> Unit)?
     ) {
         stateLock.lock()
         try {
@@ -39,6 +41,7 @@ actual object LocalStreamProxy {
             this.getMusicStoragePathFunc = getMusicStoragePath
             this.isRecordToDiskFunc = isRecordToDisk
             this.onTrackSavedCallback = onTrackSaved
+            this.onStreamReadFailedCallback = onStreamReadFailed
             this.isStarted = true
             CoreLogger.i("LocalStreamProxy", "iOS LocalStreamProxy активирован (AVAssetResourceLoaderDelegate)")
         } finally {
@@ -52,6 +55,7 @@ actual object LocalStreamProxy {
         try {
             isStarted = false
             repository = null
+            onStreamReadFailedCallback = null
             jobsToCancel = activeDownloadJobs.values.toList()
             activeDownloadJobs.clear()
             CoreLogger.d("LocalStreamProxy", "iOS LocalStreamProxy остановлен")
@@ -100,6 +104,7 @@ actual object LocalStreamProxy {
             repository = repo,
             trackId = trackId,
             quality = quality,
+            onStreamReadFailed = { onStreamReadFailedCallback?.invoke(trackId) },
             onMetaLoaded = { meta ->
                 if (isRecordToDiskFunc?.invoke() == true) {
                     triggerBackgroundSave(meta, trackId, quality, title, artist)
