@@ -537,6 +537,7 @@ internal fun MobileFullPlayerSheet(
         modifier = modifier
             .fillMaxSize()
             .then(trackSwipeModifier)
+            .then(dismissDragModifier)
             .offset { IntOffset(0, (dragOffsetY + animatedOffsetY.value).roundToInt()) },
         color = MaterialTheme.colorScheme.surface
     ) {
@@ -602,7 +603,6 @@ internal fun MobileFullPlayerSheet(
                 maxWidth = pageWidth,
                 modifier = Modifier.graphicsLayer { translationX = trackSwipeFraction.floatValue * widthPx },
                 controlModifier = controlModifier,
-                dismissDragModifier = dismissDragModifier,
             )
         }
     }
@@ -645,7 +645,6 @@ private fun MobileFullPlayerPage(
     maxWidth: Dp,
     modifier: Modifier = Modifier,
     controlModifier: Modifier = Modifier,
-    dismissDragModifier: Modifier = Modifier,
     swipePreviewCover: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val isNarrow = maxWidth < 360.dp
@@ -665,9 +664,7 @@ private fun MobileFullPlayerPage(
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(dismissDragModifier),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
@@ -781,10 +778,7 @@ private fun MobileFullPlayerPage(
         } else {
             AnimatedPlayerCover(
                 state = state,
-                modifier = coverModifier.then(dismissDragModifier),
-                onCoverClick = actions.onPlayPause,
-                onOpenEqualizer = actions.onOpenEqualizer,
-                spectrumModifier = if (actions.onOpenEqualizer != null) controlModifier else Modifier,
+                modifier = coverModifier,
             )
         }
 
@@ -814,7 +808,7 @@ private fun MobileFullPlayerPage(
         FullPlayerTimeline(
             state = state,
             onSeek = actions.onSeek,
-            modifier = Modifier.padding(top = 10.dp),
+            modifier = Modifier.padding(top = 10.dp).then(controlModifier),
         )
 
         val playButtonSize = if (isNarrow) 58.dp else 68.dp

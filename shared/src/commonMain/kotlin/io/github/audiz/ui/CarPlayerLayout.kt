@@ -239,9 +239,8 @@ private fun CompactFullPlayer(
                 ) {
                     BoxWithConstraints(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                         AnimatedPlayerCover(
-                            state, Modifier.size(minOf(maxWidth, maxHeight)),
-                            onCoverClick = actions.onPlayPause.takeIf { mobileControls },
-                            onOpenEqualizer = actions.onOpenEqualizer.takeIf { mobileControls },
+                            state = state,
+                            modifier = Modifier.size(minOf(maxWidth, maxHeight)),
                         )
                     }
                     trackInfo(Modifier.weight(1f))
@@ -252,9 +251,8 @@ private fun CompactFullPlayer(
                     contentAlignment = Alignment.Center,
                 ) {
                     AnimatedPlayerCover(
-                        state, Modifier.size(minOf(maxWidth, maxHeight)),
-                        onCoverClick = actions.onPlayPause.takeIf { mobileControls },
-                        onOpenEqualizer = actions.onOpenEqualizer.takeIf { mobileControls },
+                        state = state,
+                        modifier = Modifier.size(minOf(maxWidth, maxHeight)),
                     )
                 }
                 trackInfo(Modifier.fillMaxWidth())

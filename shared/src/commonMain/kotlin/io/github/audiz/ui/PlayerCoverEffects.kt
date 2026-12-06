@@ -299,13 +299,19 @@ fun CoverSpectrumVisualizer(
                     )
                 )
             )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = onOpenEqualizer != null,
-                onClick = { onOpenEqualizer?.invoke() }
+            .then(
+                if (onOpenEqualizer != null) {
+                    Modifier
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onOpenEqualizer.invoke() }
+                        )
+                        .pointerHoverIcon(PointerIcon.Hand)
+                } else {
+                    Modifier
+                }
             )
-            .pointerHoverIcon(if (onOpenEqualizer != null) PointerIcon.Hand else PointerIcon.Default)
     ) {
         val bottomInset = maxOf(maxWidth * 0.045f, coverCornerRadius * 0.45f)
         val spectrumHeight = maxWidth * 0.20f
