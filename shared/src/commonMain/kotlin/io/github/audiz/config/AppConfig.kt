@@ -14,6 +14,7 @@ object AppConfigKeys {
     const val PLAYER_VOLUME = "player_volume"
     const val PLAYER_CROSSFADE_SECONDS = "player_crossfade_seconds"
     const val VISUALIZER_LATENCY_MS = "visualizer_latency_ms"
+    const val SPECTRUM_VISUALIZER_ENABLED = "spectrum_visualizer_enabled"
     const val EQ_ENABLED = "eq_enabled"
     const val EQ_HPF = "eq_hpf"
     const val EQ_LPF = "eq_lpf"

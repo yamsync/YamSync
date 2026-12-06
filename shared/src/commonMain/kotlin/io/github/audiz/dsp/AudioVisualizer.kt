@@ -1,8 +1,11 @@
 package io.github.audiz.dsp
 
+import io.github.audiz.AppConfigKeys
 import io.github.audiz.loadAppConfig
 import io.github.audiz.saveAppConfig
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.concurrent.Volatile
 
 /**
@@ -56,6 +59,25 @@ object AudioVisualizer {
         }
 
     private fun currentTime(): Long = timeProvider()
+
+    private val _isEnabled = MutableStateFlow(
+        loadAppConfig(AppConfigKeys.SPECTRUM_VISUALIZER_ENABLED) != "false"
+    )
+    val isEnabledFlow: StateFlow<Boolean> = _isEnabled.asStateFlow()
+
+    val isEnabled: Boolean
+        get() = _isEnabled.value
+
+    fun setEnabled(enabled: Boolean) {
+        if (_isEnabled.value == enabled) return
+        _isEnabled.value = enabled
+        saveAppConfig(AppConfigKeys.SPECTRUM_VISUALIZER_ENABLED, enabled.toString())
+        if (!enabled) {
+            pcmAnalyzer.reset()
+            fiveBand.reset()
+            twentyFiveBand.reset()
+        }
+    }
 
     /**
      * Ручная задержка спектра в мс либо [LATENCY_AUTO].
@@ -155,6 +177,7 @@ object AudioVisualizer {
         if (maxEnergy > 0.02f) {
             markAudible()
         }
+        if (!isEnabled) return
         fiveBand.updateBands(b1, b2, b3, b4, b5)
     }
 
@@ -165,6 +188,15 @@ object AudioVisualizer {
      * 5 полос для иконок автоматически выводятся нисходящей агрегацией.
      */
     fun updateSpectrum(spectrum: FloatArray) {
+        if (!isEnabled) {
+            for (v in spectrum) {
+                if (v > 0.02f) {
+                    markAudible()
+                    break
+                }
+            }
+            return
+        }
         twentyFiveBand.updateSpectrum(spectrum)
         fiveBand.trackPeakEma = twentyFiveBand.trackPeakEma
 
@@ -208,7 +240,11 @@ object AudioVisualizer {
      * 📊 Обработать сырой 16-битный PCM-буфер (LE Stereo или Mono) через прецизионный FFT-анализатор
      */
     fun processPcmChunk(buffer: ByteArray, readBytes: Int) {
-        pcmAnalyzer.processPcmChunk(buffer, readBytes)
+        if (isEnabled) {
+            pcmAnalyzer.processPcmChunk(buffer, readBytes)
+        } else {
+            pcmAnalyzer.detectAudibleOnly(buffer, readBytes)
+        }
     }
 
     fun advanceFrame(dtSeconds: Float, isPlaying: Boolean): VisualizerFrame {

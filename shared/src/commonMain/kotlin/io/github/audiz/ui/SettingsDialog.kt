@@ -59,6 +59,7 @@ data class SettingsState(
     val customWallpaper: ImageBitmap? = null,
     val isWallpaperImporting: Boolean = false,
     val wallpaperImportError: String? = null,
+    val isSpectrumVisualizerEnabled: Boolean = true,
 )
 
 data class SettingsActions(
@@ -85,6 +86,7 @@ data class SettingsActions(
     val onSaveWaveLoopHistoryLimit: (Int) -> Unit = {},
     val onSaveBackgroundPattern: (BackgroundPattern) -> Unit = {},
     val onChooseWallpaper: () -> Unit = {},
+    val onToggleSpectrumVisualizer: (Boolean) -> Unit = {},
 )
 
 @Composable
@@ -232,7 +234,11 @@ private enum class SettingsSection(
         "Загрузки", Icons.Filled.Download,
         listOf(SettingsBlock.DownloadQuality, SettingsBlock.RecordToDisk, SettingsBlock.DownloadFolder, SettingsBlock.Storage)
     ),
-    Appearance("Оформление", Icons.Filled.Palette, listOf(SettingsBlock.Theme, SettingsBlock.Background, SettingsBlock.InterfaceMode)),
+    Appearance(
+        "Оформление",
+        Icons.Filled.Palette,
+        listOf(SettingsBlock.Theme, SettingsBlock.Background, SettingsBlock.InterfaceMode, SettingsBlock.SpectrumVisualizer)
+    ),
     Account("Аккаунт Яндекса", Icons.Filled.PersonOutline, listOf(SettingsBlock.YandexAccount)),
     MyWave("Моя волна", Icons.Filled.Waves, listOf(SettingsBlock.WaveLoopProtection)),
     Addons("Дополнения", Icons.Filled.Extension, emptyList()),

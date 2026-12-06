@@ -55,6 +55,7 @@ internal enum class SettingsBlock {
     Theme,
     Background,
     InterfaceMode,
+    SpectrumVisualizer,
     DownloadFolder,
     YandexAccount,
     WaveConnection,
@@ -81,6 +82,7 @@ internal enum class SettingsBlock {
                 onSelect = actions.onSaveBackgroundPattern,
             )
             InterfaceMode -> InterfaceModeSettings(state, actions)
+            SpectrumVisualizer -> SpectrumVisualizerSettings(state, actions)
             DownloadFolder -> DownloadFolderSettings(state, actions)
             YandexAccount -> YandexAccountSettings(state, actions)
             WaveConnection -> WaveConnectionSettings(state, actions)
@@ -487,6 +489,34 @@ private fun InterfaceModeSettings(state: SettingsState, actions: SettingsActions
                 Text(label, style = MaterialTheme.typography.bodyMedium)
             }
         }
+    }
+}
+
+@Composable
+private fun SpectrumVisualizerSettings(state: SettingsState, actions: SettingsActions) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = "Спектроанализатор",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Анимация спектра на обложке трека и индикатор воспроизведения",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = state.isSpectrumVisualizerEnabled,
+            onCheckedChange = actions.onToggleSpectrumVisualizer,
+            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+        )
     }
 }
 

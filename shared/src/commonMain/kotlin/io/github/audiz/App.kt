@@ -761,6 +761,7 @@ fun App() {
                     aiBlacklistVersion = searchViewModel.aiBlacklist?.version,
                     waveLoopProtectionEnabled = searchViewModel.waveLoopProtectionEnabled,
                     waveLoopHistoryLimit = searchViewModel.waveLoopHistoryLimit,
+                    isSpectrumVisualizerEnabled = searchViewModel.isSpectrumVisualizerEnabled,
                 ),
                 actions = SettingsActions(
                     onClose = { nav.settingsExpanded = false },
@@ -792,6 +793,7 @@ fun App() {
                     onSaveAiFilterMode = searchViewModel::saveAiFilterMode,
                     onToggleWaveLoopProtection = searchViewModel::setWaveLoopProtection,
                     onSaveWaveLoopHistoryLimit = searchViewModel::saveWaveLoopHistoryLimit,
+                    onToggleSpectrumVisualizer = searchViewModel::toggleSpectrumVisualizer,
                 )
             )
 
