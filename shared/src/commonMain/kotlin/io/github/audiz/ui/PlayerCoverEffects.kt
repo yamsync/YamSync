@@ -127,15 +127,17 @@ internal fun AnimatedPlayerCover(
             coverCornerRadius = coverCornerRadius,
             onClick = onCoverClick,
         ) {
-            CoverSpectrumVisualizer(
-                isPlaying = state.isActivelyPlaying,
-                glowLeft = glowLeft,
-                glowRight = glowRight,
-                onOpenEqualizer = onOpenEqualizer,
-                coverCornerRadius = coverCornerRadius,
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .then(spectrumModifier)
-            )
+            if (state.isSpectrumVisualizerEnabled) {
+                CoverSpectrumVisualizer(
+                    isPlaying = state.isActivelyPlaying,
+                    glowLeft = glowLeft,
+                    glowRight = glowRight,
+                    onOpenEqualizer = onOpenEqualizer,
+                    coverCornerRadius = coverCornerRadius,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .then(spectrumModifier)
+                )
+            }
         }
     }
 }

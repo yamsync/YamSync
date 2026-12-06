@@ -10,12 +10,14 @@ import kotlin.math.sin
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class AudioVisualizerTest {
 
     @BeforeTest
     fun setUp() {
+        AudioVisualizer.setEnabled(true)
         AudioVisualizer.latencyCompensationMs = 0L
         AudioVisualizer.timeProvider = { io.github.audiz.currentTimeMillis() }
         AudioVisualizer.reset()
@@ -299,5 +301,46 @@ class AudioVisualizerTest {
 
         val peakBand = spectrum.indices.maxByOrNull { spectrum[it] }
         assertEquals(14, peakBand, "1 кГц при 48 кГц должен попасть в полосу 14: ${spectrum.toList()}")
+    }
+
+    @Test
+    fun testDisableVisualizerStopsSpectrumButKeepsAudibilityDetection() {
+        var now = 10_000L
+        AudioVisualizer.timeProvider = { now }
+        AudioVisualizer.reset()
+
+        AudioVisualizer.updateBands(0.9f, 0.8f, 0.7f, 0.6f, 0.5f)
+        assertTrue(AudioVisualizer.levels.value[0] > AudioVisualizer.RESTING_LEVEL)
+
+        AudioVisualizer.setEnabled(false)
+        assertFalse(AudioVisualizer.isEnabled)
+        assertTrue(
+            AudioVisualizer.levels.value.all { it == AudioVisualizer.RESTING_LEVEL },
+            "Выключение должно сбрасывать полосы на уровень покоя"
+        )
+
+        val pcm = ByteArray(2048 * 2)
+        for (i in 0 until 2048) {
+            val s = (sin(2.0 * PI * 440.0 * i / 44100.0) * 24000.0).toInt().toShort()
+            pcm[i * 2] = (s.toInt() and 0xFF).toByte()
+            pcm[i * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
+        }
+        AudioVisualizer.resetTrackAudibility()
+        AudioVisualizer.processPcmChunk(pcm, pcm.size)
+
+        assertTrue(
+            AudioVisualizer.levels.value.all { it == AudioVisualizer.RESTING_LEVEL },
+            "При выключенном спектроанализаторе PCM не должен двигать полосы"
+        )
+
+        // Слышимость при этом зафиксирована: через 2.5 сек тишины в хвосте трека детектор сработает
+        now += 2500L
+        assertTrue(
+            AudioVisualizer.isSilenceDetectedInTail(positionMs = 198_000L, durationMs = 200_000L),
+            "Детектор тишины в хвосте трека должен работать и при выключенном спектроанализаторе"
+        )
+
+        AudioVisualizer.setEnabled(true)
+        assertTrue(AudioVisualizer.isEnabled)
     }
 }

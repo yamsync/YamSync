@@ -39,6 +39,7 @@ object IosSpectrumFeed {
 
     /** Вызывается только с последовательной очереди анализа. */
     fun submit(samples: FloatArray, count: Int, sampleRate: Float) {
+        if (!AudioVisualizer.isEnabled) return
         if (pendingReset) {
             pendingReset = false
             analyzer.reset()

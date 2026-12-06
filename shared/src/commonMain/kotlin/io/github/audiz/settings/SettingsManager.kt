@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import io.github.audiz.AppConfigKeys
 import io.github.audiz.YandexCookieService
 import io.github.audiz.api.MusicRepository
+import io.github.audiz.dsp.AudioVisualizer
 import io.github.audiz.getDefaultMusicDir
 import io.github.audiz.getPlatform
 import io.github.audiz.loadAppConfig
@@ -74,6 +75,9 @@ class SettingsManager(
         private set
 
     var isUiWatchdogEnabled by mutableStateOf(loadAppConfig(AppConfigKeys.UI_WATCHDOG_ENABLED) == "true")
+        private set
+
+    var isSpectrumVisualizerEnabled by mutableStateOf(AudioVisualizer.isEnabled)
         private set
 
     init {
@@ -153,5 +157,10 @@ class SettingsManager(
         } else {
             io.github.audiz.debug.UiWatchdog.stop()
         }
+    }
+
+    fun toggleSpectrumVisualizer(enabled: Boolean) {
+        isSpectrumVisualizerEnabled = enabled
+        AudioVisualizer.setEnabled(enabled)
     }
 }

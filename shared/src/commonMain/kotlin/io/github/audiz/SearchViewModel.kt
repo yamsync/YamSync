@@ -381,6 +381,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val isUiWatchdogActive: Boolean get() = settingsManager.isUiWatchdogEnabled
     fun toggleUiWatchdog(active: Boolean = !isUiWatchdogActive) = settingsManager.toggleUiWatchdog(active)
 
+    val isSpectrumVisualizerEnabled: Boolean get() = settingsManager.isSpectrumVisualizerEnabled
+    fun toggleSpectrumVisualizer(enabled: Boolean = !isSpectrumVisualizerEnabled) =
+        settingsManager.toggleSpectrumVisualizer(enabled)
+
     val isCurrentTrackSavingToDisk: Boolean get() = downloadManager.isCurrentTrackSavingToDisk
 
     val isCurrentTrackLocal: Boolean
@@ -1054,6 +1058,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             waveTags = wave?.tags.orEmpty(),
             isMobile = isMobileUi,
             upNextCount = upNextState.pending.size,
+            isSpectrumVisualizerEnabled = isSpectrumVisualizerEnabled,
         )
     }
 

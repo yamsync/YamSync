@@ -36,6 +36,7 @@ data class PlayerUiState(
     val isLocalTrack: Boolean = false,
     val trackId: String? = null,
     val trackArtists: List<FullArtistInfo> = emptyList(),
+    val isSpectrumVisualizerEnabled: Boolean = true,
 ) {
     val isActivelyPlaying: Boolean
         get() = isPlaying && !isPaused

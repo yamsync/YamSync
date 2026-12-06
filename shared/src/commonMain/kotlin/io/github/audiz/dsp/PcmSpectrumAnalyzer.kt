@@ -194,6 +194,44 @@ class PcmSpectrumAnalyzer(
     }
 
     /**
+     * Лёгкая проверка слышимости PCM-чанка без расчёта FFT (когда визуализация отключена).
+     */
+    fun detectAudibleOnly(buffer: ByteArray, readBytes: Int) {
+        if (readBytes < 4) return
+
+        var maxSampleAbs = 0f
+        var energySum = 0f
+        var extractedCount = 0
+
+        var i = 0
+        while (i + 1 < readBytes && extractedCount < MAX_TEMP_SAMPLES) {
+            val s1 = ((buffer[i].toInt() and 0xFF) or (buffer[i + 1].toInt() shl 8)).toShort()
+            val left = s1 / 32768.0f
+            i += 2
+
+            val mono = if (i + 1 < readBytes) {
+                val s2 = ((buffer[i].toInt() and 0xFF) or (buffer[i + 1].toInt() shl 8)).toShort()
+                val right = s2 / 32768.0f
+                i += 2
+                (left + right) * 0.5f
+            } else {
+                left
+            }
+
+            val absVal = abs(mono)
+            if (absVal > maxSampleAbs) maxSampleAbs = absVal
+            energySum += absVal
+            extractedCount++
+        }
+
+        if (extractedCount == 0) return
+        val avgEnergy = energySum / extractedCount
+        if (maxSampleAbs > 0.015f || avgEnergy > 0.005f) {
+            onAudibleEnergyDetected?.invoke()
+        }
+    }
+
+    /**
      * 📊 Обработать моно-сэмплы float (-1..1) и рассчитать 25-полосный спектр
      */
     fun processMonoFloat(samples: FloatArray, count: Int) {

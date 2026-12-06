@@ -108,12 +108,14 @@ fun DesktopPlayerBar(
                                 )
                             } else Icon(Icons.Filled.MusicNote, null, modifier = Modifier.size(16.dp), tint = tint)
                         }
-                        NowPlayingIndicator(
-                            isPlaying = state.isActivelyPlaying,
-                            barWidth = 2.dp,
-                            barSpacing = 1.dp,
-                            maxHeight = 14.dp
-                        )
+                        if (state.isSpectrumVisualizerEnabled) {
+                            NowPlayingIndicator(
+                                isPlaying = state.isActivelyPlaying,
+                                barWidth = 2.dp,
+                                barSpacing = 1.dp,
+                                maxHeight = 14.dp
+                            )
+                        }
                         val waveRowModifier = if (state.isWave && actions.onOpenWaveThemes != null) {
                             Modifier.weight(1f)
                                 .clip(RoundedCornerShape(6.dp))

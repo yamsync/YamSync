@@ -203,7 +203,7 @@ fun MobileMiniPlayerBar(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
-                            if (state.isActivelyPlaying) {
+                            if (state.isActivelyPlaying && state.isSpectrumVisualizerEnabled) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -217,7 +217,7 @@ fun MobileMiniPlayerBar(
                                     )
                                 }
                             }
-                        } else if (state.isActivelyPlaying) {
+                        } else if (state.isActivelyPlaying && state.isSpectrumVisualizerEnabled) {
                             NowPlayingIndicator(
                                 isPlaying = true,
                                 color = MaterialTheme.colorScheme.onPrimary,

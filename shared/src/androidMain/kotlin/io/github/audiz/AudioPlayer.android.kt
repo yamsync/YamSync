@@ -60,6 +60,16 @@ actual class AudioPlayer actual constructor() {
                 applyEqualizerState(state)
             }
         }
+        playerScope.launch {
+            AudioVisualizer.isEnabledFlow.collect { enabled ->
+                if (!enabled) {
+                    releaseVisualizer()
+                } else if (visualizer == null && isPlaying()) {
+                    val sessionId = mediaPlayer?.audioSessionId ?: 0
+                    if (sessionId > 0) setupVisualizer(sessionId)
+                }
+            }
+        }
     }
 
     private var tempFile: File? = null
@@ -615,7 +625,9 @@ actual class AudioPlayer actual constructor() {
             mediaPlayer?.start()
             fadingMediaPlayer?.start()
             try {
-                if (visualizer == null) {
+                if (!AudioVisualizer.isEnabled) {
+                    releaseVisualizer()
+                } else if (visualizer == null) {
                     val sessionId = mediaPlayer?.audioSessionId ?: 0
                     if (sessionId > 0) setupVisualizer(sessionId)
                 } else {
@@ -826,7 +838,7 @@ actual class AudioPlayer actual constructor() {
 
     private fun setupVisualizer(audioSessionId: Int) {
         releaseVisualizer()
-        if (audioSessionId <= 0) return
+        if (!AudioVisualizer.isEnabled || audioSessionId <= 0) return
 
         val context = AppContextHolder.appContext
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
