@@ -474,6 +474,18 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         playbackManager.systemMediaControls.updateLikedState(isLikedNow)
     }
 
+    fun toggleLikeTrack(track: FullTrackInfo) {
+        val targetId = track.realId?.takeIf { it.isNotBlank() && !isLocalTrackId(it) }
+            ?: track.id.takeIf { it.isNotBlank() && !isLocalTrackId(it) }
+            ?: return
+        val albumId = track.albums.firstOrNull()?.id
+        playlistManager.toggleLike(targetId, albumId)
+        val currentId = playerTrackId ?: currentWaveTrack?.id
+        if (currentId != null && PlaybackQueueManager.isSameTrack(track, currentId)) {
+            playbackManager.systemMediaControls.updateLikedState(playlistManager.isTrackLiked(targetId))
+        }
+    }
+
     /** Всегда поставить дизлайк текущему треку и переключить на следующий */
     fun dislikeCurrentTrackAndSkip() {
         if (isCurrentTrackLocal) {
