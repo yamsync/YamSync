@@ -1036,7 +1036,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         val library = playerLibraryState.takeIf { it.trackId == target?.id }
         return PlayerUiState(
             trackId = trackId ?: currentWave?.id,
-            trackArtists = if (aiFilterMode == AiFilterMode.OFF) emptyList() else playerTrackArtists,
+            trackArtists = playerTrackArtists,
             trackTitle = playerTrackTitle.ifEmpty { preview?.title ?: "Выберите трек" },
             artistName = playerArtistName.ifEmpty { preview?.artists?.joinToString { it.name }.orEmpty() },
             coverUri = playerCoverUri ?: currentWave?.coverUri.takeIf { isWave },
@@ -1676,27 +1676,31 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     private var artistLookupJob: Job? = null
 
-    fun openCurrentTrackArtist(onOpened: () -> Unit = {}) {
+    fun openCurrentTrackArtist(
+        artist: FullArtistInfo? = null,
+        onOpened: () -> Unit = {},
+    ) {
         val track = getCurrentPlayingTrackInfo() ?: return
-        val artistName = playerArtistName
+        val artistName = artist?.name?.takeIf { it.isNotBlank() } ?: playerArtistName
         artistLookupJob?.cancel()
         artistLookupJob = launchSafe {
             try {
-                val artist = withContext(DispatcherIO) {
+                val resolved = withContext(DispatcherIO) {
                     resolvePlayerArtist(
                         track = track,
                         fallbackName = artistName,
                         getTrackDetails = { repository.getTracksDetails(listOf(it)).result.firstOrNull() },
                         searchArtists = { name ->
                             repository.searchInstant(name).result?.results?.mapNotNull { it.artist }.orEmpty()
-                        }
+                        },
+                        preferredArtist = artist,
                     )
                 }
-                if (artist == null) {
+                if (resolved == null) {
                     errorMessage = "Не удалось найти исполнителя «$artistName» в каталоге Яндекс Музыки."
                     return@launchSafe
                 }
-                loadArtistTracks(artist.id.toString(), artist.name)
+                loadArtistTracks(resolved.id.toString(), resolved.name)
                 tracksListOrigin = TracksListOrigin.MOBILE_PLAYER
                 onOpened()
             } catch (e: CancellationException) {

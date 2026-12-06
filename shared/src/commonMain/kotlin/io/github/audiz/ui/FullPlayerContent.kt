@@ -29,7 +29,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.player.PlayerUiState
+import io.github.audiz.player.resolveDisplayArtists
 
 @Composable
 internal fun FullPlayerContextLabel(state: PlayerUiState, modifier: Modifier = Modifier) {
@@ -126,11 +128,12 @@ internal fun FullPlayerCover(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FullPlayerTrackInfo(
     state: PlayerUiState,
     modifier: Modifier = Modifier,
-    onOpenArtist: (() -> Unit)? = null,
+    onOpenArtist: ((FullArtistInfo) -> Unit)? = null,
     controlModifier: Modifier = Modifier,
     animateTitle: Boolean = false,
     titleSize: TextUnit = 22.sp,
@@ -156,29 +159,70 @@ internal fun FullPlayerTrackInfo(
             )
         }
         Spacer(modifier = Modifier.height(2.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = state.artistName.ifBlank { "Яндекс Музыка" },
-                modifier = Modifier.weight(1f, fill = false)
-                    .then(
-                        if (onOpenArtist != null) Modifier
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .then(controlModifier)
-                            .clickable(onClick = onOpenArtist)
-                        else Modifier
-                    ),
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = artistSize
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            AiTrackBadge(state.trackId, state.trackArtists)
+        val displayArtists = remember(state.trackArtists, state.artistName) {
+            resolveDisplayArtists(state.trackArtists, state.artistName)
+        }
+        val artistStyle = MaterialTheme.typography.bodyMedium.copy(
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Medium,
+            fontSize = artistSize
+        )
+        val separatorStyle = artistStyle.copy(
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (displayArtists.isEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Яндекс Музыка",
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = artistStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                AiTrackBadge(state.trackId, state.trackArtists)
+            }
+        } else {
+            FlowRow(
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            ) {
+                displayArtists.forEachIndexed { index, artist ->
+                    val isLast = index == displayArtists.lastIndex
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = artist.name,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .then(
+                                    if (onOpenArtist != null) Modifier
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .then(controlModifier)
+                                        .clickable { onOpenArtist(artist) }
+                                    else Modifier
+                                ),
+                            style = artistStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!isLast) {
+                            Text(
+                                text = ", ",
+                                style = separatorStyle,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier.padding(start = 6.dp).align(Alignment.CenterVertically),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AiTrackBadge(state.trackId, state.trackArtists)
+                }
+            }
         }
     }
 }

@@ -254,9 +254,9 @@ fun App() {
                         )
                     }
                 },
-                onOpenArtist = if (playerState.artistName.isNotBlank()) {
-                    {
-                        searchViewModel.openCurrentTrackArtist {
+                onOpenArtist = if (playerState.artistName.isNotBlank() || playerState.trackArtists.isNotEmpty()) {
+                    { artist ->
+                        searchViewModel.openCurrentTrackArtist(artist) {
                             if (!isLandscapeMobile) nav.updateMobilePlayerExpanded(false)
                         }
                     }
