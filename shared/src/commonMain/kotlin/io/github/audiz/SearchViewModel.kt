@@ -385,6 +385,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun toggleSpectrumVisualizer(enabled: Boolean = !isSpectrumVisualizerEnabled) =
         settingsManager.toggleSpectrumVisualizer(enabled)
 
+    val trackTitleMarqueeMode: io.github.audiz.ui.TrackTitleMarqueeMode
+        get() = settingsManager.trackTitleMarqueeMode
+
+    fun saveTrackTitleMarqueeMode(mode: io.github.audiz.ui.TrackTitleMarqueeMode) =
+        settingsManager.saveTrackTitleMarqueeMode(mode)
+
     val isCurrentTrackSavingToDisk: Boolean get() = downloadManager.isCurrentTrackSavingToDisk
 
     val isCurrentTrackLocal: Boolean

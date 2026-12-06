@@ -148,6 +148,7 @@ fun App() {
         },
         LocalBackgroundPattern provides searchViewModel.backgroundPattern,
         LocalCustomWallpaper provides searchViewModel.customWallpaper,
+        io.github.audiz.ui.LocalTrackTitleMarqueeMode provides searchViewModel.trackTitleMarqueeMode,
     ) {
     MaterialTheme(colorScheme = colors) {
         Surface(
@@ -762,6 +763,7 @@ fun App() {
                     waveLoopProtectionEnabled = searchViewModel.waveLoopProtectionEnabled,
                     waveLoopHistoryLimit = searchViewModel.waveLoopHistoryLimit,
                     isSpectrumVisualizerEnabled = searchViewModel.isSpectrumVisualizerEnabled,
+                    trackTitleMarqueeMode = searchViewModel.trackTitleMarqueeMode,
                 ),
                 actions = SettingsActions(
                     onClose = { nav.settingsExpanded = false },
@@ -794,6 +796,7 @@ fun App() {
                     onToggleWaveLoopProtection = searchViewModel::setWaveLoopProtection,
                     onSaveWaveLoopHistoryLimit = searchViewModel::saveWaveLoopHistoryLimit,
                     onToggleSpectrumVisualizer = searchViewModel::toggleSpectrumVisualizer,
+                    onSaveTrackTitleMarqueeMode = searchViewModel::saveTrackTitleMarqueeMode,
                 )
             )
 
