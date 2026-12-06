@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,6 +40,7 @@ import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.isLocalTrackId
 
 internal val LocalLikedTrackIds = compositionLocalOf<Set<String>> { emptySet() }
+internal val LocalToggleTrackLike = compositionLocalOf<((FullTrackInfo) -> Unit)?> { null }
 
 internal fun isTrackLikedInSet(track: FullTrackInfo, likedIds: Set<String>): Boolean {
     if (likedIds.isEmpty()) return false
@@ -74,8 +76,16 @@ internal fun PlaylistTrackRow(
     trailingContent: (@Composable () -> Unit)? = null,
     bottomContent: (@Composable () -> Unit)? = null,
     isLiked: Boolean = isTrackLikedInSet(track, LocalLikedTrackIds.current),
+    onToggleLike: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val toggleLikeFromLocal = LocalToggleTrackLike.current
+    val canLikeTrack = !isLocalTrackId(track.id) || (track.realId != null && !isLocalTrackId(track.realId))
+    val resolvedToggleLike = onToggleLike ?: if (canLikeTrack && toggleLikeFromLocal != null) {
+        { toggleLikeFromLocal(track) }
+    } else {
+        null
+    }
     val colors = MaterialTheme.colorScheme
     val corner = 14.dp
     val shape = RoundedCornerShape(
@@ -176,7 +186,14 @@ internal fun PlaylistTrackRow(
                             )
                         }
                         trailingContent?.invoke()
-                        PlaylistTrackMenu(onAddToPlaylist, onQueue, onRemove, extraMenuItems)
+                        PlaylistTrackMenu(
+                            onAddToPlaylist = onAddToPlaylist,
+                            onQueue = onQueue,
+                            onRemove = onRemove,
+                            isLiked = isLiked,
+                            onToggleLike = resolvedToggleLike,
+                            extraMenuItems = extraMenuItems,
+                        )
                     }
                 },
             ) { measurables, constraints ->
@@ -277,9 +294,11 @@ private fun PlaylistTrackMenu(
     onAddToPlaylist: (() -> Unit)?,
     onQueue: (() -> Unit)?,
     onRemove: (() -> Unit)?,
+    isLiked: Boolean,
+    onToggleLike: (() -> Unit)?,
     extraMenuItems: (@Composable (dismiss: () -> Unit) -> Unit)?,
 ) {
-    if (onAddToPlaylist == null && onQueue == null && onRemove == null && extraMenuItems == null) return
+    if (onAddToPlaylist == null && onQueue == null && onRemove == null && onToggleLike == null && extraMenuItems == null) return
 
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -291,6 +310,20 @@ private fun PlaylistTrackMenu(
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             extraMenuItems?.invoke { expanded = false }
+            if (onToggleLike != null) {
+                DropdownMenuItem(
+                    text = { Text(if (isLiked) "Убрать из любимых" else "Добавить в любимые", maxLines = 1) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            contentDescription = null,
+                            tint = if (isLiked) Color(0xFFFF3B5C) else LocalContentColor.current,
+                        )
+                    },
+                    onClick = { expanded = false; onToggleLike() },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                )
+            }
             if (onAddToPlaylist != null) {
                 DropdownMenuItem(
                     text = { Text("Добавить в плейлист", maxLines = 1) },
@@ -308,7 +341,7 @@ private fun PlaylistTrackMenu(
                 )
             }
             if (onRemove != null) {
-                if (onAddToPlaylist != null || onQueue != null) HorizontalDivider()
+                if (onAddToPlaylist != null || onQueue != null || onToggleLike != null) HorizontalDivider()
                 val error = MaterialTheme.colorScheme.error
                 DropdownMenuItem(
                     text = { Text("Удалить трек…", color = error, maxLines = 1) },
