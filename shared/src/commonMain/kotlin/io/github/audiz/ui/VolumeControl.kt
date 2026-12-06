@@ -15,13 +15,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 @Composable
 fun ThinVerticalSlider(
@@ -123,13 +124,13 @@ internal fun VolumeButtonIcon(
         Icons.AutoMirrored.Filled.VolumeOff -> 16.5f / 18f
         else -> 16.5f / 17.54f
     }
+    val iconSize = with(LocalDensity.current) {
+        (shuffleIconSize.toPx() * scale).roundToInt().toDp()
+    }
     Icon(
         imageVector = speaker,
         contentDescription = contentDescription,
-        modifier = Modifier.size(shuffleIconSize).graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        },
+        modifier = Modifier.size(iconSize),
         tint = tint,
     )
 }
