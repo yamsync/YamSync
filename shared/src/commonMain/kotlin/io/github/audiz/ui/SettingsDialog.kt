@@ -60,6 +60,7 @@ data class SettingsState(
     val isWallpaperImporting: Boolean = false,
     val wallpaperImportError: String? = null,
     val isSpectrumVisualizerEnabled: Boolean = true,
+    val trackTitleMarqueeMode: TrackTitleMarqueeMode = TrackTitleMarqueeMode.BOUNCE,
 )
 
 data class SettingsActions(
@@ -87,6 +88,7 @@ data class SettingsActions(
     val onSaveBackgroundPattern: (BackgroundPattern) -> Unit = {},
     val onChooseWallpaper: () -> Unit = {},
     val onToggleSpectrumVisualizer: (Boolean) -> Unit = {},
+    val onSaveTrackTitleMarqueeMode: (TrackTitleMarqueeMode) -> Unit = {},
 )
 
 @Composable
@@ -237,7 +239,13 @@ private enum class SettingsSection(
     Appearance(
         "Оформление",
         Icons.Filled.Palette,
-        listOf(SettingsBlock.Theme, SettingsBlock.Background, SettingsBlock.InterfaceMode, SettingsBlock.SpectrumVisualizer)
+        listOf(
+            SettingsBlock.Theme,
+            SettingsBlock.Background,
+            SettingsBlock.InterfaceMode,
+            SettingsBlock.SpectrumVisualizer,
+            SettingsBlock.TrackTitleMarquee,
+        )
     ),
     Account("Аккаунт Яндекса", Icons.Filled.PersonOutline, listOf(SettingsBlock.YandexAccount)),
     MyWave("Моя волна", Icons.Filled.Waves, listOf(SettingsBlock.WaveLoopProtection)),

@@ -7,6 +7,7 @@ import io.github.audiz.AppConfigKeys
 import io.github.audiz.YandexCookieService
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.dsp.AudioVisualizer
+import io.github.audiz.ui.TrackTitleMarqueeMode
 import io.github.audiz.getDefaultMusicDir
 import io.github.audiz.getPlatform
 import io.github.audiz.loadAppConfig
@@ -78,6 +79,11 @@ class SettingsManager(
         private set
 
     var isSpectrumVisualizerEnabled by mutableStateOf(AudioVisualizer.isEnabled)
+        private set
+
+    var trackTitleMarqueeMode by mutableStateOf(
+        TrackTitleMarqueeMode.fromKey(loadAppConfig(AppConfigKeys.TRACK_TITLE_MARQUEE_MODE))
+    )
         private set
 
     init {
@@ -162,5 +168,10 @@ class SettingsManager(
     fun toggleSpectrumVisualizer(enabled: Boolean) {
         isSpectrumVisualizerEnabled = enabled
         AudioVisualizer.setEnabled(enabled)
+    }
+
+    fun saveTrackTitleMarqueeMode(mode: TrackTitleMarqueeMode) {
+        trackTitleMarqueeMode = mode
+        saveAppConfig(AppConfigKeys.TRACK_TITLE_MARQUEE_MODE, mode.key)
     }
 }

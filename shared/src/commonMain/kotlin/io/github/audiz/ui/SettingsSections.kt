@@ -56,6 +56,7 @@ internal enum class SettingsBlock {
     Background,
     InterfaceMode,
     SpectrumVisualizer,
+    TrackTitleMarquee,
     DownloadFolder,
     YandexAccount,
     WaveConnection,
@@ -83,6 +84,7 @@ internal enum class SettingsBlock {
             )
             InterfaceMode -> InterfaceModeSettings(state, actions)
             SpectrumVisualizer -> SpectrumVisualizerSettings(state, actions)
+            TrackTitleMarquee -> TrackTitleMarqueeSettings(state, actions)
             DownloadFolder -> DownloadFolderSettings(state, actions)
             YandexAccount -> YandexAccountSettings(state, actions)
             WaveConnection -> WaveConnectionSettings(state, actions)
@@ -517,6 +519,51 @@ private fun SpectrumVisualizerSettings(state: SettingsState, actions: SettingsAc
             onCheckedChange = actions.onToggleSpectrumVisualizer,
             modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
         )
+    }
+}
+
+@Composable
+private fun TrackTitleMarqueeSettings(state: SettingsState, actions: SettingsActions) {
+    Text(
+        text = "Прокрутка названия трека",
+        style = MaterialTheme.typography.labelLarge,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+    Spacer(modifier = Modifier.height(2.dp))
+    Text(
+        text = "Поведение длинного названия в плеере, если оно не помещается по ширине",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(modifier = Modifier.height(4.dp))
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        TrackTitleMarqueeMode.entries.forEach { mode ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .selectable(
+                        selected = state.trackTitleMarqueeMode == mode,
+                        onClick = { actions.onSaveTrackTitleMarqueeMode(mode) },
+                        role = Role.RadioButton,
+                    )
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RadioButton(selected = state.trackTitleMarqueeMode == mode, onClick = null)
+                Text(
+                    text = mode.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 

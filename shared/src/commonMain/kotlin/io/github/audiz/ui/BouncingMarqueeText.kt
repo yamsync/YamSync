@@ -19,19 +19,35 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+enum class TrackTitleMarqueeMode(val key: String, val title: String) {
+    BOUNCE("bounce", "Вперёд-назад"),
+    LOOP("loop", "По кругу"),
+    OFF("off", "Не двигать");
+
+    companion object {
+        fun fromKey(key: String?): TrackTitleMarqueeMode =
+            entries.firstOrNull { it.key == key } ?: BOUNCE
+    }
+}
+
+val LocalTrackTitleMarqueeMode = compositionLocalOf { TrackTitleMarqueeMode.BOUNCE }
+
 /**
- * Бегущая строка, бегающая вперед и назад (bouncing / reverse),
- * если текст не помещается в доступную ширину контейнера.
- * Текст сразу отображается полностью. Движение равномерное (LinearEasing).
- * Скорость увеличена на 10% (~650 мс на символ).
+ * Бегущая строка для названия трека с настраиваемым режимом циркуляции:
+ * - [TrackTitleMarqueeMode.BOUNCE]: движение вперёд и назад (по умолчанию).
+ * - [TrackTitleMarqueeMode.LOOP]: бесшовное движение по кругу в одну сторону (влево).
+ * - [TrackTitleMarqueeMode.OFF]: неподвижный текст с многоточием при обрезке.
  *
  * Поддерживает:
  * - Двойной клик: выделить весь текст и скопировать в буфер обмена.
@@ -48,12 +64,14 @@ fun BouncingMarqueeText(
     pauseStartMs: Long = 1500L,
     pauseEndMs: Long = 1500L,
     msPerChar: Long = 650L,
-    enableCopy: Boolean = true
+    enableCopy: Boolean = true,
+    mode: TrackTitleMarqueeMode = LocalTrackTitleMarqueeMode.current,
 ) {
     var contentWidthPx by remember(text) { mutableStateOf(0) }
     var containerWidthPx by remember { mutableStateOf(0) }
     val clipboardManager = LocalClipboardManager.current
     var isSelected by remember(text) { mutableStateOf(false) }
+    val loopGapPx = with(LocalDensity.current) { 48.dp.roundToPx() }
 
     // Стабилизируем maxScroll: небольшие колебания на 1-4 px из-за тикающих часов не должны перезапускать LaunchedEffect
     val rawMaxScroll = (contentWidthPx - containerWidthPx).coerceAtLeast(0)
@@ -69,26 +87,47 @@ fun BouncingMarqueeText(
         contentWidthPx.toFloat() / text.length.toFloat()
     } else 15f
 
-    LaunchedEffect(stableMaxScroll, text, approxCharWidthPx) {
-        if (stableMaxScroll > 0) {
-            scrollOffset.snapTo(0f)
-            while (isActive) {
-                delay(pauseStartMs)
-                val hiddenChars = (stableMaxScroll / approxCharWidthPx).coerceAtLeast(1f)
-                val duration = (hiddenChars * msPerChar).toInt().coerceAtLeast(3500)
+    val loopCycleDistancePx = contentWidthPx + loopGapPx
 
-                scrollOffset.animateTo(
-                    targetValue = stableMaxScroll.toFloat(),
-                    animationSpec = tween(durationMillis = duration, easing = LinearEasing)
-                )
-                delay(pauseEndMs)
-                scrollOffset.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = duration, easing = LinearEasing)
-                )
+    LaunchedEffect(mode, stableMaxScroll, text, approxCharWidthPx, loopCycleDistancePx) {
+        scrollOffset.snapTo(0f)
+        if (stableMaxScroll <= 0 || mode == TrackTitleMarqueeMode.OFF) {
+            return@LaunchedEffect
+        }
+
+        when (mode) {
+            TrackTitleMarqueeMode.BOUNCE -> {
+                while (isActive) {
+                    delay(pauseStartMs)
+                    val hiddenChars = (stableMaxScroll / approxCharWidthPx).coerceAtLeast(1f)
+                    val duration = (hiddenChars * msPerChar).toInt().coerceAtLeast(3500)
+
+                    scrollOffset.animateTo(
+                        targetValue = stableMaxScroll.toFloat(),
+                        animationSpec = tween(durationMillis = duration, easing = LinearEasing)
+                    )
+                    delay(pauseEndMs)
+                    scrollOffset.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = duration, easing = LinearEasing)
+                    )
+                }
             }
-        } else {
-            scrollOffset.snapTo(0f)
+            TrackTitleMarqueeMode.LOOP -> {
+                if (loopCycleDistancePx <= 0) return@LaunchedEffect
+                while (isActive) {
+                    scrollOffset.snapTo(0f)
+                    delay(pauseStartMs)
+                    val totalChars = (loopCycleDistancePx / approxCharWidthPx).coerceAtLeast(1f)
+                    val duration = (totalChars * msPerChar).toInt().coerceAtLeast(3500)
+
+                    scrollOffset.animateTo(
+                        targetValue = loopCycleDistancePx.toFloat(),
+                        animationSpec = tween(durationMillis = duration, easing = LinearEasing)
+                    )
+                }
+            }
+            TrackTitleMarqueeMode.OFF -> Unit
         }
     }
 
@@ -115,10 +154,28 @@ fun BouncingMarqueeText(
             .onSizeChanged { containerWidthPx = it.width }
     }
 
-    Box(
-        modifier = boxModifier
-    ) {
-        if (enableCopy && isSelected) {
+    Box(modifier = boxModifier) {
+        if (mode == TrackTitleMarqueeMode.OFF) {
+            if (enableCopy && isSelected) {
+                SelectionContainer {
+                    Text(
+                        text = text,
+                        style = style,
+                        color = color,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Text(
+                    text = text,
+                    style = style,
+                    color = color,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else if (enableCopy && isSelected) {
             SelectionContainer {
                 Text(
                     text = text,
@@ -145,7 +202,18 @@ fun BouncingMarqueeText(
                     .wrapContentWidth(align = Alignment.Start, unbounded = true)
                     .offset { IntOffset(-scrollOffset.value.roundToInt(), 0) }
             )
+            if (mode == TrackTitleMarqueeMode.LOOP && stableMaxScroll > 0 && loopCycleDistancePx > 0) {
+                Text(
+                    text = text,
+                    style = style,
+                    color = color,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .offset { IntOffset((loopCycleDistancePx - scrollOffset.value).roundToInt(), 0) }
+                )
+            }
         }
     }
 }
-
