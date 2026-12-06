@@ -149,6 +149,7 @@ fun App() {
         LocalBackgroundPattern provides searchViewModel.backgroundPattern,
         LocalCustomWallpaper provides searchViewModel.customWallpaper,
         io.github.audiz.ui.LocalTrackTitleMarqueeMode provides searchViewModel.trackTitleMarqueeMode,
+        io.github.audiz.ui.LocalLikedTrackIds provides searchViewModel.likedTrackIds,
     ) {
     MaterialTheme(colorScheme = colors) {
         Surface(
