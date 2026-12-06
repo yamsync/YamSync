@@ -820,6 +820,7 @@ private fun MobileFullPlayerPage(
         val playButtonSize = if (isNarrow) 58.dp else 68.dp
         val skipButtonSize = if (isNarrow) 44.dp else 52.dp
         val sideSlotButtonSize = if (isNarrow) 38.dp else 44.dp
+        val sideSlotIconSize = if (isNarrow) 20.dp else 24.dp
         val controlsSpacing = if (isNarrow) 8.dp else 16.dp
 
         Row(
@@ -838,7 +839,7 @@ private fun MobileFullPlayerPage(
                     onToggle = actions.onToggleShuffle,
                     modifier = controlModifier,
                     size = sideSlotButtonSize,
-                    iconSize = if (isNarrow) 20.dp else 24.dp,
+                    iconSize = sideSlotIconSize,
                 )
             }
 
@@ -857,10 +858,15 @@ private fun MobileFullPlayerPage(
                         state.volume < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
                         else -> Icons.AutoMirrored.Filled.VolumeUp
                     }
-                    VolumeButtonIcon(
-                        icon, "Громкость", MaterialTheme.colorScheme.onSurfaceVariant,
-                        sideSlotButtonSize, shuffleIconSize = null,
-                    )
+                    Box(
+                        modifier = Modifier.size(sideSlotButtonSize),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        VolumeButtonIcon(
+                            icon, "Громкость", MaterialTheme.colorScheme.onSurfaceVariant,
+                            sideSlotButtonSize, shuffleIconSize = sideSlotIconSize,
+                        )
+                    }
                 } else {
                     DesktopVolumeControl(
                         volume = state.volume,
@@ -868,6 +874,7 @@ private fun MobileFullPlayerPage(
                         modifier = controlModifier,
                         buttonSize = sideSlotButtonSize,
                         bottomPlayerPadding = 0.dp,
+                        shuffleIconSize = sideSlotIconSize,
                     )
                 }
             }
