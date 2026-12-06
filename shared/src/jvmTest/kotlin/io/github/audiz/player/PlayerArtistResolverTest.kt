@@ -16,10 +16,15 @@ class PlayerArtistResolverTest {
             id = "local:/music/Lana Del Rey — West Coast.m4a",
             artists = listOf(FullArtistInfo(id = 0, name = "Lana Del Rey"))
         )
-        val artist = resolvePlayerArtist(track, "Lana Del Rey", { fail("Local paths must not be sent as track IDs") }) { query ->
-            assertEquals("Lana Del Rey", query)
-            listOf(ArtistInfo("9", "Unrelated artist"), ArtistInfo("111", "Lana Del Rey"))
-        }
+        val artist = resolvePlayerArtist(
+            track = track,
+            fallbackName = "Lana Del Rey",
+            getTrackDetails = { fail("Local paths must not be sent as track IDs") },
+            searchArtists = { query ->
+                assertEquals("Lana Del Rey", query)
+                listOf(ArtistInfo("9", "Unrelated artist"), ArtistInfo("111", "Lana Del Rey"))
+            },
+        )
         assertEquals(111L, artist?.id)
         assertEquals("Lana Del Rey", artist?.name)
     }
@@ -55,10 +60,68 @@ class PlayerArtistResolverTest {
 
     @Test
     fun missingArtistNameUsesPlayerMetadataAndIgnoresCase() = runBlocking {
-        val artist = resolvePlayerArtist(FullTrackInfo(id = "local:/music/song.m4a"), " Artist ", { fail("Local track") }) {
-            assertEquals("Artist", it)
-            listOf(ArtistInfo("111", "ARTIST"))
-        }
+        val artist = resolvePlayerArtist(
+            track = FullTrackInfo(id = "local:/music/song.m4a"),
+            fallbackName = " Artist ",
+            getTrackDetails = { fail("Local track") },
+            searchArtists = {
+                assertEquals("Artist", it)
+                listOf(ArtistInfo("111", "ARTIST"))
+            },
+        )
         assertEquals(111L, artist?.id)
+    }
+
+    @Test
+    fun preferredSecondArtistReturnsExactArtistWithoutFallbackToFirst() = runBlocking {
+        val first = FullArtistInfo(id = 10, name = "First Artist")
+        val second = FullArtistInfo(id = 20, name = "Second Artist")
+        val track = FullTrackInfo(id = "100", artists = listOf(first, second))
+
+        val resolved = resolvePlayerArtist(
+            track = track,
+            fallbackName = "First Artist, Second Artist",
+            getTrackDetails = { fail("Known ID does not need details") },
+            searchArtists = { fail("Known ID does not need search") },
+            preferredArtist = second,
+        )
+        assertEquals(second, resolved)
+    }
+
+    @Test
+    fun preferredLocalSecondArtistResolvesByItsOwnName() = runBlocking {
+        val track = FullTrackInfo(
+            id = "local:/music/collab.mp3",
+            artists = listOf(FullArtistInfo(id = 0, name = "Artist A, Artist B")),
+        )
+        val resolved = resolvePlayerArtist(
+            track = track,
+            fallbackName = "Artist A, Artist B",
+            getTrackDetails = { fail("Local track") },
+            searchArtists = { query ->
+                assertEquals("Artist B", query)
+                listOf(ArtistInfo("222", "Artist B"))
+            },
+            preferredArtist = FullArtistInfo(id = 0, name = "Artist B"),
+        )
+        assertEquals(222L, resolved?.id)
+        assertEquals("Artist B", resolved?.name)
+    }
+
+    @Test
+    fun resolveDisplayArtistsPreservesStructuredArtistsAndSplitsLocalCommaList() {
+        val structured = listOf(FullArtistInfo(1, "A"), FullArtistInfo(2, "B"))
+        assertEquals(structured, resolveDisplayArtists(structured, "A, B"))
+
+        // Известный артист с запятой в имени и валидным ID не разбивается
+        val commaName = listOf(FullArtistInfo(55, "Tyler, The Creator"))
+        assertEquals(commaName, resolveDisplayArtists(commaName, "Tyler, The Creator"))
+
+        // Локальный трек с id=0 и запятыми разбивается на кликабельных артистов
+        val localSplit = resolveDisplayArtists(emptyList(), "Artist One, Artist Two")
+        assertEquals(
+            listOf(FullArtistInfo(0, "Artist One"), FullArtistInfo(0, "Artist Two")),
+            localSplit,
+        )
     }
 }

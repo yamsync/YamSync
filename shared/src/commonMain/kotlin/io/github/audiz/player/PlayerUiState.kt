@@ -81,7 +81,7 @@ data class PlayerActions(
     val onManageTrackRemoval: (() -> Unit)? = null,
     val onOpenEqualizer: (() -> Unit)? = null,
     val onOpenQueue: (() -> Unit)? = null,
-    val onOpenArtist: (() -> Unit)? = null,
+    val onOpenArtist: ((FullArtistInfo) -> Unit)? = null,
     val onExpandMobilePlayer: (() -> Unit)? = null,
     val onResetWave: (() -> Unit)? = null,
     val onOpenWaveThemes: (() -> Unit)? = null,
