@@ -112,18 +112,17 @@ internal fun VolumeButtonIcon(
     }
 
     // Shuffle occupies 16×16 units of its 24-unit viewport.
-    // Match the speaker glyph height uniformly to 16 units so both icons stay visually equal at any size.
+    // Use uniform per-glyph optical scaling so every volume state matches Shuffle visually.
     val speaker = if (icon == Icons.AutoMirrored.Filled.VolumeMute) {
         Icons.AutoMirrored.Filled.VolumeOff
     } else {
         icon
     }
-    val glyphHeight = when (speaker) {
-        Icons.AutoMirrored.Filled.VolumeDown -> 16f
-        Icons.AutoMirrored.Filled.VolumeOff -> 18f
-        else -> 17.54f
+    val scale = when (speaker) {
+        Icons.AutoMirrored.Filled.VolumeDown -> 1.18f
+        Icons.AutoMirrored.Filled.VolumeOff -> 16.5f / 18f
+        else -> 16.5f / 17.54f
     }
-    val scale = 16f / glyphHeight
     Icon(
         imageVector = speaker,
         contentDescription = contentDescription,
