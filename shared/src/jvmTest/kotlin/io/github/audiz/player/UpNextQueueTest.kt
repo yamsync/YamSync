@@ -176,4 +176,25 @@ class UpNextQueueTest {
         assertEquals(c, advance(y))
         assertEquals(1, calculations)
     }
+
+    @Test
+    fun moveToReordersEntriesAndIgnoresInvalidIndices() {
+        val queue = UpNextQueue()
+        queue.add(a)
+        queue.add(b)
+        queue.add(c)
+        queue.add(x)
+
+        queue.moveTo(3, 0)
+        assertEquals(listOf(x, a, b, c), queue.state.pending.map { it.track })
+
+        queue.moveTo(0, 2)
+        assertEquals(listOf(a, b, x, c), queue.state.pending.map { it.track })
+
+        // Невалидные индексы не меняют порядок
+        queue.moveTo(-1, 2)
+        queue.moveTo(1, 99)
+        queue.moveTo(1, 1)
+        assertEquals(listOf(a, b, x, c), queue.state.pending.map { it.track })
+    }
 }

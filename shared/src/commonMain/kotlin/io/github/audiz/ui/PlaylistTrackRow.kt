@@ -57,8 +57,10 @@ internal fun PlaylistTrackRow(
     onQueue: (() -> Unit)?,
     onRemove: (() -> Unit)?,
     extraMenuItems: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
+    leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
     bottomContent: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val corner = 14.dp
@@ -80,17 +82,18 @@ internal fun PlaylistTrackRow(
         .pointerHoverIcon(PointerIcon.Hand)
 
     Column(
-        modifier = Modifier.fillMaxWidth().clip(shape).background(wallpaperPanelColor(colors.surfaceContainerHigh))
+        modifier = modifier.fillMaxWidth().clip(shape).background(wallpaperPanelColor(colors.surfaceContainerHigh))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(if (isActive) colors.primary.copy(alpha = 0.10f) else Color.Transparent)
                 .then(playbackModifier)
-                .padding(start = 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp)
+                .padding(start = if (leadingContent != null) 4.dp else 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp)
                 .heightIn(min = 54.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            leadingContent?.invoke()
             PlaylistTrackThumbnail(track, loadThumbnail, displaySize = if (narrow) 44.dp else 52.dp)
             Spacer(Modifier.width(if (narrow) 8.dp else 10.dp))
             Layout(
