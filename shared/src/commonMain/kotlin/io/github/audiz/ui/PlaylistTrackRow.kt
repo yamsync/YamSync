@@ -5,12 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,6 +38,17 @@ import io.github.audiz.models.ChartPositionInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.isLocalTrackId
 
+internal val LocalLikedTrackIds = compositionLocalOf<Set<String>> { emptySet() }
+
+internal fun isTrackLikedInSet(track: FullTrackInfo, likedIds: Set<String>): Boolean {
+    if (likedIds.isEmpty()) return false
+    val cleanId = track.id.removePrefix("local:").substringBefore(":")
+    if (cleanId in likedIds || track.id in likedIds) return true
+    val realId = track.realId?.takeIf { it.isNotBlank() } ?: return false
+    val cleanRealId = realId.removePrefix("local:").substringBefore(":")
+    return cleanRealId in likedIds || realId in likedIds
+}
+
 @Composable
 internal fun LazyListState.rememberVisiblePlaylistTrackIndices(): State<Set<Int>> = remember(this) {
     derivedStateOf { layoutInfo.visibleItemsInfo.mapTo(hashSetOf()) { it.index } }
@@ -60,6 +73,7 @@ internal fun PlaylistTrackRow(
     leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
     bottomContent: (@Composable () -> Unit)? = null,
+    isLiked: Boolean = isTrackLikedInSet(track, LocalLikedTrackIds.current),
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -94,7 +108,7 @@ internal fun PlaylistTrackRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             leadingContent?.invoke()
-            PlaylistTrackThumbnail(track, loadThumbnail, displaySize = if (narrow) 44.dp else 52.dp)
+            PlaylistTrackThumbnail(track, loadThumbnail, displaySize = if (narrow) 44.dp else 52.dp, isLiked = isLiked)
             Spacer(Modifier.width(if (narrow) 8.dp else 10.dp))
             Layout(
                 modifier = Modifier.weight(1f),
@@ -202,7 +216,12 @@ internal fun PlaylistTrackRow(
 }
 
 @Composable
-private fun PlaylistTrackThumbnail(track: FullTrackInfo, loadThumbnail: Boolean, displaySize: Dp) {
+private fun PlaylistTrackThumbnail(
+    track: FullTrackInfo,
+    loadThumbnail: Boolean,
+    displaySize: Dp,
+    isLiked: Boolean = false,
+) {
     val thumbnailSize = if (with(LocalDensity.current) { displaySize.roundToPx() } <= 120) 120 else 200
     val coverUri = track.coverUri?.takeIf { it.isNotBlank() }
         ?: track.realId?.takeIf(::isLocalTrackId)
@@ -232,6 +251,23 @@ private fun PlaylistTrackThumbnail(track: FullTrackInfo, loadThumbnail: Boolean,
             )
         } else {
             ContentTypeIcon(ContentType.ALBUM, modifier = Modifier.size(22.dp))
+        }
+        if (isLiked) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(2.dp)
+                    .size(14.dp)
+                    .background(Color.Black.copy(alpha = 0.62f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Favorite,
+                    contentDescription = "В любимых",
+                    tint = Color(0xFFFF3B5C),
+                    modifier = Modifier.size(9.dp),
+                )
+            }
         }
     }
 }
