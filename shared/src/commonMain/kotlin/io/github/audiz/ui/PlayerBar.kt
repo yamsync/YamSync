@@ -79,6 +79,7 @@ fun DesktopPlayerBar(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth().appWallpaper().padding(horizontal = 10.dp, vertical = 8.dp)) {
             val buttonSize = 28.dp
+            val actionIconSize = minOf(17.dp, buttonSize * 0.65f)
             val controlsInOneRow = maxWidth >= 248.dp
             val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
             val primary = MaterialTheme.colorScheme.primary
@@ -179,7 +180,12 @@ fun DesktopPlayerBar(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        DesktopVolumeControl(volume = state.volume, onVolumeChange = actions.onVolumeChange, buttonSize = buttonSize)
+                        DesktopVolumeControl(
+                            volume = state.volume,
+                            onVolumeChange = actions.onVolumeChange,
+                            buttonSize = buttonSize,
+                            shuffleIconSize = actionIconSize
+                        )
                     }
                 }
 

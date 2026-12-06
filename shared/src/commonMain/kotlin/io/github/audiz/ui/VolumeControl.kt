@@ -112,26 +112,24 @@ internal fun VolumeButtonIcon(
     }
 
     // Shuffle occupies 16×16 units of its 24-unit viewport.
-    // Keep the speaker slightly larger than shuffle to balance its narrower silhouette.
+    // Match the speaker glyph height uniformly to 16 units so both icons stay visually equal at any size.
     val speaker = if (icon == Icons.AutoMirrored.Filled.VolumeMute) {
         Icons.AutoMirrored.Filled.VolumeOff
     } else {
         icon
     }
-    val isQuiet = speaker == Icons.AutoMirrored.Filled.VolumeDown
-    val glyphWidth = if (isQuiet) 13.5f else 18f
     val glyphHeight = when (speaker) {
         Icons.AutoMirrored.Filled.VolumeDown -> 16f
         Icons.AutoMirrored.Filled.VolumeOff -> 18f
         else -> 17.54f
     }
+    val scale = 16f / glyphHeight
     Icon(
         imageVector = speaker,
         contentDescription = contentDescription,
         modifier = Modifier.size(shuffleIconSize).graphicsLayer {
-            // The quiet speaker tapers to a point and looks smaller at equal bounds.
-            scaleX = 1.1f * (if (isQuiet) 16.5f else 16f) / glyphWidth
-            scaleY = 1.1f * (if (isQuiet) 18f else 16f) / glyphHeight
+            scaleX = scale
+            scaleY = scale
         },
         tint = tint,
     )

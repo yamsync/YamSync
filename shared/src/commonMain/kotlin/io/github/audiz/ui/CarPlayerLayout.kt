@@ -279,7 +279,7 @@ private fun CompactFullPlayer(
                         volume = state.volume,
                         onVolumeChange = actions.onVolumeChange,
                         buttonSize = sideButtonSize,
-                        shuffleIconSize = sideIconSize.takeUnless { mobileControls },
+                        shuffleIconSize = sideIconSize,
                     )
                 }
             }
