@@ -2161,6 +2161,17 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         playbackManager.refreshUpNextPreload()
     }
 
+    fun moveUpNextTo(fromIndex: Int, toIndex: Int, refreshPreload: Boolean = true) {
+        playbackManager.upNextQueue.moveTo(fromIndex, toIndex)
+        if (refreshPreload) {
+            playbackManager.refreshUpNextPreload()
+        }
+    }
+
+    fun finishUpNextReorder() {
+        playbackManager.refreshUpNextPreload()
+    }
+
     fun clearUpNext() {
         playbackManager.upNextQueue.clearPending()
         playbackManager.refreshUpNextPreload()

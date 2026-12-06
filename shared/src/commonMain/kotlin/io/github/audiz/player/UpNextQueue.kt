@@ -65,6 +65,14 @@ class UpNextQueue {
         state = state.copy(pending = items)
     }
 
+    fun moveTo(fromIndex: Int, toIndex: Int) {
+        val items = state.pending
+        if (fromIndex !in items.indices || toIndex !in items.indices || fromIndex == toIndex) return
+        val updated = items.toMutableList()
+        updated.add(toIndex, updated.removeAt(fromIndex))
+        state = state.copy(pending = updated)
+    }
+
     fun peek(canResumeTrack: (FullTrackInfo) -> Boolean = { true }): FullTrackInfo? =
         state.pending.firstOrNull()?.takeIf { it.playNext }?.track
         ?: state.forward.lastOrNull()?.track
