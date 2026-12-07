@@ -397,6 +397,29 @@ class TrackInfoClient(
         }
     }
 
+    private suspend fun getMusicBrainzWithRetry(
+        url: String,
+        params: Map<String, String>,
+    ): HttpResponse? {
+        repeat(2) { attempt ->
+            val resp: HttpResponse = client.get(url) {
+                header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
+                header(HttpHeaders.Accept, "application/json")
+                for ((k, v) in params) {
+                    parameter(k, v)
+                }
+            }
+            if (resp.status == HttpStatusCode.OK) return resp
+            if (resp.status == HttpStatusCode.ServiceUnavailable && attempt == 0) {
+                delay(1_200L)
+            } else {
+                CoreLogger.d("TrackInfoClient", "MusicBrainz $url вернул ${resp.status}")
+                return null
+            }
+        }
+        return null
+    }
+
     /**
      * Точная идентификация артиста по паре (трек + артист) через MusicBrainz → Wikidata → Wikipedia.
      * Исключает путаницу с тёзками и одноимёнными альбомами (например, группа Kind of Blue vs альбом Майлза Дэвиса)
@@ -404,16 +427,18 @@ class TrackInfoClient(
      */
     private suspend fun fetchArtistWikiViaMusicBrainz(title: String, artist: String): TrackWikiSummary? {
         return try {
-            val escapedTitle = title.replace("\"", "").trim()
+            val escapedTitle = title
+                .substringBefore("(")
+                .substringBefore("[")
+                .replace("\"", "")
+                .trim()
+                .ifBlank { title.replace("\"", "").trim() }
             val escapedArtist = artist.replace("\"", "").trim()
             val query = "recording:\"$escapedTitle\" AND artist:\"$escapedArtist\""
-            val recResp: HttpResponse = client.get(MUSICBRAINZ_RECORDING_URL) {
-                header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
-                parameter("query", query)
-                parameter("fmt", "json")
-                parameter("limit", "3")
-            }
-            if (recResp.status != HttpStatusCode.OK) return null
+            val recResp = getMusicBrainzWithRetry(
+                MUSICBRAINZ_RECORDING_URL,
+                mapOf("query" to query, "fmt" to "json", "limit" to "3"),
+            ) ?: return null
             val recRoot = json.parseToJsonElement(recResp.bodyAsText()).jsonObject
             val recordings = recRoot["recordings"] as? JsonArray ?: return null
             val bestRecording = recordings.firstOrNull() as? JsonObject ?: return null
@@ -432,14 +457,12 @@ class TrackInfoClient(
             val mbid = matchedArtistObj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return null
 
             // MusicBrainz ограничивает частоту до 1 запроса в секунду с одного клиента
-            delay(1_100L)
+            delay(1_150L)
 
-            val artistResp: HttpResponse = client.get("$MUSICBRAINZ_ARTIST_URL/$mbid") {
-                header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
-                parameter("inc", "url-rels")
-                parameter("fmt", "json")
-            }
-            if (artistResp.status != HttpStatusCode.OK) return null
+            val artistResp = getMusicBrainzWithRetry(
+                "$MUSICBRAINZ_ARTIST_URL/$mbid",
+                mapOf("inc" to "url-rels", "fmt" to "json"),
+            ) ?: return null
             val artistRoot = json.parseToJsonElement(artistResp.bodyAsText()).jsonObject
             val relations = artistRoot["relations"] as? JsonArray ?: return null
 
@@ -501,8 +524,17 @@ class TrackInfoClient(
         subject: WikiSubject,
     ): TrackWikiSummary? {
         val encodedTitle = pageTitle.replace(' ', '_').encodeURLPathPart()
-        val summaryResp: HttpResponse = client.get("https://$lang.wikipedia.org/api/rest_v1/page/summary/$encodedTitle") {
+        var url = "https://$lang.wikipedia.org/api/rest_v1/page/summary/$encodedTitle"
+        var summaryResp: HttpResponse = client.get(url) {
             header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
+        }
+        // ApiSessionContext.client имеет followRedirects = false, поэтому обрабатываем 301/302 вручную
+        if (summaryResp.status.value in 301..308) {
+            val location = summaryResp.headers[HttpHeaders.Location]?.takeIf { it.isNotBlank() } ?: return null
+            url = if (location.startsWith("http")) location else "https://$lang.wikipedia.org$location"
+            summaryResp = client.get(url) {
+                header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
+            }
         }
         if (summaryResp.status != HttpStatusCode.OK) return null
         val summaryObj = json.parseToJsonElement(summaryResp.bodyAsText()).jsonObject
@@ -526,9 +558,9 @@ class TrackInfoClient(
 
     companion object {
         private const val WIKI_TIMEOUT_MS = 4_000L
-        private const val MUSICBRAINZ_TIMEOUT_MS = 7_500L
+        private const val MUSICBRAINZ_TIMEOUT_MS = 10_000L
         private const val WIKI_TRANSLATE_TIMEOUT_MS = 4_000L
-        private const val WIKI_USER_AGENT = "Audiz/1.0 (https://github.com/audiz)"
+        private const val WIKI_USER_AGENT = "YamSync/1.1.3 (https://github.com/yamsync/YamSync)"
         private const val MUSICBRAINZ_RECORDING_URL = "https://musicbrainz.org/ws/2/recording/"
         private const val MUSICBRAINZ_ARTIST_URL = "https://musicbrainz.org/ws/2/artist"
         private const val WIKIDATA_API_URL = "https://www.wikidata.org/w/api.php"
