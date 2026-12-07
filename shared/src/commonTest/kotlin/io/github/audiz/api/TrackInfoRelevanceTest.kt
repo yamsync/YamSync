@@ -77,6 +77,38 @@ class TrackInfoRelevanceTest {
     }
 
     @Test
+    fun rejectsAlbumArticleWithSameNameAsArtist() {
+        val milesDavisRu = TrackWikiSummary(
+            title = "Kind of Blue",
+            extract = "Kind of Blue — студийный альбом американского джазового музыканта Майлза Дэвиса, записанный в 1959 году.",
+            sourceName = "Википедия",
+            subject = WikiSubject.ARTIST,
+        )
+        val milesDavisEn = TrackWikiSummary(
+            title = "Kind of Blue",
+            extract = "Kind of Blue is a studio album by the American jazz trumpeter Miles Davis, released on August 17, 1959.",
+            sourceName = "Wikipedia (EN)",
+            subject = WikiSubject.ARTIST,
+        )
+        assertFalse(
+            TrackInfoClient.isWikiSummaryRelevant(
+                summary = milesDavisRu,
+                expectedTitle = "Kind of Blue",
+                artistHint = "Kind of Blue",
+                subject = WikiSubject.ARTIST,
+            )
+        )
+        assertFalse(
+            TrackInfoClient.isWikiSummaryRelevant(
+                summary = milesDavisEn,
+                expectedTitle = "Kind of Blue",
+                artistHint = "Kind of Blue",
+                subject = WikiSubject.ARTIST,
+            )
+        )
+    }
+
+    @Test
     fun wholeTermMatchingPreventsSubstringFalsePositives() {
         assertFalse(TrackInfoClient.containsWholeTerm("A fair chair in the room", "Air"))
         assertTrue(TrackInfoClient.containsWholeTerm("French duo Air released Moon Safari", "Air"))
