@@ -60,6 +60,7 @@ data class SettingsState(
     val isWallpaperImporting: Boolean = false,
     val wallpaperImportError: String? = null,
     val isSpectrumVisualizerEnabled: Boolean = true,
+    val isLyricsTranslationEnabled: Boolean = true,
     val trackTitleMarqueeMode: TrackTitleMarqueeMode = TrackTitleMarqueeMode.BOUNCE,
 )
 
@@ -88,6 +89,7 @@ data class SettingsActions(
     val onSaveBackgroundPattern: (BackgroundPattern) -> Unit = {},
     val onChooseWallpaper: () -> Unit = {},
     val onToggleSpectrumVisualizer: (Boolean) -> Unit = {},
+    val onToggleLyricsTranslation: (Boolean) -> Unit = {},
     val onSaveTrackTitleMarqueeMode: (TrackTitleMarqueeMode) -> Unit = {},
 )
 
@@ -245,6 +247,7 @@ private enum class SettingsSection(
             SettingsBlock.InterfaceMode,
             SettingsBlock.SpectrumVisualizer,
             SettingsBlock.TrackTitleMarquee,
+            SettingsBlock.LyricsTranslation,
         )
     ),
     Account("Аккаунт Яндекса", Icons.Filled.PersonOutline, listOf(SettingsBlock.YandexAccount)),

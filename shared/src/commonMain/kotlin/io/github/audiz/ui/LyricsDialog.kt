@@ -45,6 +45,7 @@ import kotlinx.coroutines.launch
 internal fun LyricsDialog(
     state: PlayerUiState,
     positionProvider: () -> Long,
+    isTranslationEnabled: Boolean = true,
     loadLyrics: suspend (trackId: String?, title: String, artist: String, durationMs: Long, forceRefresh: Boolean) -> TrackLyrics?,
     translateLyrics: suspend (lyrics: TrackLyrics, trackKey: String) -> TrackLyrics?,
     onSeek: (Long) -> Unit,
@@ -77,7 +78,7 @@ internal fun LyricsDialog(
             reloadNonce > 0,
         )
         lyrics = loaded
-        showTranslation = loaded?.hasTranslation == true
+        showTranslation = isTranslationEnabled && loaded?.hasTranslation == true
         isLoading = false
     }
 
@@ -144,7 +145,8 @@ internal fun LyricsDialog(
                             }
                         }
                         val loadedLyrics = lyrics
-                        val canOfferTranslation = loadedLyrics != null &&
+                        val canOfferTranslation = isTranslationEnabled &&
+                            loadedLyrics != null &&
                             !isLoading &&
                             (loadedLyrics.hasTranslation || !LrcParser.isMostlyRussian(loadedLyrics.plainText))
                         if (canOfferTranslation && loadedLyrics != null) {

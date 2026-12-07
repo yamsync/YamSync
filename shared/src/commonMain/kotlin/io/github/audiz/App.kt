@@ -769,6 +769,7 @@ fun App() {
                     waveLoopProtectionEnabled = searchViewModel.waveLoopProtectionEnabled,
                     waveLoopHistoryLimit = searchViewModel.waveLoopHistoryLimit,
                     isSpectrumVisualizerEnabled = searchViewModel.isSpectrumVisualizerEnabled,
+                    isLyricsTranslationEnabled = searchViewModel.isLyricsTranslationEnabled,
                     trackTitleMarqueeMode = searchViewModel.trackTitleMarqueeMode,
                 ),
                 actions = SettingsActions(
@@ -802,6 +803,7 @@ fun App() {
                     onToggleWaveLoopProtection = searchViewModel::setWaveLoopProtection,
                     onSaveWaveLoopHistoryLimit = searchViewModel::saveWaveLoopHistoryLimit,
                     onToggleSpectrumVisualizer = searchViewModel::toggleSpectrumVisualizer,
+                    onToggleLyricsTranslation = searchViewModel::toggleLyricsTranslation,
                     onSaveTrackTitleMarqueeMode = searchViewModel::saveTrackTitleMarqueeMode,
                 )
             )
@@ -846,6 +848,7 @@ fun App() {
                 AppDialog.Lyrics -> LyricsDialog(
                     state = playerState,
                     positionProvider = { searchViewModel.playerPositionMs },
+                    isTranslationEnabled = searchViewModel.isLyricsTranslationEnabled,
                     loadLyrics = searchViewModel::loadTrackLyrics,
                     translateLyrics = searchViewModel::translateTrackLyrics,
                     onSeek = playerActions.onSeek,

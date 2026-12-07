@@ -391,6 +391,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun toggleSpectrumVisualizer(enabled: Boolean = !isSpectrumVisualizerEnabled) =
         settingsManager.toggleSpectrumVisualizer(enabled)
 
+    val isLyricsTranslationEnabled: Boolean get() = settingsManager.isLyricsTranslationEnabled
+    fun toggleLyricsTranslation(enabled: Boolean = !isLyricsTranslationEnabled) =
+        settingsManager.toggleLyricsTranslation(enabled)
+
     val trackTitleMarqueeMode: io.github.audiz.ui.TrackTitleMarqueeMode
         get() = settingsManager.trackTitleMarqueeMode
 
