@@ -2,6 +2,8 @@ package io.github.audiz.search
 
 import io.github.audiz.models.ArtistInfo
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.models.LocalPlaylist
+import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.models.TrackInfo
 import io.github.audiz.models.TypedResult
 
@@ -12,14 +14,88 @@ enum class SearchSuggestionType(val label: String) {
     QUERY("Запрос")
 }
 
+sealed interface SuggestionPlaylistRef {
+    val title: String
+
+    data class Local(val playlist: LocalPlaylist) : SuggestionPlaylistRef {
+        override val title: String get() = playlist.title
+    }
+
+    data class Yandex(val playlist: PlaylistInfo) : SuggestionPlaylistRef {
+        override val title: String get() = playlist.title
+    }
+}
+
 data class SearchSuggestion(
     val title: String,
     val type: SearchSuggestionType,
     val artist: ArtistInfo? = null,
     val track: TrackInfo? = null,
     val subtitle: String? = null,
-    val localTrack: FullTrackInfo? = null
+    val localTrack: FullTrackInfo? = null,
+    val playlist: SuggestionPlaylistRef? = null,
 )
+
+internal class PlaylistTrackIndex(
+    localPlaylists: List<LocalPlaylist>,
+    userPlaylists: List<PlaylistInfo>,
+    userPlaylistsTrackIds: Map<Long, Set<String>>,
+) {
+    private val localByPath: Map<String, LocalPlaylist>
+    private val yandexByTrackId: Map<String, PlaylistInfo>
+
+    init {
+        val localMap = HashMap<String, LocalPlaylist>()
+        for (playlist in localPlaylists) {
+            for (rawPath in playlist.trackPaths) {
+                val normalized = rawPath.replace('\\', '/')
+                if (normalized !in localMap) localMap[normalized] = playlist
+                val clean = normalized.removePrefix("local:")
+                if (clean !in localMap) localMap[clean] = playlist
+            }
+        }
+        localByPath = localMap
+
+        val yandexByKind = HashMap<Long, PlaylistInfo>(userPlaylists.size)
+        for (playlist in userPlaylists) {
+            val kind = playlist.kind ?: continue
+            yandexByKind[kind] = playlist
+        }
+        val yandexMap = HashMap<String, PlaylistInfo>()
+        for ((kind, trackIds) in userPlaylistsTrackIds) {
+            val playlist = yandexByKind[kind] ?: continue
+            for (id in trackIds) {
+                if (id !in yandexMap) yandexMap[id] = playlist
+                val clean = id.removePrefix("local:").substringBefore(":")
+                if (clean !in yandexMap) yandexMap[clean] = playlist
+            }
+        }
+        yandexByTrackId = yandexMap
+    }
+
+    fun findForLocalTrack(track: FullTrackInfo): SuggestionPlaylistRef? {
+        val realPath = track.realId?.replace('\\', '/')
+        val idPath = track.id.replace('\\', '/')
+        val cleanId = idPath.removePrefix("local:")
+        val local = (realPath?.let { localByPath[it] ?: localByPath[it.removePrefix("local:")] })
+            ?: localByPath[idPath]
+            ?: localByPath[cleanId]
+        if (local != null) return SuggestionPlaylistRef.Local(local)
+
+        val cleanTrackId = (track.realId?.ifBlank { null } ?: track.id)
+            .removePrefix("local:")
+            .substringBefore(":")
+        val rawTrackId = track.id.removePrefix("local:").substringBefore(":")
+        val yandex = yandexByTrackId[cleanTrackId] ?: yandexByTrackId[rawTrackId] ?: yandexByTrackId[track.id]
+        return yandex?.let { SuggestionPlaylistRef.Yandex(it) }
+    }
+
+    fun findForOnlineTrack(track: TrackInfo): SuggestionPlaylistRef? {
+        val cleanId = track.id.substringBefore(":")
+        val yandex = yandexByTrackId[track.id] ?: yandexByTrackId[cleanId]
+        return yandex?.let { SuggestionPlaylistRef.Yandex(it) }
+    }
+}
 
 internal fun formatArtistSubtitle(artist: ArtistInfo): String? {
     val genres = artist.genres.take(2).joinToString(", ")
@@ -43,7 +119,8 @@ internal fun formatTrackSubtitle(track: TrackInfo): String? {
 internal fun buildSearchSuggestions(
     query: String,
     results: List<TypedResult>,
-    localTracks: List<FullTrackInfo> = emptyList()
+    localTracks: List<FullTrackInfo> = emptyList(),
+    playlistIndex: PlaylistTrackIndex? = null,
 ): List<SearchSuggestion> {
     val text = query.trim()
     if (text.isEmpty()) return emptyList()
@@ -71,12 +148,16 @@ internal fun buildSearchSuggestions(
                 val key = "local:${t.id}"
                 if (seen.add(key)) {
                     val artistsStr = t.artists.joinToString(", ") { it.name }.ifBlank { "Локальный файл" }
-                    val qualityOrFormat = t.albums.firstOrNull()?.title?.takeIf { it.isNotBlank() } ?: "На диске"
+                    val playlistRef = playlistIndex?.findForLocalTrack(t)
+                    val contextLabel = playlistRef?.let { "Плейлист «${it.title}»" }
+                        ?: t.albums.firstOrNull()?.title?.takeIf { it.isNotBlank() }
+                        ?: "На диске"
                     SearchSuggestion(
                         title = t.title,
                         type = SearchSuggestionType.LOCAL_TRACK,
-                        subtitle = "$artistsStr • $qualityOrFormat",
-                        localTrack = t
+                        subtitle = "$artistsStr • $contextLabel",
+                        localTrack = t,
+                        playlist = playlistRef,
                     )
                 } else null
             }
@@ -97,11 +178,19 @@ internal fun buildSearchSuggestions(
             }
             "track" -> result.track?.takeIf { it.id.isNotBlank() && it.title.isNotBlank() }?.let {
                 if (seen.add("track:${it.id}")) {
+                    val playlistRef = playlistIndex?.findForOnlineTrack(it)
+                    val baseSubtitle = formatTrackSubtitle(it)
+                    val fullSubtitle = if (playlistRef != null) {
+                        listOfNotNull(baseSubtitle, "Плейлист «${playlistRef.title}»").joinToString(" • ")
+                    } else {
+                        baseSubtitle
+                    }
                     SearchSuggestion(
                         title = it.title,
                         type = SearchSuggestionType.TRACK,
                         track = it,
-                        subtitle = formatTrackSubtitle(it)
+                        subtitle = fullSubtitle,
+                        playlist = playlistRef,
                     )
                 } else null
             }

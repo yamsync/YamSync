@@ -53,8 +53,10 @@ import io.github.audiz.tracklist.TrackListCoordinator
 import io.github.audiz.tracklist.TrackListNavigation
 import io.github.audiz.tracklist.TrackListScrollRequest
 import io.github.audiz.util.AppLogger
+import io.github.audiz.search.PlaylistTrackIndex
 import io.github.audiz.search.SearchSuggestion
 import io.github.audiz.search.SearchSuggestionType
+import io.github.audiz.search.SuggestionPlaylistRef
 import io.github.audiz.search.buildSearchSuggestions
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -1464,40 +1466,75 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
-    fun getSearchSuggestions(query: String): Flow<List<SearchSuggestion>> = flow {
-        val text = query.trim()
-        if (text.isEmpty() || DeepLinkHandler.extractTrackId(text) != null) return@flow
+    fun getSearchSuggestions(query: String): Flow<List<SearchSuggestion>> {
+        val localPlaylistsSnapshot = localPlaylists.toList()
+        val userPlaylistsSnapshot = userPlaylists.toList()
+        val userPlaylistTrackIdsSnapshot = userPlaylistsTrackIds.toMap()
+        return flow {
+            val text = query.trim()
+            if (text.isEmpty() || DeepLinkHandler.extractTrackId(text) != null) return@flow
 
-        val localSuggestions = buildSearchSuggestions(text, emptyList(), getCachedLocalTracks())
-        emit(localSuggestions)
+            val playlistIndex = PlaylistTrackIndex(
+                localPlaylists = localPlaylistsSnapshot,
+                userPlaylists = userPlaylistsSnapshot,
+                userPlaylistsTrackIds = userPlaylistTrackIdsSnapshot,
+            )
 
-        if (currentAccessToken.isNotBlank()) {
-            val onlineResults = try {
-                repository.searchSuggestions(text).result?.results.orEmpty()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                return@flow
+            val localSuggestions = buildSearchSuggestions(text, emptyList(), getCachedLocalTracks(), playlistIndex)
+            emit(localSuggestions)
+
+            if (currentAccessToken.isNotBlank()) {
+                val onlineResults = try {
+                    repository.searchSuggestions(text).result?.results.orEmpty()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@flow
+                }
+                if (onlineResults.isNotEmpty()) {
+                    val matchedLocalTracks = localSuggestions.mapNotNull { it.localTrack }
+                    emit(buildSearchSuggestions(text, onlineResults, matchedLocalTracks, playlistIndex))
+                }
             }
-            if (onlineResults.isNotEmpty()) {
-                val matchedLocalTracks = localSuggestions.mapNotNull { it.localTrack }
-                emit(buildSearchSuggestions(text, onlineResults, matchedLocalTracks))
-            }
-        }
-    }.flowOn(DispatcherIO)
+        }.flowOn(DispatcherIO)
+    }
 
     fun selectSearchSuggestion(suggestion: SearchSuggestion) {
         cancelSearch()
         searchQuery = suggestion.title
-        when (suggestion.type) {
-            SearchSuggestionType.LOCAL_TRACK -> suggestion.localTrack?.let {
+        val playlistRef = suggestion.playlist
+        when {
+            playlistRef != null -> {
+                val targetTrackId = suggestion.localTrack?.id ?: suggestion.track?.id
+                openTrackInPlaylist(playlistRef, targetTrackId, suggestion.title)
+            }
+            suggestion.type == SearchSuggestionType.LOCAL_TRACK -> suggestion.localTrack?.let {
                 openLocalTrackInDownloadedList(it)
             } ?: performSearch()
-            SearchSuggestionType.ARTIST -> suggestion.artist?.let {
+            suggestion.type == SearchSuggestionType.ARTIST -> suggestion.artist?.let {
                 loadArtistTracks(it.id, it.name)
             } ?: performSearch()
-            SearchSuggestionType.TRACK,
-            SearchSuggestionType.QUERY -> performSearch()
+            else -> performSearch()
+        }
+    }
+
+    private fun openTrackInPlaylist(
+        playlistRef: SuggestionPlaylistRef,
+        trackId: String?,
+        trackTitle: String,
+    ) {
+        searchQuery = trackTitle
+        clearSearch()
+        closeArtistTracks()
+
+        when (playlistRef) {
+            is SuggestionPlaylistRef.Local -> openLocalPlaylist(playlistRef.playlist)
+            is SuggestionPlaylistRef.Yandex -> loadPlaylist(playlistRef.playlist)
+        }
+
+        if (!trackId.isNullOrBlank()) {
+            requestScrollToTrack(trackId)
+            highlightTrack(trackId)
         }
     }
 
