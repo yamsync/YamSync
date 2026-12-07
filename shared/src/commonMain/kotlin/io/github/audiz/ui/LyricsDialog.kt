@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -38,12 +39,14 @@ import io.github.audiz.models.LrcParser
 import io.github.audiz.models.TrackLyrics
 import io.github.audiz.player.PlayerUiState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun LyricsDialog(
     state: PlayerUiState,
     positionProvider: () -> Long,
     loadLyrics: suspend (trackId: String?, title: String, artist: String, durationMs: Long, forceRefresh: Boolean) -> TrackLyrics?,
+    translateLyrics: suspend (lyrics: TrackLyrics, trackKey: String) -> TrackLyrics?,
     onSeek: (Long) -> Unit,
     onPlayPause: () -> Unit,
     onDismiss: () -> Unit,
@@ -53,21 +56,28 @@ internal fun LyricsDialog(
         (currentPositionMs.toDouble() / state.durationMs).coerceIn(0.0, 1.0).toFloat()
     } else 0f
 
+    val scope = rememberCoroutineScope()
     var lyrics by remember { mutableStateOf<TrackLyrics?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
-    val trackKey = "${state.trackId.orEmpty()}|${state.trackTitle}|${state.artistName}"
+    val trackKey = "${state.trackId.orEmpty()}|${state.trackTitle.trim()}|${state.artistName}"
+    var showTranslation by remember(trackKey) { mutableStateOf(false) }
+    var isTranslating by remember(trackKey) { mutableStateOf(false) }
+    var translationFailed by remember(trackKey) { mutableStateOf(false) }
 
     LaunchedEffect(trackKey, reloadNonce) {
         isLoading = true
-        lyrics = loadLyrics(
+        translationFailed = false
+        val loaded = loadLyrics(
             state.trackId,
             state.trackTitle,
             state.artistName,
             state.durationMs,
             reloadNonce > 0,
         )
+        lyrics = loaded
+        showTranslation = loaded?.hasTranslation == true
         isLoading = false
     }
 
@@ -120,6 +130,8 @@ internal fun LyricsDialog(
                                 if (state.artistName.isNotBlank()) add(state.artistName)
                                 lyrics?.let { add(it.source.displayName) }
                                 if (lyrics?.isSynced == true) add("Синхр.")
+                                if (showTranslation && lyrics?.hasTranslation == true) add("Перевод")
+                                if (translationFailed) add("Перевод недоступен")
                             }
                             if (subtitleParts.isNotEmpty()) {
                                 Text(
@@ -129,6 +141,60 @@ internal fun LyricsDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                        }
+                        val loadedLyrics = lyrics
+                        val canOfferTranslation = loadedLyrics != null &&
+                            !isLoading &&
+                            (loadedLyrics.hasTranslation || !LrcParser.isMostlyRussian(loadedLyrics.plainText))
+                        if (canOfferTranslation && loadedLyrics != null) {
+                            IconButton(
+                                onClick = {
+                                    if (loadedLyrics.hasTranslation) {
+                                        showTranslation = !showTranslation
+                                    } else if (!isTranslating) {
+                                        isTranslating = true
+                                        translationFailed = false
+                                        scope.launch {
+                                            val translated = translateLyrics(loadedLyrics, trackKey)
+                                            if (translated != null && translated.hasTranslation) {
+                                                lyrics = translated
+                                                showTranslation = true
+                                            } else {
+                                                translationFailed = true
+                                            }
+                                            isTranslating = false
+                                        }
+                                    }
+                                },
+                                enabled = !isTranslating,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (showTranslation && loadedLyrics.hasTranslation) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        } else Color.Transparent
+                                    )
+                                    .pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                if (isTranslating) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Translate,
+                                        contentDescription = if (showTranslation) "Скрыть перевод" else "Перевести текст",
+                                        tint = if (showTranslation && loadedLyrics.hasTranslation) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
                         }
                         IconButton(
@@ -218,6 +284,7 @@ internal fun LyricsDialog(
                                 SyncedLyricsContent(
                                     lyrics = currentLyrics,
                                     positionMs = currentPositionMs,
+                                    showTranslation = showTranslation,
                                     isCompact = isCompact,
                                     onSeek = onSeek,
                                 )
@@ -225,6 +292,7 @@ internal fun LyricsDialog(
                             else -> {
                                 PlainLyricsContent(
                                     text = currentLyrics.plainText,
+                                    translatedText = if (showTranslation) currentLyrics.translatedPlainText else null,
                                     isCompact = isCompact,
                                 )
                             }
@@ -282,6 +350,7 @@ internal fun LyricsDialog(
 private fun SyncedLyricsContent(
     lyrics: TrackLyrics,
     positionMs: Long,
+    showTranslation: Boolean,
     isCompact: Boolean,
     onSeek: (Long) -> Unit,
 ) {
@@ -366,7 +435,8 @@ private fun SyncedLyricsContent(
                 )
 
                 val displayText = line.text.ifBlank { "• • •" }
-                Box(
+                val translationText = if (showTranslation) line.translation?.takeIf { it.isNotBlank() } else null
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
@@ -377,6 +447,7 @@ private fun SyncedLyricsContent(
                         }
                         .pointerHoverIcon(PointerIcon.Hand)
                         .padding(horizontal = 12.dp, vertical = if (isActive) 10.dp else 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Text(
                         text = displayText,
@@ -395,6 +466,21 @@ private fun SyncedLyricsContent(
                         },
                         color = textColor,
                     )
+                    if (translationText != null) {
+                        Text(
+                            text = translationText,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = if (isCompact) 13.sp else 14.sp,
+                                lineHeight = if (isCompact) 18.sp else 20.sp,
+                                fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                            ),
+                            color = if (isActive) {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                            } else {
+                                textColor.copy(alpha = (textColor.alpha * 0.78f).coerceIn(0.25f, 0.75f))
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -409,22 +495,58 @@ private fun SyncedLyricsContent(
 @Composable
 private fun PlainLyricsContent(
     text: String,
+    translatedText: String?,
     isCompact: Boolean,
 ) {
     val scrollState = rememberScrollState()
+    val originalLines = remember(text) { text.lines() }
+    val translatedLines = remember(translatedText) { translatedText?.lines() }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
             .padding(horizontal = if (isCompact) 18.dp else 26.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(if (translatedLines != null) 8.dp else 0.dp),
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = if (isCompact) 15.sp else 16.sp,
-                lineHeight = if (isCompact) 24.sp else 26.sp,
-            ),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f),
-        )
+        if (translatedLines != null && translatedLines.size == originalLines.size) {
+            for (i in originalLines.indices) {
+                val orig = originalLines[i]
+                val tr = translatedLines[i]
+                if (orig.isBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = orig,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = if (isCompact) 15.sp else 16.sp,
+                                lineHeight = if (isCompact) 22.sp else 24.sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
+                        )
+                        if (tr.isNotBlank() && !tr.equals(orig, ignoreCase = true)) {
+                            Text(
+                                text = tr,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = if (isCompact) 13.sp else 14.sp,
+                                    lineHeight = if (isCompact) 18.sp else 20.sp,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = translatedText ?: text,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = if (isCompact) 15.sp else 16.sp,
+                    lineHeight = if (isCompact) 24.sp else 26.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f),
+            )
+        }
     }
 }

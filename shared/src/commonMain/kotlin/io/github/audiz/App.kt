@@ -847,6 +847,7 @@ fun App() {
                     state = playerState,
                     positionProvider = { searchViewModel.playerPositionMs },
                     loadLyrics = searchViewModel::loadTrackLyrics,
+                    translateLyrics = searchViewModel::translateTrackLyrics,
                     onSeek = playerActions.onSeek,
                     onPlayPause = playerActions.onPlayPause,
                     onDismiss = { dialog = null },

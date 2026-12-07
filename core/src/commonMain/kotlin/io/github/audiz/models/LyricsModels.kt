@@ -9,6 +9,7 @@ enum class LyricsSource(val displayName: String) {
 data class LyricLine(
     val timeMs: Long,
     val text: String,
+    val translation: String? = null,
 )
 
 data class TrackLyrics(
@@ -16,7 +17,11 @@ data class TrackLyrics(
     val plainText: String,
     val isSynced: Boolean,
     val source: LyricsSource,
-)
+    val translatedPlainText: String? = null,
+) {
+    val hasTranslation: Boolean
+        get() = lines.any { !it.translation.isNullOrBlank() } || !translatedPlainText.isNullOrBlank()
+}
 
 object LrcParser {
     private val timestampRegex = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
@@ -67,9 +72,52 @@ object LrcParser {
         if (parsed.isEmpty()) return emptyList()
         parsed.sortBy { it.timeMs }
 
-        // Убираем ведущие пустые паузы, если за ними сразу идёт текст на том же таймкоде,
-        // а одиночные пустые строки между куплетами оставляем как музыкальные паузы.
-        return parsed
+        // Объединяем двуязычные LRC-пары: две непустые строки на одном и том же таймкоде
+        // трактуются как оригинал + перевод.
+        val merged = ArrayList<LyricLine>(parsed.size)
+        var i = 0
+        while (i < parsed.size) {
+            val current = parsed[i]
+            if (i + 1 < parsed.size && parsed[i + 1].timeMs == current.timeMs) {
+                val next = parsed[i + 1]
+                when {
+                    current.text.isNotBlank() && next.text.isNotBlank() -> {
+                        merged.add(current.copy(translation = next.text))
+                        i += 2
+                    }
+                    current.text.isBlank() && next.text.isNotBlank() -> {
+                        merged.add(next)
+                        i += 2
+                    }
+                    else -> {
+                        merged.add(current)
+                        i += 2
+                    }
+                }
+            } else {
+                merged.add(current)
+                i += 1
+            }
+        }
+        return merged
+    }
+
+    /**
+     * Определяет, написан ли текст преимущественно на русском (кириллицей),
+     * чтобы не предлагать перевод для русскоязычных песен.
+     */
+    fun isMostlyRussian(text: String): Boolean {
+        var totalLetters = 0
+        var cyrillicLetters = 0
+        for (ch in text) {
+            if (ch.isLetter()) {
+                totalLetters++
+                if (ch in '\u0400'..'\u04FF') {
+                    cyrillicLetters++
+                }
+            }
+        }
+        return totalLetters > 0 && cyrillicLetters.toDouble() / totalLetters >= 0.35
     }
 
     /**

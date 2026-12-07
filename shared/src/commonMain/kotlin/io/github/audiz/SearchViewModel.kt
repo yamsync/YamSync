@@ -2308,6 +2308,24 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         return result
     }
 
+    /**
+     * Переводит загруженный текст песни на русский (построчно с сохранением LRC-таймкодов)
+     * и обновляет кеш в памяти.
+     */
+    suspend fun translateTrackLyrics(
+        lyrics: TrackLyrics,
+        trackKey: String,
+    ): TrackLyrics? {
+        if (lyrics.hasTranslation) return lyrics
+        val translated = withContext(DispatcherIO) {
+            repository.translateLyrics(lyrics, targetLang = "ru")
+        }
+        if (translated != null) {
+            lyricsCache[trackKey] = translated
+        }
+        return translated
+    }
+
     private fun resolveLocalAudioPathForLyrics(
         trackId: String?,
         trackInfo: FullTrackInfo?,

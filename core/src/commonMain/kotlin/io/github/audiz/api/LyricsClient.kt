@@ -10,8 +10,11 @@ import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.abs
@@ -237,9 +240,161 @@ class LyricsClient(
         )
     }
 
+    /**
+     * Построчно переводит текст песни на [targetLang] с сохранением 1-в-1 соответствия
+     * таймкодам (переводим только уникальные непустые строки батчами).
+     */
+    suspend fun translateLyrics(
+        lyrics: TrackLyrics,
+        targetLang: String = "ru",
+    ): TrackLyrics? {
+        if (lyrics.hasTranslation) return lyrics
+
+        val rawLines = if (lyrics.isSynced) {
+            lyrics.lines.map { it.text }
+        } else {
+            lyrics.plainText.lines()
+        }
+        val uniqueLines = rawLines.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (uniqueLines.isEmpty()) return null
+
+        val translatedMap = translateUniqueLines(uniqueLines, targetLang)
+        if (translatedMap.isEmpty()) return null
+
+        return if (lyrics.isSynced) {
+            val newLines = lyrics.lines.map { line ->
+                val key = line.text.trim()
+                val tr = translatedMap[key]?.takeIf { !it.equals(key, ignoreCase = true) }
+                line.copy(translation = tr)
+            }
+            if (newLines.none { !it.translation.isNullOrBlank() }) return null
+            lyrics.copy(
+                lines = newLines,
+                translatedPlainText = newLines.mapNotNull { it.translation?.takeIf(String::isNotBlank) }.joinToString("\n"),
+            )
+        } else {
+            val translatedLines = rawLines.map { line ->
+                val key = line.trim()
+                if (key.isBlank()) "" else translatedMap[key] ?: line
+            }
+            val translatedPlain = translatedLines.joinToString("\n")
+            if (translatedPlain.equals(lyrics.plainText, ignoreCase = true)) return null
+            lyrics.copy(translatedPlainText = translatedPlain)
+        }
+    }
+
+    private suspend fun translateUniqueLines(
+        uniqueLines: List<String>,
+        targetLang: String,
+    ): Map<String, String> {
+        val result = HashMap<String, String>(uniqueLines.size)
+        val chunks = chunkLinesByCharLimit(uniqueLines, maxChars = 1100)
+
+        for (chunk in chunks) {
+            val googleTranslated = withTimeoutOrNull(TRANSLATE_TIMEOUT_MS) {
+                translateChunkGoogle(chunk, targetLang)
+            }
+            if (googleTranslated != null && googleTranslated.size == chunk.size) {
+                for (i in chunk.indices) {
+                    val tr = googleTranslated[i].trim()
+                    if (tr.isNotBlank()) result[chunk[i]] = tr
+                }
+                continue
+            }
+
+            // Fallback на MyMemory меньшими чанками
+            val subChunks = chunkLinesByCharLimit(chunk, maxChars = 420)
+            for (sub in subChunks) {
+                val myMemoryTranslated = withTimeoutOrNull(TRANSLATE_TIMEOUT_MS) {
+                    translateChunkMyMemory(sub, targetLang)
+                }
+                if (myMemoryTranslated != null && myMemoryTranslated.size == sub.size) {
+                    for (i in sub.indices) {
+                        val tr = myMemoryTranslated[i].trim()
+                        if (tr.isNotBlank()) result[sub[i]] = tr
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun chunkLinesByCharLimit(lines: List<String>, maxChars: Int): List<List<String>> {
+        val chunks = mutableListOf<List<String>>()
+        var current = mutableListOf<String>()
+        var currentLen = 0
+        for (line in lines) {
+            if (current.isNotEmpty() && currentLen + line.length + 1 > maxChars) {
+                chunks.add(current)
+                current = mutableListOf()
+                currentLen = 0
+            }
+            current.add(line)
+            currentLen += line.length + 1
+        }
+        if (current.isNotEmpty()) chunks.add(current)
+        return chunks
+    }
+
+    private suspend fun translateChunkGoogle(lines: List<String>, targetLang: String): List<String>? {
+        return try {
+            val joined = lines.joinToString("\n")
+            val response: HttpResponse = client.get(GOOGLE_TRANSLATE_URL) {
+                header(HttpHeaders.UserAgent, LRCLIB_USER_AGENT)
+                parameter("client", "gtx")
+                parameter("sl", "auto")
+                parameter("tl", targetLang)
+                parameter("dt", "t")
+                parameter("q", joined)
+            }
+            if (response.status != HttpStatusCode.OK) return null
+            val root = json.parseToJsonElement(response.bodyAsText()).jsonArray
+            val sentences = root.firstOrNull() as? JsonArray ?: return null
+            val fullTranslated = buildString {
+                for (seg in sentences) {
+                    val segArr = seg as? JsonArray ?: continue
+                    val piece = segArr.firstOrNull()?.jsonPrimitive?.content ?: continue
+                    append(piece)
+                }
+            }
+            val split = fullTranslated.split("\n")
+            if (split.size == lines.size) split else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreLogger.d("LyricsClient", "Google Translate ошибка: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun translateChunkMyMemory(lines: List<String>, targetLang: String): List<String>? {
+        return try {
+            val joined = lines.joinToString("\n")
+            val response: HttpResponse = client.get(MYMEMORY_TRANSLATE_URL) {
+                header(HttpHeaders.UserAgent, LRCLIB_USER_AGENT)
+                parameter("q", joined)
+                parameter("langpair", "en|$targetLang")
+            }
+            if (response.status != HttpStatusCode.OK) return null
+            val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val translatedText = (root["responseData"] as? JsonObject)
+                ?.get("translatedText")?.jsonPrimitive?.content ?: return null
+            val split = translatedText.split("\n")
+            if (split.size == lines.size) split else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreLogger.d("LyricsClient", "MyMemory Translate ошибка: ${e.message}")
+            null
+        }
+    }
+
     companion object {
         private const val LRCLIB_GET_URL = "https://lrclib.net/api/get"
         private const val LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
+        private const val GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
+        private const val MYMEMORY_TRANSLATE_URL = "https://api.mymemory.translated.net/get"
+        private const val TRANSLATE_TIMEOUT_MS = 6_000L
         private const val LRCLIB_USER_AGENT = "Audiz/1.0 (https://github.com/audiz)"
     }
 }
