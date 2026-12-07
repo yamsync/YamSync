@@ -20,6 +20,9 @@ import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.models.LocalPlaylist
+import io.github.audiz.models.LrcParser
+import io.github.audiz.models.LyricsSource
+import io.github.audiz.models.TrackLyrics
 import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.models.WaveThemeCategory
 import io.github.audiz.models.WaveThemeOption
@@ -2251,6 +2254,99 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             playbackManager.playPrevTrack(currentId, source)
         } catch (t: Throwable) {
             AppLogger.e("SearchViewModel", "Ошибка playPrevTrack: ${t.message}")
+        }
+    }
+
+    private val lyricsCache = mutableMapOf<String, TrackLyrics?>()
+
+    /**
+     * Загружает текст песни для текущего трека:
+     * 1) локальный .lrc рядом с аудиофайлом,
+     * 2) параллельно LRCLIB (синхронизированный LRC) и API Яндекс Музыки.
+     */
+    suspend fun loadTrackLyrics(
+        trackId: String?,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        forceRefresh: Boolean = false,
+    ): TrackLyrics? {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank() || cleanTitle == "Выберите трек") return null
+        val cacheKey = "${trackId.orEmpty()}|$cleanTitle|$artist"
+        if (!forceRefresh && cacheKey in lyricsCache) {
+            return lyricsCache[cacheKey]
+        }
+
+        val trackInfo = playerActionTrack()
+        val albumTitle = trackInfo?.albums?.firstOrNull()?.title?.takeIf { it.isNotBlank() }
+        val localAudioPath = resolveLocalAudioPathForLyrics(trackId, trackInfo, artist, cleanTitle)
+
+        val result = withContext(DispatcherIO) {
+            // 1. Проверяем локальный .lrc рядом с файлом трека
+            if (localAudioPath != null) {
+                loadSiblingLrcFile(localAudioPath)?.let { return@withContext it }
+            }
+
+            // 2. Сетевой каскад: LRCLIB + Яндекс Музыка
+            val yandexId = trackInfo?.realId?.takeIf { !isLocalTrackId(it) }
+                ?: trackId?.takeIf { !isLocalTrackId(it) }
+            repository.fetchTrackLyrics(
+                yandexTrackId = yandexId,
+                title = cleanTitle,
+                artist = artist,
+                album = albumTitle,
+                durationMs = durationMs,
+            )
+        }
+
+        if (lyricsCache.size >= 64) {
+            lyricsCache.clear()
+        }
+        lyricsCache[cacheKey] = result
+        return result
+    }
+
+    private fun resolveLocalAudioPathForLyrics(
+        trackId: String?,
+        trackInfo: FullTrackInfo?,
+        artist: String,
+        title: String,
+    ): String? {
+        val candidates = listOfNotNull(
+            trackInfo?.realId?.takeIf { it.contains('/') || it.contains('\\') },
+            trackId?.takeIf { isLocalTrackId(it) }?.removePrefix("local:"),
+            downloadManager.getDownloadedTrackPath(artist, title),
+        )
+        return candidates.firstOrNull { it.isNotBlank() }
+    }
+
+    private fun loadSiblingLrcFile(audioPath: String): TrackLyrics? {
+        val normalized = audioPath.replace('\\', '/')
+        val lastDot = normalized.lastIndexOf('.')
+        val lastSlash = normalized.lastIndexOf('/')
+        val lrcPath = if (lastDot > lastSlash) {
+            normalized.substring(0, lastDot) + ".lrc"
+        } else {
+            "$normalized.lrc"
+        }
+        if (!localFileExists(lrcPath)) return null
+        val content = readTextFile(lrcPath)?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val parsed = LrcParser.parse(content)
+        return if (parsed.isNotEmpty()) {
+            TrackLyrics(
+                lines = parsed,
+                plainText = LrcParser.toPlainText(parsed),
+                isSynced = true,
+                source = LyricsSource.LOCAL_LRC,
+            )
+        } else {
+            TrackLyrics(
+                lines = emptyList(),
+                plainText = content,
+                isSynced = false,
+                source = LyricsSource.LOCAL_LRC,
+            )
         }
     }
 

@@ -76,6 +76,7 @@ data class PlayerActions(
     val onConfigClick: (() -> Unit)? = null,
     val onSaveOrManageTrack: (() -> Unit)? = null,
     val onShareTrack: (() -> Unit)? = null,
+    val onOpenLyrics: (() -> Unit)? = null,
     val onAddToPlaylist: (() -> Unit)? = null,
     val onToggleFavorite: (() -> Unit)? = null,
     val onManageTrackRemoval: (() -> Unit)? = null,

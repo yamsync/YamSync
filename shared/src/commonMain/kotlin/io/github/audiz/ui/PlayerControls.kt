@@ -8,6 +8,8 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
@@ -19,12 +21,17 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.audiz.player.PlayerActions
@@ -292,31 +299,108 @@ internal fun FullPlayerAuxiliaryControls(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.Center
         ) {
-            if (state.isSharing) {
-                Box(
-                    modifier = Modifier.size(actionButtonSize).then(controlModifier),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(actionIconSize),
-                        strokeWidth = 1.8.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            } else {
-                val shareIcon = if (justCopiedShare) Icons.Filled.Check else Icons.Filled.Share
-                val shareTint = if (justCopiedShare) Color(0xFF1D9E75) else defaultActionTint
-                GhostIconButton(
-                    icon = shareIcon,
-                    contentDescription = if (justCopiedShare) "Ссылка скопирована" else "Поделиться треком",
-                    modifier = controlModifier,
-                    size = actionButtonSize,
-                    iconSize = actionIconSize,
-                    contentColor = shareTint,
-                    onClick = {
+            PlayerMoreMenuButton(
+                isSharing = state.isSharing,
+                justCopiedShare = justCopiedShare,
+                hasTrack = state.hasTrackCandidate || state.trackId != null,
+                onOpenLyrics = actions.onOpenLyrics,
+                onShareTrack = actions.onShareTrack?.let { share ->
+                    {
                         justCopiedShare = true
-                        actions.onShareTrack?.invoke()
+                        share()
                     }
+                },
+                size = actionButtonSize,
+                iconSize = actionIconSize,
+                defaultTint = defaultActionTint,
+                modifier = controlModifier,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PlayerMoreMenuButton(
+    isSharing: Boolean,
+    justCopiedShare: Boolean,
+    hasTrack: Boolean,
+    onOpenLyrics: (() -> Unit)?,
+    onShareTrack: (() -> Unit)?,
+    size: Dp,
+    iconSize: Dp,
+    defaultTint: Color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+    modifier: Modifier = Modifier,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Box(contentAlignment = Alignment.Center) {
+        if (isSharing) {
+            Box(
+                modifier = Modifier.size(size).then(modifier),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(iconSize),
+                    strokeWidth = 1.8.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        } else {
+            val icon = if (justCopiedShare) Icons.Filled.Check else Icons.Filled.MoreVert
+            val tint = if (justCopiedShare) Color(0xFF1D9E75) else defaultTint
+            GhostIconButton(
+                icon = icon,
+                contentDescription = if (justCopiedShare) "Ссылка скопирована" else "Ещё действия",
+                modifier = modifier,
+                size = size,
+                iconSize = iconSize,
+                contentColor = tint,
+                onClick = { menuExpanded = true }
+            )
+        }
+
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            if (onOpenLyrics != null) {
+                DropdownMenuItem(
+                    text = { Text("Текст песни", maxLines = 1) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Lyrics,
+                            contentDescription = null,
+                        )
+                    },
+                    enabled = hasTrack,
+                    onClick = {
+                        menuExpanded = false
+                        onOpenLyrics()
+                    },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                )
+            }
+            if (onShareTrack != null) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (justCopiedShare) "Ссылка скопирована" else "Поделиться",
+                            maxLines = 1,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (justCopiedShare) Icons.Filled.Check else Icons.Filled.Share,
+                            contentDescription = null,
+                            tint = if (justCopiedShare) Color(0xFF1D9E75) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    enabled = hasTrack && !isSharing,
+                    onClick = {
+                        menuExpanded = false
+                        onShareTrack()
+                    },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 )
             }
         }

@@ -74,6 +74,7 @@ import io.github.audiz.ui.SplitPlayerLayout
 import io.github.audiz.ui.MobileFullPlayerSheet
 import io.github.audiz.ui.clipAboveMiniPlayer
 import io.github.audiz.ui.PlayerTrackRemovalDialog
+import io.github.audiz.ui.LyricsDialog
 import io.github.audiz.ui.WaveThemesDialog
 import io.github.audiz.ui.BackHandler
 import io.github.audiz.dsp.EqualizerEngine
@@ -234,6 +235,7 @@ fun App() {
                     }
                 },
                 onShareTrack = searchViewModel::shareCurrentTrack,
+                onOpenLyrics = { dialog = AppDialog.Lyrics },
                 onAddToPlaylist = {
                     searchViewModel.playerActionTrack()?.let { dialog = AppDialog.AddToPlaylist(it) }
                 },
@@ -608,7 +610,7 @@ fun App() {
                             manager = starPromptManager,
                             // Окна «Далее» и удаления трека из плеера подсказку не скрывают.
                             canShow = !nav.settingsExpanded &&
-                                (dialog == null || dialog is AppDialog.UpNext || dialog is AppDialog.PlayerTrackRemoval) &&
+                                (dialog == null || dialog is AppDialog.UpNext || dialog is AppDialog.PlayerTrackRemoval || dialog is AppDialog.Lyrics) &&
                                 !showYamSyncDialog && !(isMobileUi && nav.isMobilePlayerExpanded) &&
                                 searchViewModel.errorMessage == null && !searchViewModel.isLoading &&
                                 !searchViewModel.isPlayTrackLoading,
@@ -837,6 +839,14 @@ fun App() {
                 AppDialog.WaveThemes -> WaveThemesDialog(
                     viewModel = searchViewModel,
                     onDismiss = { dialog = null }
+                )
+
+                AppDialog.Lyrics -> LyricsDialog(
+                    state = playerState,
+                    loadLyrics = searchViewModel::loadTrackLyrics,
+                    onSeek = playerActions.onSeek,
+                    onPlayPause = playerActions.onPlayPause,
+                    onDismiss = { dialog = null },
                 )
 
                 is AppDialog.AddToPlaylist -> AddToPlaylistDialog(
