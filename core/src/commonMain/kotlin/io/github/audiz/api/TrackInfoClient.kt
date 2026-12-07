@@ -324,7 +324,7 @@ class TrackInfoClient(
                     containsWholeTerm(pageTitle, expectedTitle) -> 1
                     else -> 0
                 }
-            }.take(if (lang == "ru") 2 else 1)
+            }.take(3)
 
             for (candidateTitle in orderedCandidates) {
                 val originalSummary = fetchWikiRestSummary(lang, candidateTitle, subject) ?: continue
@@ -416,13 +416,25 @@ class TrackInfoClient(
             "song", "single", "track", "album", "recorded by", "released",
         )
         private val ARTIST_KEYWORDS = listOf(
-            "музыкант", "группа", "певец", "певица", "исполнител", "рэпер", "композитор", "диджей", "альбом", "рок", "поп",
-            "musician", "band", "singer", "rapper", "composer", "dj", "album", "rock", "pop", "songwriter", "producer",
+            "музыкант", "группа", "рок-группа", "поп-группа", "коллектив", "дуэт", "трио", "проект",
+            "певец", "певица", "исполнител", "рэпер", "композитор", "диджей", "вокалист", "продюсер",
+            "musician", "band", "duo", "trio", "singer", "rapper", "composer", "dj", "songwriter",
+            "producer", "vocalist", "music group", "musical group", "recording artist",
+        )
+        private val NON_ARTIST_LEAD_MARKERS = listOf(
+            "студийный альбом", "концертный альбом", "дебютный альбом", "мини-альбом",
+            "сборник ", "— альбом", "- альбом", "альбом американского", "альбом британского",
+            "альбом российского", "альбом группы", "— песня", "- песня", "— сингл", "- сингл",
+            "— композиция", "саундтрек", "— фильм", "— роман", "— книга", "— сериал", "видеоигра",
+            "studio album", "live album", "debut album", "compilation album", "greatest hits album",
+            "album by", "song by", "single by", "extended play", "ep by", "soundtrack album",
+            "is a song", "is a single", "is an album", "is a studio album", "is the debut",
+            "is a film", "is a novel", "is a book", "video game",
         )
 
         /**
          * Проверяет, что статья действительно относится к искомой песне или исполнителю,
-         * а не является случайным музыкантом из выдачи поиска.
+         * а не является случайным музыкантом или чужим альбомом/фильмом с тем же названием.
          */
         fun isWikiSummaryRelevant(
             summary: TrackWikiSummary,
@@ -444,7 +456,13 @@ class TrackInfoClient(
                     hasMusicKeyword && hasArtist && hasSongTitle
                 }
                 WikiSubject.ARTIST -> {
-                    val hasArtistKeyword = ARTIST_KEYWORDS.any { lowerExtract.contains(it) }
+                    // Смотрим на начало выдержки (определение сущности в Википедии),
+                    // не обрезая по «. », т.к. в русских статьях часто есть «англ. », «род. » и т.п.
+                    val leadText = lowerExtract.take(240)
+                    if (NON_ARTIST_LEAD_MARKERS.any { leadText.contains(it) }) {
+                        return false
+                    }
+                    val hasArtistKeyword = ARTIST_KEYWORDS.any { leadText.contains(it) }
                     val matchesArtist = cleanArtist.length >= 2 &&
                         (containsWholeTerm(summary.title, cleanArtist) || containsWholeTerm(summary.extract, cleanArtist))
                     hasArtistKeyword && matchesArtist
