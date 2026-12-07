@@ -1,9 +1,11 @@
 package io.github.audiz.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -288,31 +290,55 @@ private fun SyncedLyricsContent(
         LrcParser.findActiveLineIndex(lyrics.lines, positionMs)
     }
 
-    // Если пользователь крутит текст вручную, на 4 секунды не перебиваем автопрокруткой
+    // Различаем ручную прокрутку пользователя и нашу программную автопрокрутку
+    var isProgrammaticScroll by remember { mutableStateOf(false) }
     var userScrollPaused by remember { mutableStateOf(false) }
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
+    LaunchedEffect(listState.isScrollInProgress, isProgrammaticScroll) {
+        if (listState.isScrollInProgress && !isProgrammaticScroll) {
             userScrollPaused = true
-        } else if (userScrollPaused) {
+        } else if (!listState.isScrollInProgress && userScrollPaused) {
             delay(4_000L)
             userScrollPaused = false
         }
     }
 
     LaunchedEffect(activeIndex, userScrollPaused) {
-        if (activeIndex >= 0 && !userScrollPaused) {
-            val targetIndex = (activeIndex - 2).coerceAtLeast(0)
-            listState.animateScrollToItem(targetIndex)
+        if (activeIndex < 0 || userScrollPaused) return@LaunchedEffect
+        isProgrammaticScroll = true
+        try {
+            val layoutInfo = listState.layoutInfo
+            val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIndex }
+            if (visibleItem != null) {
+                val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
+                val itemCenter = visibleItem.offset + visibleItem.size / 2
+                val delta = (itemCenter - viewportCenter).toFloat()
+                if (kotlin.math.abs(delta) > 2f) {
+                    listState.animateScrollBy(
+                        value = delta,
+                        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+                    )
+                }
+            } else {
+                listState.animateScrollToItem(index = activeIndex, scrollOffset = 0)
+            }
+        } finally {
+            isProgrammaticScroll = false
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        // Отступы сверху и снизу равны половине высоты окна, чтобы даже первая и последняя
+        // строки могли плавно вставать ровно по центру вертикали.
+        val verticalCenterPad = (maxHeight / 2f - 24.dp).coerceAtLeast(24.dp)
+
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                horizontal = if (isCompact) 14.dp else 22.dp,
-                vertical = 20.dp,
+                start = if (isCompact) 14.dp else 22.dp,
+                end = if (isCompact) 14.dp else 22.dp,
+                top = verticalCenterPad,
+                bottom = verticalCenterPad,
             ),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
