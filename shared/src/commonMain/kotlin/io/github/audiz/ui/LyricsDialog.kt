@@ -40,11 +40,17 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun LyricsDialog(
     state: PlayerUiState,
+    positionProvider: () -> Long,
     loadLyrics: suspend (trackId: String?, title: String, artist: String, durationMs: Long, forceRefresh: Boolean) -> TrackLyrics?,
     onSeek: (Long) -> Unit,
     onPlayPause: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val currentPositionMs = positionProvider()
+    val progress = if (state.durationMs > 0L) {
+        (currentPositionMs.toDouble() / state.durationMs).coerceIn(0.0, 1.0).toFloat()
+    } else 0f
+
     var lyrics by remember { mutableStateOf<TrackLyrics?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var reloadNonce by remember { mutableIntStateOf(0) }
@@ -209,7 +215,7 @@ internal fun LyricsDialog(
                             currentLyrics.isSynced -> {
                                 SyncedLyricsContent(
                                     lyrics = currentLyrics,
-                                    positionMs = state.currentPositionMs,
+                                    positionMs = currentPositionMs,
                                     isCompact = isCompact,
                                     onSeek = onSeek,
                                 )
@@ -244,13 +250,13 @@ internal fun LyricsDialog(
                                 )
                             }
                             Text(
-                                text = formatTime(state.currentPositionMs),
+                                text = formatTime(currentPositionMs),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                             )
                             LinearProgressIndicator(
-                                progress = { state.progress },
+                                progress = { progress },
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(4.dp)

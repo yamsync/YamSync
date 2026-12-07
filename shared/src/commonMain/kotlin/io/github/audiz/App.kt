@@ -843,6 +843,7 @@ fun App() {
 
                 AppDialog.Lyrics -> LyricsDialog(
                     state = playerState,
+                    positionProvider = { searchViewModel.playerPositionMs },
                     loadLyrics = searchViewModel::loadTrackLyrics,
                     onSeek = playerActions.onSeek,
                     onPlayPause = playerActions.onPlayPause,
