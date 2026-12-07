@@ -4,13 +4,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.*
@@ -23,9 +23,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.audiz.DispatcherIO
+import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.SearchViewModel
 import io.github.audiz.models.CustomMediaSource
 import io.github.audiz.models.FolderListing
+import io.github.audiz.ui.PlatformScrollbar
+import io.github.audiz.ui.PlaylistTrackRow
+import io.github.audiz.ui.rememberVisiblePlaylistTrackIndices
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -235,175 +239,151 @@ internal fun LocalFolderBrowserView(
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (listing.subfolders.isNotEmpty()) {
-                    item(key = "subfolders_header") {
-                        Text(
-                            text = "📁 Папки (${listing.subfolders.size})",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                        )
-                    }
+            val listState = rememberLazyListState()
+            val visibleIndices by listState.rememberVisiblePlaylistTrackIndices()
+            val tracksStartLazyIndex = (if (listing.subfolders.isNotEmpty()) 1 + listing.subfolders.size else 0) + 1
+            val folderName = currentPath.substringAfterLast('/').ifBlank { source.name }
 
-                    itemsIndexed(listing.subfolders, key = { index, sub -> "sub_${sub.path}_$index" }) { index, sub ->
-                        Card(
-                            shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { currentPath = sub.path }
-                                .pointerHoverIcon(PointerIcon.Hand)
-                        ) {
-                            Row(
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val narrowRows = maxWidth < 360.dp
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                ) {
+                    if (listing.subfolders.isNotEmpty()) {
+                        item(key = "subfolders_header") {
+                            Text(
+                                text = "📁 Папки (${listing.subfolders.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 6.dp)
+                            )
+                        }
+
+                        itemsIndexed(listing.subfolders, key = { index, sub -> "sub_${sub.path}_$index" }) { index, sub ->
+                            Card(
+                                shape = RoundedCornerShape(10.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(bottom = 6.dp)
+                                    .clickable { currentPath = sub.path }
+                                    .pointerHoverIcon(PointerIcon.Hand)
                             ) {
                                 Row(
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Folder,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = sub.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                    Row(
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(24.dp)
                                         )
-                                        if (sub.trackCount > 0) {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "${sub.trackCount} треков внутри",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                text = sub.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
+                                            if (sub.trackCount > 0) {
+                                                Text(
+                                                    text = "${sub.trackCount} треков внутри",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
-                                }
 
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    if (sub.trackCount > 0) {
-                                        IconButton(
-                                            onClick = {
-                                                viewModel.playFolder(folderPath = sub.path, folderName = sub.name, source = source)
-                                                onDismiss()
-                                            },
-                                            modifier = Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.PlayCircle,
-                                                contentDescription = "Слушать папку",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(26.dp)
-                                            )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (sub.trackCount > 0) {
+                                            IconButton(
+                                                onClick = {
+                                                    viewModel.playFolder(folderPath = sub.path, folderName = sub.name, source = source)
+                                                    onDismiss()
+                                                },
+                                                modifier = Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PlayCircle,
+                                                    contentDescription = "Слушать папку",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(26.dp)
+                                                )
+                                            }
                                         }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                            contentDescription = "Войти",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                        contentDescription = "Войти",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                        modifier = Modifier.size(18.dp)
-                                    )
                                 }
                             }
                         }
                     }
-                }
 
-                if (listing.tracks.isNotEmpty()) {
-                    item(key = "tracks_header") {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "🎵 Треки (${listing.tracks.size})",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                        )
-                    }
+                    if (listing.tracks.isNotEmpty()) {
+                        item(key = "tracks_header") {
+                            Text(
+                                text = "🎵 Треки (${listing.tracks.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(
+                                    start = 4.dp,
+                                    end = 4.dp,
+                                    top = if (listing.subfolders.isNotEmpty()) 6.dp else 2.dp,
+                                    bottom = 6.dp
+                                )
+                            )
+                        }
 
-                    itemsIndexed(listing.tracks, key = { index, track -> "trk_${track.id}_$index" }) { index, track ->
-                        Card(
-                            shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val folderName = currentPath.substringAfterLast('/').ifBlank { source.name }
-                                    viewModel.playSingleLocalTrack(
-                                        track = track,
-                                        folderTracks = listing.tracks,
-                                        folderName = folderName,
-                                        folderPath = currentPath,
-                                        source = source
-                                    )
-                                    onDismiss()
-                                }
-                                .pointerHoverIcon(PointerIcon.Hand)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.MusicNote,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = track.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val artist = track.artists.firstOrNull()?.name
-                                        if (!artist.isNullOrBlank()) {
-                                            Text(
-                                                text = artist,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
+                        itemsIndexed(listing.tracks, key = { index, track -> "trk_${track.id}_$index" }) { index, track ->
+                            val artistsString = track.artists.joinToString { it.name }
+                            val isCurrentTrackActive = (viewModel.playerIsPlaying || viewModel.playerIsPaused) &&
+                                PlaybackQueueManager.isSameTrack(track, viewModel.playerTrackId)
+                            val isCurrentTrackPlaying = isCurrentTrackActive &&
+                                viewModel.playerIsPlaying && !viewModel.playerIsPaused
+                            val lazyIndex = tracksStartLazyIndex + index
+                            val loadThumbnail by remember(lazyIndex, listState) {
+                                derivedStateOf { lazyIndex in visibleIndices }
+                            }
 
-                                IconButton(
-                                    onClick = {
-                                        val folderName = currentPath.substringAfterLast('/').ifBlank { source.name }
+                            PlaylistTrackRow(
+                                track = track,
+                                artists = artistsString,
+                                loadThumbnail = loadThumbnail,
+                                isFirst = index == 0,
+                                isLast = index == listing.tracks.lastIndex,
+                                isActive = isCurrentTrackActive,
+                                isPlaying = isCurrentTrackPlaying,
+                                chartPosition = null,
+                                narrow = narrowRows,
+                                onActivate = {
+                                    if (isCurrentTrackActive) {
+                                        viewModel.togglePlayPause()
+                                    } else {
                                         viewModel.playSingleLocalTrack(
                                             track = track,
                                             folderTracks = listing.tracks,
@@ -412,20 +392,20 @@ internal fun LocalFolderBrowserView(
                                             source = source
                                         )
                                         onDismiss()
-                                    },
-                                    modifier = Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PlayCircle,
-                                        contentDescription = "Слушать трек",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
+                                    }
+                                },
+                                onAddToPlaylist = null,
+                                onQueue = { viewModel.addToUpNext(track) },
+                                onRemove = null,
+                            )
                         }
                     }
                 }
+
+                PlatformScrollbar(
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                    state = listState,
+                )
             }
         }
     }
