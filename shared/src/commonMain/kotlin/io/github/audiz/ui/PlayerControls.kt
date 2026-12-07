@@ -8,6 +8,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
@@ -304,6 +305,7 @@ internal fun FullPlayerAuxiliaryControls(
                 justCopiedShare = justCopiedShare,
                 hasTrack = state.hasTrackCandidate || state.trackId != null,
                 onOpenLyrics = actions.onOpenLyrics,
+                onOpenTrackInfo = actions.onOpenTrackInfo,
                 onShareTrack = actions.onShareTrack?.let { share ->
                     {
                         justCopiedShare = true
@@ -325,6 +327,7 @@ internal fun PlayerMoreMenuButton(
     justCopiedShare: Boolean,
     hasTrack: Boolean,
     onOpenLyrics: (() -> Unit)?,
+    onOpenTrackInfo: (() -> Unit)? = null,
     onShareTrack: (() -> Unit)?,
     size: Dp,
     iconSize: Dp,
@@ -376,6 +379,23 @@ internal fun PlayerMoreMenuButton(
                     onClick = {
                         menuExpanded = false
                         onOpenLyrics()
+                    },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                )
+            }
+            if (onOpenTrackInfo != null) {
+                DropdownMenuItem(
+                    text = { Text("О треке", maxLines = 1) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Info,
+                            contentDescription = null,
+                        )
+                    },
+                    enabled = hasTrack,
+                    onClick = {
+                        menuExpanded = false
+                        onOpenTrackInfo()
                     },
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 )

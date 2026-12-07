@@ -75,6 +75,7 @@ import io.github.audiz.ui.MobileFullPlayerSheet
 import io.github.audiz.ui.clipAboveMiniPlayer
 import io.github.audiz.ui.PlayerTrackRemovalDialog
 import io.github.audiz.ui.LyricsDialog
+import io.github.audiz.ui.TrackInfoDialog
 import io.github.audiz.ui.WaveThemesDialog
 import io.github.audiz.ui.BackHandler
 import io.github.audiz.dsp.EqualizerEngine
@@ -236,6 +237,7 @@ fun App() {
                 },
                 onShareTrack = searchViewModel::shareCurrentTrack,
                 onOpenLyrics = { dialog = AppDialog.Lyrics },
+                onOpenTrackInfo = { dialog = AppDialog.TrackInfo },
                 onAddToPlaylist = {
                     searchViewModel.playerActionTrack()?.let { dialog = AppDialog.AddToPlaylist(it) }
                 },
@@ -610,7 +612,7 @@ fun App() {
                             manager = starPromptManager,
                             // Окна «Далее» и удаления трека из плеера подсказку не скрывают.
                             canShow = !nav.settingsExpanded &&
-                                (dialog == null || dialog is AppDialog.UpNext || dialog is AppDialog.PlayerTrackRemoval || dialog is AppDialog.Lyrics) &&
+                                (dialog == null || dialog is AppDialog.UpNext || dialog is AppDialog.PlayerTrackRemoval || dialog is AppDialog.Lyrics || dialog is AppDialog.TrackInfo) &&
                                 !showYamSyncDialog && !(isMobileUi && nav.isMobilePlayerExpanded) &&
                                 searchViewModel.errorMessage == null && !searchViewModel.isLoading &&
                                 !searchViewModel.isPlayTrackLoading,
@@ -847,6 +849,17 @@ fun App() {
                     loadLyrics = searchViewModel::loadTrackLyrics,
                     onSeek = playerActions.onSeek,
                     onPlayPause = playerActions.onPlayPause,
+                    onDismiss = { dialog = null },
+                )
+
+                AppDialog.TrackInfo -> TrackInfoDialog(
+                    state = playerState,
+                    loadTrackInfo = searchViewModel::loadTrackExtendedInfo,
+                    onOpenArtist = playerActions.onOpenArtist,
+                    onOpenAlbum = { albumId, albumTitle ->
+                        if (!isLandscapeMobile) nav.updateMobilePlayerExpanded(false)
+                        searchViewModel.loadAlbumTracks(albumId, albumTitle)
+                    },
                     onDismiss = { dialog = null },
                 )
 

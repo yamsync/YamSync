@@ -10,6 +10,7 @@ class MusicRepository(
     val ynisonService: YnisonService = YnisonService(context.client),
     val waveClient: WaveClient = WaveClient(context, ynisonService),
     val lyricsClient: LyricsClient = LyricsClient(context),
+    val trackInfoClient: TrackInfoClient = TrackInfoClient(context),
 ) {
     fun getAccessToken(): String = context.accessToken
 
@@ -238,5 +239,27 @@ class MusicRepository(
         artist = artist,
         album = album,
         durationMs = durationMs,
+    )
+
+    suspend fun fetchTrackExtendedInfo(
+        yandexTrackId: String?,
+        title: String,
+        artistName: String,
+        artists: List<FullArtistInfo>,
+        coverUri: String?,
+        durationMs: Long,
+        bitrate: Int?,
+        localFilePath: String?,
+        playlists: List<String>,
+    ): TrackExtendedInfo = trackInfoClient.fetchTrackExtendedInfo(
+        yandexTrackId = yandexTrackId,
+        title = title,
+        artistName = artistName,
+        artists = artists,
+        coverUri = coverUri,
+        durationMs = durationMs,
+        bitrate = bitrate,
+        localFilePath = localFilePath,
+        playlists = playlists,
     )
 }

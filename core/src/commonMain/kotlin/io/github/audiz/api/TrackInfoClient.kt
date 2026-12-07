@@ -1,0 +1,357 @@
+package io.github.audiz.api
+
+import io.github.audiz.core.CoreLogger
+import io.github.audiz.models.FullArtistInfo
+import io.github.audiz.models.TrackExtendedInfo
+import io.github.audiz.models.TrackR128Info
+import io.github.audiz.models.TrackWikiSummary
+import io.github.audiz.models.WikiSubject
+import io.ktor.client.request.*
+import io.ktor.client.statement.*
+import io.ktor.http.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+
+class TrackInfoClient(
+    private val context: ApiSessionContext,
+) {
+    private val client get() = context.client
+    private val json get() = context.json
+
+    private fun HttpRequestBuilder.applyAuthHeaders() {
+        with(context) { applyAuthHeaders() }
+    }
+
+    /**
+     * Загружает расширенные метаданные трека из Яндекс API и краткую справку (Википедия / Яндекс brief-info)
+     * параллельно. Недоступность Википедии тихо игнорируется по короткому таймауту.
+     */
+    suspend fun fetchTrackExtendedInfo(
+        yandexTrackId: String?,
+        title: String,
+        artistName: String,
+        artists: List<FullArtistInfo>,
+        coverUri: String?,
+        durationMs: Long,
+        bitrate: Int?,
+        localFilePath: String?,
+        playlists: List<String>,
+    ): TrackExtendedInfo = coroutineScope {
+        val cleanYandexId = yandexTrackId
+            ?.takeIf { it.isNotBlank() && !it.startsWith("local:") }
+            ?.substringBefore(":")
+            ?.takeIf { it.all(Char::isDigit) }
+
+        val primaryArtistName = artists.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+            ?: artistName.substringBefore(",").trim()
+        val primaryArtistId = artists.firstOrNull()?.id?.takeIf { it > 0L }
+
+        val yandexTrackDeferred = async {
+            if (cleanYandexId != null && context.getAuthHeader() != null) {
+                fetchYandexTrackJson(cleanYandexId)
+            } else null
+        }
+
+        val yandexArtistBioDeferred = async {
+            if (primaryArtistId != null && context.getAuthHeader() != null) {
+                fetchYandexArtistDescription(primaryArtistId, primaryArtistName)
+            } else null
+        }
+
+        val songWikiDeferred = async {
+            if (title.isNotBlank() && primaryArtistName.isNotBlank()) {
+                withTimeoutOrNull(WIKI_TIMEOUT_MS) {
+                    fetchSongWikiSummary(title = title, artist = primaryArtistName)
+                }
+            } else null
+        }
+
+        val yandexTrack = yandexTrackDeferred.await()
+        val yandexArtistBio = yandexArtistBioDeferred.await()
+        val songWiki = songWikiDeferred.await()
+
+        // Если статьи о песне нет и у Яндекса нет описания артиста — пробуем Википедию для артиста
+        val finalWiki: TrackWikiSummary? = songWiki
+            ?: yandexArtistBio
+            ?: if (primaryArtistName.isNotBlank()) {
+                withTimeoutOrNull(WIKI_TIMEOUT_MS) {
+                    fetchArtistWikiSummary(primaryArtistName)
+                }
+            } else null
+
+        val mergedArtists = yandexTrack?.artists?.takeIf { it.isNotEmpty() } ?: artists
+        TrackExtendedInfo(
+            trackId = yandexTrackId,
+            title = yandexTrack?.title?.takeIf { it.isNotBlank() } ?: title,
+            version = yandexTrack?.version,
+            artists = mergedArtists,
+            artistName = artistName.ifBlank { mergedArtists.joinToString(", ") { it.name } },
+            coverUri = coverUri ?: yandexTrack?.coverUri,
+            albumId = yandexTrack?.albumId,
+            albumTitle = yandexTrack?.albumTitle,
+            albumYear = yandexTrack?.albumYear,
+            releaseDate = yandexTrack?.releaseDate,
+            genre = yandexTrack?.genre,
+            trackPosition = yandexTrack?.trackPosition,
+            albumTrackCount = yandexTrack?.albumTrackCount,
+            labels = yandexTrack?.labels.orEmpty(),
+            isExplicit = yandexTrack?.isExplicit == true,
+            durationMs = yandexTrack?.durationMs?.takeIf { it > 0L } ?: durationMs,
+            bitrate = bitrate,
+            fileSizeBytes = yandexTrack?.fileSizeBytes,
+            r128 = yandexTrack?.r128,
+            localFilePath = localFilePath,
+            playlists = playlists,
+            wikiSummary = finalWiki,
+        )
+    }
+
+    private data class ParsedYandexTrackMeta(
+        val title: String? = null,
+        val version: String? = null,
+        val artists: List<FullArtistInfo> = emptyList(),
+        val coverUri: String? = null,
+        val albumId: Long? = null,
+        val albumTitle: String? = null,
+        val albumYear: Int? = null,
+        val releaseDate: String? = null,
+        val genre: String? = null,
+        val trackPosition: Int? = null,
+        val albumTrackCount: Int? = null,
+        val labels: List<String> = emptyList(),
+        val isExplicit: Boolean = false,
+        val durationMs: Long = 0L,
+        val fileSizeBytes: Long? = null,
+        val r128: TrackR128Info? = null,
+    )
+
+    private suspend fun fetchYandexTrackJson(trackId: String): ParsedYandexTrackMeta? {
+        return try {
+            val response: HttpResponse = client.get("${ApiUrls.TRACKS_URL}/$trackId") {
+                applyAuthHeaders()
+            }
+            if (response.status != HttpStatusCode.OK) return null
+            val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val resultArray = root["result"] as? JsonArray ?: return null
+            val trackObj = resultArray.firstOrNull()?.jsonObject ?: return null
+
+            val artists = (trackObj["artists"] as? JsonArray).orEmpty().mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val name = obj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val id = obj["id"]?.jsonPrimitive?.longOrNull ?: 0L
+                FullArtistInfo(id = id, name = name, available = true)
+            }
+
+            val firstAlbum = (trackObj["albums"] as? JsonArray)?.firstOrNull() as? JsonObject
+            val labelsFromAlbum = (firstAlbum?.get("labels") as? JsonArray).orEmpty().mapNotNull { elem ->
+                when (elem) {
+                    is JsonObject -> elem["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                    else -> elem.jsonPrimitive.content.trim().takeIf { it.isNotBlank() }
+                }
+            }
+            val majorName = (trackObj["major"] as? JsonObject)
+                ?.get("name")?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+            val labels = (labelsFromAlbum + listOfNotNull(majorName)).distinct()
+
+            val r128Obj = trackObj["r128"] as? JsonObject
+            val r128 = if (r128Obj != null) {
+                val i = r128Obj["i"]?.jsonPrimitive?.doubleOrNull
+                val tp = r128Obj["tp"]?.jsonPrimitive?.doubleOrNull
+                if (i != null && tp != null) TrackR128Info(i, tp) else null
+            } else null
+
+            val contentWarning = trackObj["contentWarning"]?.jsonPrimitive?.content.orEmpty()
+            val trackPosObj = firstAlbum?.get("trackPosition") as? JsonObject
+
+            ParsedYandexTrackMeta(
+                title = trackObj["title"]?.jsonPrimitive?.content,
+                version = trackObj["version"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() },
+                artists = artists,
+                coverUri = trackObj["coverUri"]?.jsonPrimitive?.content,
+                albumId = firstAlbum?.get("id")?.jsonPrimitive?.longOrNull,
+                albumTitle = firstAlbum?.get("title")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
+                albumYear = firstAlbum?.get("year")?.jsonPrimitive?.intOrNull,
+                releaseDate = firstAlbum?.get("releaseDate")?.jsonPrimitive?.content?.substringBefore("T")?.takeIf { it.isNotBlank() },
+                genre = firstAlbum?.get("genre")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
+                trackPosition = trackPosObj?.get("index")?.jsonPrimitive?.intOrNull,
+                albumTrackCount = firstAlbum?.get("trackCount")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 },
+                labels = labels,
+                isExplicit = contentWarning.equals("explicit", ignoreCase = true),
+                durationMs = trackObj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                fileSizeBytes = trackObj["fileSize"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L },
+                r128 = r128,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreLogger.w("TrackInfoClient", "Ошибка загрузки метаданных трека ($trackId): ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun fetchYandexArtistDescription(artistId: Long, artistName: String): TrackWikiSummary? {
+        return try {
+            val response: HttpResponse = client.get("https://api.music.yandex.ru/artists/$artistId/brief-info") {
+                applyAuthHeaders()
+            }
+            if (response.status != HttpStatusCode.OK) return null
+            val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val resultObj = root["result"] as? JsonObject ?: return null
+            val artistObj = resultObj["artist"] as? JsonObject ?: return null
+            val descObj = artistObj["description"] as? JsonObject ?: return null
+            val text = descObj["text"]?.jsonPrimitive?.content?.trim()?.takeIf { it.length >= 40 } ?: return null
+            val uri = descObj["uri"]?.jsonPrimitive?.content?.trim()?.takeIf { it.startsWith("http") }
+
+            TrackWikiSummary(
+                title = artistObj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: artistName,
+                extract = text,
+                sourceUrl = uri,
+                sourceName = if (uri?.contains("wikipedia", ignoreCase = true) == true) "Яндекс / Википедия" else "Яндекс Музыка",
+                subject = WikiSubject.ARTIST,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreLogger.d("TrackInfoClient", "Не удалось загрузить brief-info артиста $artistId: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun fetchSongWikiSummary(title: String, artist: String): TrackWikiSummary? {
+        val ru = searchAndFetchWikiSummary(
+            lang = "ru",
+            searchQuery = "\"$title\" \"$artist\" песня",
+            expectedTitle = title,
+            artistHint = artist,
+            subject = WikiSubject.SONG,
+        )
+        if (ru != null) return ru
+
+        return searchAndFetchWikiSummary(
+            lang = "en",
+            searchQuery = "\"$title\" \"$artist\" song",
+            expectedTitle = title,
+            artistHint = artist,
+            subject = WikiSubject.SONG,
+        )
+    }
+
+    private suspend fun fetchArtistWikiSummary(artist: String): TrackWikiSummary? {
+        val ru = searchAndFetchWikiSummary(
+            lang = "ru",
+            searchQuery = "\"$artist\" музыкант группа певец",
+            expectedTitle = artist,
+            artistHint = artist,
+            subject = WikiSubject.ARTIST,
+        )
+        if (ru != null) return ru
+
+        return searchAndFetchWikiSummary(
+            lang = "en",
+            searchQuery = "\"$artist\" musician band singer",
+            expectedTitle = artist,
+            artistHint = artist,
+            subject = WikiSubject.ARTIST,
+        )
+    }
+
+    private suspend fun searchAndFetchWikiSummary(
+        lang: String,
+        searchQuery: String,
+        expectedTitle: String,
+        artistHint: String,
+        subject: WikiSubject,
+    ): TrackWikiSummary? {
+        return try {
+            val searchResp: HttpResponse = client.get("https://$lang.wikipedia.org/w/api.php") {
+                header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
+                parameter("action", "query")
+                parameter("list", "search")
+                parameter("format", "json")
+                parameter("utf8", "1")
+                parameter("srlimit", "3")
+                parameter("srsearch", searchQuery)
+            }
+            if (searchResp.status != HttpStatusCode.OK) return null
+            val root = json.parseToJsonElement(searchResp.bodyAsText()).jsonObject
+            val results = (root["query"] as? JsonObject)?.get("search")?.jsonArray.orEmpty()
+            if (results.isEmpty()) return null
+
+            val normalizedExpected = expectedTitle.lowercase().trim()
+            val candidateTitle = results.mapNotNull { it.jsonObject["title"]?.jsonPrimitive?.content }
+                .firstOrNull { pageTitle ->
+                    val lower = pageTitle.lowercase()
+                    lower == normalizedExpected ||
+                        lower.startsWith("$normalizedExpected (") ||
+                        lower.contains(normalizedExpected)
+                }
+                ?: return null
+
+            val encodedTitle = candidateTitle.replace(' ', '_').encodeURLPathPart()
+            val summaryResp: HttpResponse = client.get("https://$lang.wikipedia.org/api/rest_v1/page/summary/$encodedTitle") {
+                header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
+            }
+            if (summaryResp.status != HttpStatusCode.OK) return null
+            val summaryObj = json.parseToJsonElement(summaryResp.bodyAsText()).jsonObject
+            val pageType = summaryObj["type"]?.jsonPrimitive?.content.orEmpty()
+            if (pageType == "disambiguation") return null
+
+            val extract = summaryObj["extract"]?.jsonPrimitive?.content?.trim()
+                ?.takeIf { it.length >= 60 } ?: return null
+            val lowerExtract = extract.lowercase()
+            val lowerArtist = artistHint.lowercase()
+
+            // Отсекаем случайные статьи, не относящиеся к музыке/артисту
+            val isRelevant = when (subject) {
+                WikiSubject.SONG -> {
+                    val hasMusicKeyword = SONG_KEYWORDS.any { lowerExtract.contains(it) }
+                    val hasArtist = lowerArtist.length >= 2 && lowerExtract.contains(lowerArtist)
+                    hasMusicKeyword && hasArtist
+                }
+                WikiSubject.ARTIST -> ARTIST_KEYWORDS.any { lowerExtract.contains(it) }
+            }
+            if (!isRelevant) return null
+
+            val pageUrl = (summaryObj["content_urls"] as? JsonObject)
+                ?.get("desktop")?.jsonObject
+                ?.get("page")?.jsonPrimitive?.content
+
+            TrackWikiSummary(
+                title = summaryObj["title"]?.jsonPrimitive?.content ?: candidateTitle,
+                extract = extract,
+                sourceUrl = pageUrl,
+                sourceName = if (lang == "ru") "Википедия" else "Wikipedia (EN)",
+                subject = subject,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreLogger.d("TrackInfoClient", "Wikipedia ($lang) недоступна или ошибка: ${e.message}")
+            null
+        }
+    }
+
+    companion object {
+        private const val WIKI_TIMEOUT_MS = 3_500L
+        private const val WIKI_USER_AGENT = "Audiz/1.0 (https://github.com/audiz)"
+
+        private val SONG_KEYWORDS = listOf(
+            "песн", "сингл", "композиц", "трек", "альбом", "музык",
+            "song", "single", "track", "album", "recorded by", "released",
+        )
+        private val ARTIST_KEYWORDS = listOf(
+            "музыкант", "группа", "певец", "певица", "исполнител", "рэпер", "композитор", "диджей", "альбом", "рок", "поп",
+            "musician", "band", "singer", "rapper", "composer", "dj", "album", "rock", "pop", "songwriter", "producer",
+        )
+    }
+}

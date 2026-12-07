@@ -253,6 +253,7 @@ fun DesktopPlayerBar(
                             justCopiedShare = justCopiedShare,
                             hasTrack = state.hasTrackCandidate || state.trackId != null,
                             onOpenLyrics = actions.onOpenLyrics,
+                            onOpenTrackInfo = actions.onOpenTrackInfo,
                             onShareTrack = actions.onShareTrack?.let { share ->
                                 {
                                     share()

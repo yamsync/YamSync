@@ -22,6 +22,7 @@ import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.LrcParser
 import io.github.audiz.models.LyricsSource
+import io.github.audiz.models.TrackExtendedInfo
 import io.github.audiz.models.TrackLyrics
 import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.models.WaveThemeCategory
@@ -2348,6 +2349,99 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 source = LyricsSource.LOCAL_LRC,
             )
         }
+    }
+
+    private val trackInfoCache = mutableMapOf<String, TrackExtendedInfo>()
+
+    /**
+     * Загружает расширенную информацию о текущем треке (метаданные Яндекс API,
+     * локальный путь/плейлисты и краткую справку из Википедии или Яндекс brief-info).
+     */
+    suspend fun loadTrackExtendedInfo(
+        state: PlayerUiState,
+        forceRefresh: Boolean = false,
+    ): TrackExtendedInfo {
+        val cleanTitle = state.trackTitle.trim()
+        val cacheKey = "${state.trackId.orEmpty()}|$cleanTitle|${state.artistName}"
+        if (!forceRefresh) {
+            trackInfoCache[cacheKey]?.let { cached ->
+                return cached.copy(
+                    bitrate = state.bitrate ?: cached.bitrate,
+                    durationMs = state.durationMs.takeIf { it > 0L } ?: cached.durationMs,
+                )
+            }
+        }
+
+        val trackInfo = playerActionTrack()
+        val localAudioPath = resolveLocalAudioPathForLyrics(state.trackId, trackInfo, state.artistName, cleanTitle)
+        val yandexId = trackInfo?.realId?.takeIf { !isLocalTrackId(it) }
+            ?: state.trackId?.takeIf { !isLocalTrackId(it) }
+        val playlistsSnapshot = collectTrackPlaylistNames(trackInfo, state.trackId, localAudioPath)
+        val artistsList = state.trackArtists.ifEmpty { trackInfo?.artists.orEmpty() }
+
+        val info = withContext(DispatcherIO) {
+            repository.fetchTrackExtendedInfo(
+                yandexTrackId = yandexId,
+                title = cleanTitle,
+                artistName = state.artistName,
+                artists = artistsList,
+                coverUri = state.coverUri ?: trackInfo?.coverUri,
+                durationMs = state.durationMs.takeIf { it > 0L } ?: (trackInfo?.durationMs ?: 0L),
+                bitrate = state.bitrate,
+                localFilePath = localAudioPath,
+                playlists = playlistsSnapshot,
+            )
+        }
+
+        val albumFallback = trackInfo?.albums?.firstOrNull()
+        val enriched = info.copy(
+            albumId = info.albumId ?: albumFallback?.id?.takeIf { it > 0L },
+            albumTitle = info.albumTitle ?: albumFallback?.title?.takeIf { it.isNotBlank() },
+            albumYear = info.albumYear ?: albumFallback?.year,
+            genre = info.genre ?: albumFallback?.genre?.takeIf { it.isNotBlank() },
+            albumTrackCount = info.albumTrackCount ?: albumFallback?.trackCount?.takeIf { it > 0 },
+        )
+
+        if (trackInfoCache.size >= 64) {
+            trackInfoCache.clear()
+        }
+        trackInfoCache[cacheKey] = enriched
+        return enriched
+    }
+
+    private fun collectTrackPlaylistNames(
+        trackInfo: FullTrackInfo?,
+        trackId: String?,
+        localAudioPath: String?,
+    ): List<String> {
+        val names = mutableListOf<String>()
+        val cleanPath = localAudioPath?.replace('\\', '/')
+        if (trackInfo != null) {
+            for (lp in localPlaylists) {
+                if (isTrackInLocalPlaylist(lp, trackInfo)) {
+                    names.add(lp.title)
+                }
+            }
+        } else if (cleanPath != null) {
+            for (lp in localPlaylists) {
+                if (lp.trackPaths.any { it.replace('\\', '/') == cleanPath }) {
+                    names.add(lp.title)
+                }
+            }
+        }
+
+        val cleanId = (trackInfo?.realId?.ifBlank { null } ?: trackId.orEmpty())
+            .removePrefix("local:")
+            .substringBefore(":")
+        if (cleanId.isNotBlank()) {
+            val byKind = userPlaylists.mapNotNull { p -> p.kind?.let { it to p.title } }.toMap()
+            for ((kind, ids) in userPlaylistsTrackIds) {
+                if (cleanId in ids || (trackId != null && trackId in ids)) {
+                    byKind[kind]?.let { names.add(it) }
+                }
+            }
+        }
+        return names.distinct()
     }
 
     override fun onCleared() {
