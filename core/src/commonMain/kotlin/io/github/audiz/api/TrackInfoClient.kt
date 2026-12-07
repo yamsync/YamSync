@@ -306,7 +306,7 @@ class TrackInfoClient(
                 parameter("list", "search")
                 parameter("format", "json")
                 parameter("utf8", "1")
-                parameter("srlimit", "3")
+                parameter("srlimit", "5")
                 parameter("srsearch", searchQuery)
             }
             if (searchResp.status != HttpStatusCode.OK) return null
@@ -314,42 +314,36 @@ class TrackInfoClient(
             val results = (root["query"] as? JsonObject)?.get("search")?.jsonArray.orEmpty()
             if (results.isEmpty()) return null
 
+            val titles = results.mapNotNull { it.jsonObject["title"]?.jsonPrimitive?.content }
             val normalizedExpected = expectedTitle.lowercase().trim()
-            val candidateTitle: String = results.mapNotNull { it.jsonObject["title"]?.jsonPrimitive?.content }
-                .firstOrNull { pageTitle ->
-                    val lower = pageTitle.lowercase()
-                    lower == normalizedExpected ||
-                        lower.startsWith("$normalizedExpected (") ||
-                        lower.contains(normalizedExpected)
+            val orderedCandidates = titles.sortedByDescending { pageTitle ->
+                val lower = pageTitle.lowercase()
+                when {
+                    lower == normalizedExpected -> 3
+                    lower.startsWith("$normalizedExpected (") -> 2
+                    containsWholeTerm(pageTitle, expectedTitle) -> 1
+                    else -> 0
                 }
-                ?: (if (lang == "ru") results.firstOrNull()?.jsonObject?.get("title")?.jsonPrimitive?.content else null)
-                ?: return null
+            }.take(if (lang == "ru") 2 else 1)
 
-            // Проверяем релевантность на языке поиска
-            val originalSummary = fetchWikiRestSummary(lang, candidateTitle, subject) ?: return null
-            val lowerExtract = originalSummary.extract.lowercase()
-            val lowerArtist = artistHint.lowercase()
-
-            val isRelevant = when (subject) {
-                WikiSubject.SONG -> {
-                    val hasMusicKeyword = SONG_KEYWORDS.any { lowerExtract.contains(it) }
-                    val hasArtist = lowerArtist.length >= 2 && lowerExtract.contains(lowerArtist)
-                    hasMusicKeyword && (hasArtist || originalSummary.title.lowercase().contains(normalizedExpected))
+            for (candidateTitle in orderedCandidates) {
+                val originalSummary = fetchWikiRestSummary(lang, candidateTitle, subject) ?: continue
+                if (!isWikiSummaryRelevant(originalSummary, expectedTitle, artistHint, subject)) {
+                    continue
                 }
-                WikiSubject.ARTIST -> ARTIST_KEYWORDS.any { lowerExtract.contains(it) }
+
+                // Если статья нашлась на английском — проверяем наличие русской версии через langlinks
+                if (lang == "en" && preferRussianLangLink) {
+                    val ruTitle = fetchRussianLangLinkTitle(candidateTitle)
+                    if (!ruTitle.isNullOrBlank()) {
+                        val ruSummary = fetchWikiRestSummary("ru", ruTitle, subject)
+                        if (ruSummary != null) return ruSummary
+                    }
+                }
+
+                return originalSummary
             }
-            if (!isRelevant) return null
-
-            // Если статья нашлась на английском — проверяем наличие русской версии через langlinks
-            if (lang == "en" && preferRussianLangLink) {
-                val ruTitle = fetchRussianLangLinkTitle(candidateTitle)
-                if (!ruTitle.isNullOrBlank()) {
-                    val ruSummary = fetchWikiRestSummary("ru", ruTitle, subject)
-                    if (ruSummary != null) return ruSummary
-                }
-            }
-
-            originalSummary
+            null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -425,5 +419,56 @@ class TrackInfoClient(
             "музыкант", "группа", "певец", "певица", "исполнител", "рэпер", "композитор", "диджей", "альбом", "рок", "поп",
             "musician", "band", "singer", "rapper", "composer", "dj", "album", "rock", "pop", "songwriter", "producer",
         )
+
+        /**
+         * Проверяет, что статья действительно относится к искомой песне или исполнителю,
+         * а не является случайным музыкантом из выдачи поиска.
+         */
+        fun isWikiSummaryRelevant(
+            summary: TrackWikiSummary,
+            expectedTitle: String,
+            artistHint: String,
+            subject: WikiSubject,
+        ): Boolean {
+            val lowerExtract = summary.extract.lowercase()
+            val cleanArtist = artistHint.trim()
+            val cleanExpected = expectedTitle.trim()
+
+            return when (subject) {
+                WikiSubject.SONG -> {
+                    val hasMusicKeyword = SONG_KEYWORDS.any { lowerExtract.contains(it) }
+                    val hasArtist = cleanArtist.length >= 2 &&
+                        (containsWholeTerm(summary.extract, cleanArtist) || containsWholeTerm(summary.title, cleanArtist))
+                    val hasSongTitle = cleanExpected.length >= 2 &&
+                        (containsWholeTerm(summary.title, cleanExpected) || containsWholeTerm(summary.extract, cleanExpected))
+                    hasMusicKeyword && hasArtist && hasSongTitle
+                }
+                WikiSubject.ARTIST -> {
+                    val hasArtistKeyword = ARTIST_KEYWORDS.any { lowerExtract.contains(it) }
+                    val matchesArtist = cleanArtist.length >= 2 &&
+                        (containsWholeTerm(summary.title, cleanArtist) || containsWholeTerm(summary.extract, cleanArtist))
+                    hasArtistKeyword && matchesArtist
+                }
+            }
+        }
+
+        /**
+         * Проверяет вхождение [term] в [text] по границам слов (без ложных срабатываний на подстроки).
+         */
+        fun containsWholeTerm(text: String, term: String): Boolean {
+            val needle = term.trim()
+            if (needle.isEmpty() || text.length < needle.length) return false
+            var startIndex = 0
+            while (startIndex <= text.length - needle.length) {
+                val idx = text.indexOf(needle, startIndex, ignoreCase = true)
+                if (idx < 0) return false
+                val beforeOk = idx == 0 || !text[idx - 1].isLetterOrDigit()
+                val endIdx = idx + needle.length
+                val afterOk = endIdx == text.length || !text[endIdx].isLetterOrDigit()
+                if (beforeOk && afterOk) return true
+                startIndex = idx + 1
+            }
+            return false
+        }
     }
 }
