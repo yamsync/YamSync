@@ -45,6 +45,9 @@ sealed interface AppDialog {
 
     /** Текст текущего трека (синхронизированный LRC или обычный). */
     data object Lyrics : AppDialog
+
+    /** Информация о текущем треке (метаданные + справка из Википедии / Яндекс API). */
+    data object TrackInfo : AppDialog
 }
 
 @Stable
