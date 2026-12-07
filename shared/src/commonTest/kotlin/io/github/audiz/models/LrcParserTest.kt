@@ -44,4 +44,24 @@ class LrcParserTest {
         assertEquals(1, LrcParser.findActiveLineIndex(lines, 10_000L))
         assertEquals(2, LrcParser.findActiveLineIndex(lines, 25_000L))
     }
+
+    @Test
+    fun mergesBilingualLrcLinesWithSameTimestamp() {
+        val raw = """
+            [00:10.00] Hello world
+            [00:10.00] Привет, мир
+            [00:20.00] Second line
+        """.trimIndent()
+
+        val lines = LrcParser.parse(raw)
+        assertEquals(2, lines.size)
+        assertEquals(LyricLine(10_000L, "Hello world", "Привет, мир"), lines[0])
+        assertEquals(LyricLine(20_000L, "Second line", null), lines[1])
+    }
+
+    @Test
+    fun detectsMostlyRussianText() {
+        assertTrue(LrcParser.isMostlyRussian("Привет, как дела\nСегодня хороший день"))
+        assertTrue(!LrcParser.isMostlyRussian("Is this the real life\nIs this just fantasy"))
+    }
 }
