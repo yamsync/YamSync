@@ -42,6 +42,9 @@ sealed interface AppDialog {
 
     /** Конструктор тем и фильтров «Моей волны». */
     data object WaveThemes : AppDialog
+
+    /** Текст текущего трека (синхронизированный LRC или обычный). */
+    data object Lyrics : AppDialog
 }
 
 @Stable

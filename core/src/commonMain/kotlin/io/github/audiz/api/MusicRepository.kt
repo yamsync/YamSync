@@ -8,7 +8,8 @@ class MusicRepository(
     val playlistsClient: PlaylistsClient = PlaylistsClient(context, searchClient),
     val mediaStreamClient: MediaStreamClient = MediaStreamClient(context),
     val ynisonService: YnisonService = YnisonService(context.client),
-    val waveClient: WaveClient = WaveClient(context, ynisonService)
+    val waveClient: WaveClient = WaveClient(context, ynisonService),
+    val lyricsClient: LyricsClient = LyricsClient(context),
 ) {
     fun getAccessToken(): String = context.accessToken
 
@@ -224,4 +225,18 @@ class MusicRepository(
             changeReason = changeReason,
             playId = playId
         )
+
+    suspend fun fetchTrackLyrics(
+        yandexTrackId: String?,
+        title: String,
+        artist: String,
+        album: String? = null,
+        durationMs: Long = 0L,
+    ): TrackLyrics? = lyricsClient.fetchOnlineLyrics(
+        yandexTrackId = yandexTrackId,
+        title = title,
+        artist = artist,
+        album = album,
+        durationMs = durationMs,
+    )
 }

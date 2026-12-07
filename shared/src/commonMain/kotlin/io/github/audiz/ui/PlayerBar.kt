@@ -248,12 +248,20 @@ fun DesktopPlayerBar(
                         )
                         PlayerSaveButton(state, actions.onSaveOrManageTrack, buttonSize, iconSize = 17.dp)
                         PlayerPlaylistButton(state, actions.onAddToPlaylist, buttonSize, iconSize = 17.dp)
-                        CompactPlayerAction(
-                            if (justCopiedShare) Icons.Filled.Check else Icons.Filled.Share,
-                            if (justCopiedShare) "Ссылка скопирована" else "Поделиться треком",
-                            actions.onShareTrack?.let { share -> { share(); justCopiedShare = true } },
-                            active = justCopiedShare,
-                            isLoading = state.isSharing
+                        PlayerMoreMenuButton(
+                            isSharing = state.isSharing,
+                            justCopiedShare = justCopiedShare,
+                            hasTrack = state.hasTrackCandidate || state.trackId != null,
+                            onOpenLyrics = actions.onOpenLyrics,
+                            onShareTrack = actions.onShareTrack?.let { share ->
+                                {
+                                    share()
+                                    justCopiedShare = true
+                                }
+                            },
+                            size = buttonSize,
+                            iconSize = 17.dp,
+                            defaultTint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
