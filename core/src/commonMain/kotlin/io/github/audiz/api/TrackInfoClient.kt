@@ -13,6 +13,7 @@ import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -79,18 +80,37 @@ class TrackInfoClient(
             } else null
         }
 
+        val musicBrainzWikiDeferred = async {
+            if (title.isNotBlank() && primaryArtistName.isNotBlank()) {
+                withTimeoutOrNull(MUSICBRAINZ_TIMEOUT_MS) {
+                    fetchArtistWikiViaMusicBrainz(title = title, artist = primaryArtistName)
+                }
+            } else null
+        }
+
         val yandexTrack = yandexTrackDeferred.await()
         val yandexArtistBio = yandexArtistBioDeferred.await()
         val songWiki = songWikiDeferred.await()
 
-        // Если статьи о песне нет и у Яндекса нет описания артиста — пробуем Википедию для артиста
-        val rawWiki: TrackWikiSummary? = songWiki
-            ?: yandexArtistBio
-            ?: if (primaryArtistName.isNotBlank()) {
-                withTimeoutOrNull(WIKI_TIMEOUT_MS) {
-                    fetchArtistWikiSummary(primaryArtistName)
-                }
-            } else null
+        // Приоритет справки:
+        // 1) статья о песне в Википедии,
+        // 2) биография артиста из Яндекс brief-info,
+        // 3) точный артист через MusicBrainz → Wikidata → Wikipedia (любой язык),
+        // 4) прямой поиск артиста в Википедии как fallback.
+        val rawWiki: TrackWikiSummary? = if (songWiki != null) {
+            musicBrainzWikiDeferred.cancel()
+            songWiki
+        } else if (yandexArtistBio != null) {
+            musicBrainzWikiDeferred.cancel()
+            yandexArtistBio
+        } else {
+            musicBrainzWikiDeferred.await()
+                ?: if (primaryArtistName.isNotBlank()) {
+                    withTimeoutOrNull(WIKI_TIMEOUT_MS) {
+                        fetchArtistWikiSummary(primaryArtistName)
+                    }
+                } else null
+        }
 
         val finalWiki = if (
             rawWiki != null &&
@@ -377,6 +397,104 @@ class TrackInfoClient(
         }
     }
 
+    /**
+     * Точная идентификация артиста по паре (трек + артист) через MusicBrainz → Wikidata → Wikipedia.
+     * Исключает путаницу с тёзками и одноимёнными альбомами (например, группа Kind of Blue vs альбом Майлза Дэвиса)
+     * и находит статьи даже на других языках (de/fr/ja/pl и др.) с последующим переводом.
+     */
+    private suspend fun fetchArtistWikiViaMusicBrainz(title: String, artist: String): TrackWikiSummary? {
+        return try {
+            val escapedTitle = title.replace("\"", "").trim()
+            val escapedArtist = artist.replace("\"", "").trim()
+            val query = "recording:\"$escapedTitle\" AND artist:\"$escapedArtist\""
+            val recResp: HttpResponse = client.get(MUSICBRAINZ_RECORDING_URL) {
+                header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
+                parameter("query", query)
+                parameter("fmt", "json")
+                parameter("limit", "3")
+            }
+            if (recResp.status != HttpStatusCode.OK) return null
+            val recRoot = json.parseToJsonElement(recResp.bodyAsText()).jsonObject
+            val recordings = recRoot["recordings"] as? JsonArray ?: return null
+            val bestRecording = recordings.firstOrNull() as? JsonObject ?: return null
+            val score = bestRecording["score"]?.jsonPrimitive?.intOrNull ?: 0
+            if (score < 70) return null
+
+            val artistCredits = bestRecording["artist-credit"] as? JsonArray ?: return null
+            val matchedArtistObj = artistCredits.mapNotNull { (it as? JsonObject)?.get("artist") as? JsonObject }
+                .firstOrNull { obj ->
+                    val name = obj["name"]?.jsonPrimitive?.content.orEmpty()
+                    name.equals(escapedArtist, ignoreCase = true) || containsWholeTerm(name, escapedArtist)
+                }
+                ?: (artistCredits.firstOrNull() as? JsonObject)?.get("artist") as? JsonObject
+                ?: return null
+
+            val mbid = matchedArtistObj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return null
+
+            // MusicBrainz ограничивает частоту до 1 запроса в секунду с одного клиента
+            delay(1_100L)
+
+            val artistResp: HttpResponse = client.get("$MUSICBRAINZ_ARTIST_URL/$mbid") {
+                header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
+                parameter("inc", "url-rels")
+                parameter("fmt", "json")
+            }
+            if (artistResp.status != HttpStatusCode.OK) return null
+            val artistRoot = json.parseToJsonElement(artistResp.bodyAsText()).jsonObject
+            val relations = artistRoot["relations"] as? JsonArray ?: return null
+
+            val wikidataUrl = relations.mapNotNull { it as? JsonObject }
+                .firstOrNull { it["type"]?.jsonPrimitive?.content == "wikidata" }
+                ?.get("url")?.jsonObject
+                ?.get("resource")?.jsonPrimitive?.content
+                ?: return null
+            val qid = wikidataUrl.substringAfterLast('/').takeIf { it.startsWith("Q") } ?: return null
+
+            val (wikiLang, wikiTitle) = fetchBestWikidataWikiLink(qid) ?: return null
+            fetchWikiRestSummary(wikiLang, wikiTitle, WikiSubject.ARTIST)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreLogger.d("TrackInfoClient", "MusicBrainz/Wikidata lookup ошибка: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun fetchBestWikidataWikiLink(qid: String): Pair<String, String>? {
+        return try {
+            val resp: HttpResponse = client.get(WIKIDATA_API_URL) {
+                header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
+                parameter("action", "wbgetentities")
+                parameter("ids", qid)
+                parameter("props", "sitelinks")
+                parameter("format", "json")
+            }
+            if (resp.status != HttpStatusCode.OK) return null
+            val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+            val entity = (root["entities"] as? JsonObject)?.get(qid) as? JsonObject ?: return null
+            val sitelinks = entity["sitelinks"] as? JsonObject ?: return null
+
+            fun titleFor(siteKey: String): String? =
+                (sitelinks[siteKey] as? JsonObject)?.get("title")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+
+            titleFor("ruwiki")?.let { return "ru" to it }
+            titleFor("enwiki")?.let { return "en" to it }
+
+            for ((siteKey, value) in sitelinks) {
+                if (!WIKI_SITE_KEY_REGEX.matches(siteKey)) continue
+                val lang = siteKey.removeSuffix("wiki")
+                val pageTitle = (value as? JsonObject)?.get("title")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    ?: continue
+                return lang to pageTitle
+            }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun fetchWikiRestSummary(
         lang: String,
         pageTitle: String,
@@ -392,7 +510,7 @@ class TrackInfoClient(
         if (pageType == "disambiguation") return null
 
         val extract = summaryObj["extract"]?.jsonPrimitive?.content?.trim()
-            ?.takeIf { it.length >= 60 } ?: return null
+            ?.takeIf { it.length >= 40 } ?: return null
         val pageUrl = (summaryObj["content_urls"] as? JsonObject)
             ?.get("desktop")?.jsonObject
             ?.get("page")?.jsonPrimitive?.content
@@ -401,15 +519,20 @@ class TrackInfoClient(
             title = summaryObj["title"]?.jsonPrimitive?.content ?: pageTitle,
             extract = extract,
             sourceUrl = pageUrl,
-            sourceName = if (lang == "ru") "Википедия" else "Wikipedia (EN)",
+            sourceName = if (lang == "ru") "Википедия" else "Wikipedia (${lang.uppercase()})",
             subject = subject,
         )
     }
 
     companion object {
         private const val WIKI_TIMEOUT_MS = 4_000L
+        private const val MUSICBRAINZ_TIMEOUT_MS = 7_500L
         private const val WIKI_TRANSLATE_TIMEOUT_MS = 4_000L
         private const val WIKI_USER_AGENT = "Audiz/1.0 (https://github.com/audiz)"
+        private const val MUSICBRAINZ_RECORDING_URL = "https://musicbrainz.org/ws/2/recording/"
+        private const val MUSICBRAINZ_ARTIST_URL = "https://musicbrainz.org/ws/2/artist"
+        private const val WIKIDATA_API_URL = "https://www.wikidata.org/w/api.php"
+        private val WIKI_SITE_KEY_REGEX = Regex("^[a-z]{2,3}wiki$")
 
         private val SONG_KEYWORDS = listOf(
             "песн", "сингл", "композиц", "трек", "альбом", "музык",
