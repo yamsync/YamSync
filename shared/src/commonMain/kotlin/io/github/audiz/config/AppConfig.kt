@@ -15,6 +15,7 @@ object AppConfigKeys {
     const val PLAYER_CROSSFADE_SECONDS = "player_crossfade_seconds"
     const val VISUALIZER_LATENCY_MS = "visualizer_latency_ms"
     const val SPECTRUM_VISUALIZER_ENABLED = "spectrum_visualizer_enabled"
+    const val LYRICS_TRANSLATION_ENABLED = "lyrics_translation_enabled"
     const val TRACK_TITLE_MARQUEE_MODE = "track_title_marquee_mode"
     const val EQ_ENABLED = "eq_enabled"
     const val EQ_HPF = "eq_hpf"

@@ -81,6 +81,11 @@ class SettingsManager(
     var isSpectrumVisualizerEnabled by mutableStateOf(AudioVisualizer.isEnabled)
         private set
 
+    var isLyricsTranslationEnabled by mutableStateOf(
+        loadAppConfig(AppConfigKeys.LYRICS_TRANSLATION_ENABLED) != "false"
+    )
+        private set
+
     var trackTitleMarqueeMode by mutableStateOf(
         TrackTitleMarqueeMode.fromKey(loadAppConfig(AppConfigKeys.TRACK_TITLE_MARQUEE_MODE))
     )
@@ -168,6 +173,11 @@ class SettingsManager(
     fun toggleSpectrumVisualizer(enabled: Boolean) {
         isSpectrumVisualizerEnabled = enabled
         AudioVisualizer.setEnabled(enabled)
+    }
+
+    fun toggleLyricsTranslation(enabled: Boolean) {
+        isLyricsTranslationEnabled = enabled
+        saveAppConfig(AppConfigKeys.LYRICS_TRANSLATION_ENABLED, enabled.toString())
     }
 
     fun saveTrackTitleMarqueeMode(mode: TrackTitleMarqueeMode) {
