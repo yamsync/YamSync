@@ -10,7 +10,9 @@ class MusicRepository(
     val ynisonService: YnisonService = YnisonService(context.client),
     val waveClient: WaveClient = WaveClient(context, ynisonService),
     val lyricsClient: LyricsClient = LyricsClient(context),
-    val trackInfoClient: TrackInfoClient = TrackInfoClient(context),
+    val trackInfoClient: TrackInfoClient = TrackInfoClient(context) { text ->
+        lyricsClient.translateText(text, targetLang = "ru")
+    },
 ) {
     fun getAccessToken(): String = context.accessToken
 
@@ -256,6 +258,7 @@ class MusicRepository(
         bitrate: Int?,
         localFilePath: String?,
         playlists: List<String>,
+        allowTranslation: Boolean = true,
     ): TrackExtendedInfo = trackInfoClient.fetchTrackExtendedInfo(
         yandexTrackId = yandexTrackId,
         title = title,
@@ -266,5 +269,6 @@ class MusicRepository(
         bitrate = bitrate,
         localFilePath = localFilePath,
         playlists = playlists,
+        allowTranslation = allowTranslation,
     )
 }

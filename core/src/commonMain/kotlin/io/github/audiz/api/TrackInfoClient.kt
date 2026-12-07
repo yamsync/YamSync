@@ -2,6 +2,7 @@ package io.github.audiz.api
 
 import io.github.audiz.core.CoreLogger
 import io.github.audiz.models.FullArtistInfo
+import io.github.audiz.models.LrcParser
 import io.github.audiz.models.TrackExtendedInfo
 import io.github.audiz.models.TrackR128Info
 import io.github.audiz.models.TrackWikiSummary
@@ -24,6 +25,7 @@ import kotlinx.serialization.json.longOrNull
 
 class TrackInfoClient(
     private val context: ApiSessionContext,
+    private val translateToRussian: (suspend (String) -> String?)? = null,
 ) {
     private val client get() = context.client
     private val json get() = context.json
@@ -46,6 +48,7 @@ class TrackInfoClient(
         bitrate: Int?,
         localFilePath: String?,
         playlists: List<String>,
+        allowTranslation: Boolean = true,
     ): TrackExtendedInfo = coroutineScope {
         val cleanYandexId = yandexTrackId
             ?.takeIf { it.isNotBlank() && !it.startsWith("local:") }
@@ -81,13 +84,32 @@ class TrackInfoClient(
         val songWiki = songWikiDeferred.await()
 
         // Если статьи о песне нет и у Яндекса нет описания артиста — пробуем Википедию для артиста
-        val finalWiki: TrackWikiSummary? = songWiki
+        val rawWiki: TrackWikiSummary? = songWiki
             ?: yandexArtistBio
             ?: if (primaryArtistName.isNotBlank()) {
                 withTimeoutOrNull(WIKI_TIMEOUT_MS) {
                     fetchArtistWikiSummary(primaryArtistName)
                 }
             } else null
+
+        val finalWiki = if (
+            rawWiki != null &&
+            allowTranslation &&
+            translateToRussian != null &&
+            !LrcParser.isMostlyRussian(rawWiki.extract)
+        ) {
+            val translated = withTimeoutOrNull(WIKI_TRANSLATE_TIMEOUT_MS) {
+                translateToRussian.invoke(rawWiki.extract)
+            }
+            if (!translated.isNullOrBlank()) {
+                rawWiki.copy(
+                    extract = translated,
+                    sourceName = "Wikipedia (перевод)",
+                )
+            } else rawWiki
+        } else {
+            rawWiki
+        }
 
         val mergedArtists = yandexTrack?.artists?.takeIf { it.isNotEmpty() } ?: artists
         TrackExtendedInfo(
@@ -228,28 +250,31 @@ class TrackInfoClient(
     }
 
     private suspend fun fetchSongWikiSummary(title: String, artist: String): TrackWikiSummary? {
+        // 1. Мягкий поиск в русской Википедии (без жёстких кавычек)
         val ru = searchAndFetchWikiSummary(
             lang = "ru",
-            searchQuery = "\"$title\" \"$artist\" песня",
+            searchQuery = "$title $artist песня",
             expectedTitle = title,
             artistHint = artist,
             subject = WikiSubject.SONG,
         )
         if (ru != null) return ru
 
+        // 2. Поиск в английской Википедии с автоматическим переходом на русскую статью через langlinks
         return searchAndFetchWikiSummary(
             lang = "en",
             searchQuery = "\"$title\" \"$artist\" song",
             expectedTitle = title,
             artistHint = artist,
             subject = WikiSubject.SONG,
+            preferRussianLangLink = true,
         )
     }
 
     private suspend fun fetchArtistWikiSummary(artist: String): TrackWikiSummary? {
         val ru = searchAndFetchWikiSummary(
             lang = "ru",
-            searchQuery = "\"$artist\" музыкант группа певец",
+            searchQuery = "$artist музыкант группа певец",
             expectedTitle = artist,
             artistHint = artist,
             subject = WikiSubject.ARTIST,
@@ -262,6 +287,7 @@ class TrackInfoClient(
             expectedTitle = artist,
             artistHint = artist,
             subject = WikiSubject.ARTIST,
+            preferRussianLangLink = true,
         )
     }
 
@@ -271,6 +297,7 @@ class TrackInfoClient(
         expectedTitle: String,
         artistHint: String,
         subject: WikiSubject,
+        preferRussianLangLink: Boolean = false,
     ): TrackWikiSummary? {
         return try {
             val searchResp: HttpResponse = client.get("https://$lang.wikipedia.org/w/api.php") {
@@ -288,51 +315,41 @@ class TrackInfoClient(
             if (results.isEmpty()) return null
 
             val normalizedExpected = expectedTitle.lowercase().trim()
-            val candidateTitle = results.mapNotNull { it.jsonObject["title"]?.jsonPrimitive?.content }
+            val candidateTitle: String = results.mapNotNull { it.jsonObject["title"]?.jsonPrimitive?.content }
                 .firstOrNull { pageTitle ->
                     val lower = pageTitle.lowercase()
                     lower == normalizedExpected ||
                         lower.startsWith("$normalizedExpected (") ||
                         lower.contains(normalizedExpected)
                 }
+                ?: (if (lang == "ru") results.firstOrNull()?.jsonObject?.get("title")?.jsonPrimitive?.content else null)
                 ?: return null
 
-            val encodedTitle = candidateTitle.replace(' ', '_').encodeURLPathPart()
-            val summaryResp: HttpResponse = client.get("https://$lang.wikipedia.org/api/rest_v1/page/summary/$encodedTitle") {
-                header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
-            }
-            if (summaryResp.status != HttpStatusCode.OK) return null
-            val summaryObj = json.parseToJsonElement(summaryResp.bodyAsText()).jsonObject
-            val pageType = summaryObj["type"]?.jsonPrimitive?.content.orEmpty()
-            if (pageType == "disambiguation") return null
-
-            val extract = summaryObj["extract"]?.jsonPrimitive?.content?.trim()
-                ?.takeIf { it.length >= 60 } ?: return null
-            val lowerExtract = extract.lowercase()
+            // Проверяем релевантность на языке поиска
+            val originalSummary = fetchWikiRestSummary(lang, candidateTitle, subject) ?: return null
+            val lowerExtract = originalSummary.extract.lowercase()
             val lowerArtist = artistHint.lowercase()
 
-            // Отсекаем случайные статьи, не относящиеся к музыке/артисту
             val isRelevant = when (subject) {
                 WikiSubject.SONG -> {
                     val hasMusicKeyword = SONG_KEYWORDS.any { lowerExtract.contains(it) }
                     val hasArtist = lowerArtist.length >= 2 && lowerExtract.contains(lowerArtist)
-                    hasMusicKeyword && hasArtist
+                    hasMusicKeyword && (hasArtist || originalSummary.title.lowercase().contains(normalizedExpected))
                 }
                 WikiSubject.ARTIST -> ARTIST_KEYWORDS.any { lowerExtract.contains(it) }
             }
             if (!isRelevant) return null
 
-            val pageUrl = (summaryObj["content_urls"] as? JsonObject)
-                ?.get("desktop")?.jsonObject
-                ?.get("page")?.jsonPrimitive?.content
+            // Если статья нашлась на английском — проверяем наличие русской версии через langlinks
+            if (lang == "en" && preferRussianLangLink) {
+                val ruTitle = fetchRussianLangLinkTitle(candidateTitle)
+                if (!ruTitle.isNullOrBlank()) {
+                    val ruSummary = fetchWikiRestSummary("ru", ruTitle, subject)
+                    if (ruSummary != null) return ruSummary
+                }
+            }
 
-            TrackWikiSummary(
-                title = summaryObj["title"]?.jsonPrimitive?.content ?: candidateTitle,
-                extract = extract,
-                sourceUrl = pageUrl,
-                sourceName = if (lang == "ru") "Википедия" else "Wikipedia (EN)",
-                subject = subject,
-            )
+            originalSummary
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -341,8 +358,63 @@ class TrackInfoClient(
         }
     }
 
+    private suspend fun fetchRussianLangLinkTitle(enTitle: String): String? {
+        return try {
+            val response: HttpResponse = client.get("https://en.wikipedia.org/w/api.php") {
+                header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
+                parameter("action", "query")
+                parameter("titles", enTitle)
+                parameter("prop", "langlinks")
+                parameter("lllang", "ru")
+                parameter("format", "json")
+                parameter("utf8", "1")
+            }
+            if (response.status != HttpStatusCode.OK) return null
+            val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val pages = (root["query"] as? JsonObject)?.get("pages") as? JsonObject ?: return null
+            val firstPage = pages.values.firstOrNull() as? JsonObject ?: return null
+            val langLinks = firstPage["langlinks"] as? JsonArray ?: return null
+            val ruLink = langLinks.firstOrNull() as? JsonObject ?: return null
+            ruLink["*"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun fetchWikiRestSummary(
+        lang: String,
+        pageTitle: String,
+        subject: WikiSubject,
+    ): TrackWikiSummary? {
+        val encodedTitle = pageTitle.replace(' ', '_').encodeURLPathPart()
+        val summaryResp: HttpResponse = client.get("https://$lang.wikipedia.org/api/rest_v1/page/summary/$encodedTitle") {
+            header(HttpHeaders.UserAgent, WIKI_USER_AGENT)
+        }
+        if (summaryResp.status != HttpStatusCode.OK) return null
+        val summaryObj = json.parseToJsonElement(summaryResp.bodyAsText()).jsonObject
+        val pageType = summaryObj["type"]?.jsonPrimitive?.content.orEmpty()
+        if (pageType == "disambiguation") return null
+
+        val extract = summaryObj["extract"]?.jsonPrimitive?.content?.trim()
+            ?.takeIf { it.length >= 60 } ?: return null
+        val pageUrl = (summaryObj["content_urls"] as? JsonObject)
+            ?.get("desktop")?.jsonObject
+            ?.get("page")?.jsonPrimitive?.content
+
+        return TrackWikiSummary(
+            title = summaryObj["title"]?.jsonPrimitive?.content ?: pageTitle,
+            extract = extract,
+            sourceUrl = pageUrl,
+            sourceName = if (lang == "ru") "Википедия" else "Wikipedia (EN)",
+            subject = subject,
+        )
+    }
+
     companion object {
-        private const val WIKI_TIMEOUT_MS = 3_500L
+        private const val WIKI_TIMEOUT_MS = 4_000L
+        private const val WIKI_TRANSLATE_TIMEOUT_MS = 4_000L
         private const val WIKI_USER_AGENT = "Audiz/1.0 (https://github.com/audiz)"
 
         private val SONG_KEYWORDS = listOf(

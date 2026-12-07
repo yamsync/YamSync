@@ -2384,7 +2384,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         forceRefresh: Boolean = false,
     ): TrackExtendedInfo {
         val cleanTitle = state.trackTitle.trim()
-        val cacheKey = "${state.trackId.orEmpty()}|$cleanTitle|${state.artistName}"
+        val allowTranslation = isLyricsTranslationEnabled
+        val cacheKey = "${state.trackId.orEmpty()}|$cleanTitle|${state.artistName}|tr=$allowTranslation"
         if (!forceRefresh) {
             trackInfoCache[cacheKey]?.let { cached ->
                 return cached.copy(
@@ -2412,6 +2413,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 bitrate = state.bitrate,
                 localFilePath = localAudioPath,
                 playlists = playlistsSnapshot,
+                allowTranslation = allowTranslation,
             )
         }
 
