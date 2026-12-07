@@ -4,11 +4,14 @@ import io.github.audiz.models.ArtistCounts
 import io.github.audiz.models.ArtistInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.models.LocalPlaylist
+import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.models.TrackArtistInfo
 import io.github.audiz.models.TrackInfo
 import io.github.audiz.models.TypedResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SearchSuggestionTest {
@@ -134,5 +137,71 @@ class SearchSuggestionTest {
         assertEquals(listOf(SearchSuggestion("unknown", SearchSuggestionType.QUERY)),
             buildSearchSuggestions(" unknown ", emptyList()))
         assertTrue(buildSearchSuggestions("  ", emptyList()).isEmpty())
+    }
+
+    @Test
+    fun annotatesLocalAndOnlineTracksFoundInPlaylists() {
+        val localTrack = FullTrackInfo(
+            id = "local:/music/road/song.mp3",
+            realId = "/music/road/song.mp3",
+            title = "Highway Star",
+            artists = listOf(FullArtistInfo(id = 0L, name = "Deep Purple")),
+            durationMs = 365_000,
+        )
+        val localPlaylist = LocalPlaylist(
+            id = "lp-1",
+            title = "В дорогу",
+            trackPaths = listOf("/music/road/song.mp3"),
+        )
+        val yandexPlaylist = PlaylistInfo(
+            uid = 100L,
+            title = "Рок-хиты",
+            trackCount = 15,
+            kind = 42L,
+        )
+        val onlineInPlaylist = TrackInfo(
+            id = "777",
+            title = "Highway to Hell",
+            durationMs = 208_000,
+            artists = listOf(TrackArtistInfo(id = 1L, name = "AC/DC")),
+        )
+        val onlineNotInPlaylist = TrackInfo(
+            id = "888",
+            title = "Highway Song",
+            durationMs = 240_000,
+            artists = listOf(TrackArtistInfo(id = 2L, name = "Blackfoot")),
+        )
+
+        val index = PlaylistTrackIndex(
+            localPlaylists = listOf(localPlaylist),
+            userPlaylists = listOf(yandexPlaylist),
+            userPlaylistsTrackIds = mapOf(42L to setOf("777")),
+        )
+
+        val suggestions = buildSearchSuggestions(
+            query = "highway",
+            results = listOf(
+                TypedResult("track", track = onlineInPlaylist),
+                TypedResult("track", track = onlineNotInPlaylist),
+            ),
+            localTracks = listOf(localTrack),
+            playlistIndex = index,
+        )
+
+        assertEquals(4, suggestions.size)
+        // Local track on disk AND in local playlist
+        assertEquals(SearchSuggestionType.LOCAL_TRACK, suggestions[0].type)
+        assertEquals(SuggestionPlaylistRef.Local(localPlaylist), suggestions[0].playlist)
+        assertEquals("Deep Purple • Плейлист «В дорогу»", suggestions[0].subtitle)
+
+        // Online track in Yandex playlist
+        assertEquals(SearchSuggestionType.TRACK, suggestions[1].type)
+        assertEquals(SuggestionPlaylistRef.Yandex(yandexPlaylist), suggestions[1].playlist)
+        assertEquals("AC/DC • Плейлист «Рок-хиты»", suggestions[1].subtitle)
+
+        // Online track NOT in any playlist
+        assertEquals(SearchSuggestionType.TRACK, suggestions[2].type)
+        assertNull(suggestions[2].playlist)
+        assertEquals("Blackfoot", suggestions[2].subtitle)
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
@@ -76,15 +77,23 @@ internal fun SearchSuggestionsMenu(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val isInPlaylist = suggestion.playlist != null
+                    val localAccent = Color(0xFF10B981)
+                    val playlistAccent = MaterialTheme.colorScheme.primary
                     Icon(
-                        imageVector = when (suggestion.type) {
-                            SearchSuggestionType.LOCAL_TRACK -> Icons.Filled.DownloadDone
-                            SearchSuggestionType.ARTIST -> Icons.Filled.Person
-                            SearchSuggestionType.TRACK -> Icons.Filled.MusicNote
-                            SearchSuggestionType.QUERY -> Icons.Filled.Search
+                        imageVector = when {
+                            suggestion.type == SearchSuggestionType.LOCAL_TRACK -> Icons.Filled.DownloadDone
+                            suggestion.type == SearchSuggestionType.TRACK && isInPlaylist -> Icons.AutoMirrored.Filled.PlaylistPlay
+                            suggestion.type == SearchSuggestionType.ARTIST -> Icons.Filled.Person
+                            suggestion.type == SearchSuggestionType.TRACK -> Icons.Filled.MusicNote
+                            else -> Icons.Filled.Search
                         },
                         contentDescription = null,
-                        tint = if (suggestion.type == SearchSuggestionType.LOCAL_TRACK) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = when {
+                            suggestion.type == SearchSuggestionType.LOCAL_TRACK -> localAccent
+                            isInPlaylist -> playlistAccent
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.size(16.dp)
                     )
                     Column(
@@ -107,25 +116,53 @@ internal fun SearchSuggestionsMenu(
                             )
                         }
                     }
-                    Text(
-                        text = suggestion.type.label,
-                        modifier = Modifier.background(
-                            if (suggestion.type == SearchSuggestionType.LOCAL_TRACK) {
-                                Color(0xFF10B981).copy(alpha = 0.15f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                            RoundedCornerShape(5.dp)
-                        ).padding(horizontal = 6.dp, vertical = 3.dp),
-                        color = if (suggestion.type == SearchSuggestionType.LOCAL_TRACK) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (suggestion.type == SearchSuggestionType.LOCAL_TRACK) {
+                            SuggestionBadge(
+                                text = suggestion.type.label,
+                                containerColor = localAccent.copy(alpha = 0.15f),
+                                contentColor = localAccent,
+                            )
+                        }
+                        if (isInPlaylist) {
+                            SuggestionBadge(
+                                text = "В плейлисте",
+                                containerColor = playlistAccent.copy(alpha = 0.15f),
+                                contentColor = playlistAccent,
+                            )
+                        } else if (suggestion.type != SearchSuggestionType.LOCAL_TRACK) {
+                            SuggestionBadge(
+                                text = suggestion.type.label,
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SuggestionBadge(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+) {
+    Text(
+        text = text,
+        modifier = Modifier
+            .background(containerColor, RoundedCornerShape(5.dp))
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        color = contentColor,
+        style = MaterialTheme.typography.labelSmall,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 private fun buildHighlightedText(text: String, query: String, highlight: Color): AnnotatedString {
