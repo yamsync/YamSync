@@ -241,6 +241,23 @@ class LyricsClient(
     }
 
     /**
+     * Переводит произвольный короткий текст (например, выдержку из Википедии) на [targetLang].
+     */
+    suspend fun translateText(
+        text: String,
+        targetLang: String = "ru",
+    ): String? {
+        val clean = text.trim()
+        if (clean.isBlank()) return null
+        val paragraphs = clean.lines().map { it.trim() }.filter { it.isNotBlank() }
+        if (paragraphs.isEmpty()) return null
+        val translatedMap = translateUniqueLines(paragraphs.distinct(), targetLang)
+        if (translatedMap.isEmpty()) return null
+        val joined = paragraphs.map { translatedMap[it] ?: it }.joinToString("\n\n")
+        return joined.takeIf { !it.equals(clean, ignoreCase = true) }
+    }
+
+    /**
      * Построчно переводит текст песни на [targetLang] с сохранением 1-в-1 соответствия
      * таймкодам (переводим только уникальные непустые строки батчами).
      */
