@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -40,6 +41,7 @@ import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.isLocalTrackId
 
 internal val LocalLikedTrackIds = compositionLocalOf<Set<String>> { emptySet() }
+internal val LocalPlaylistTrackKeys = compositionLocalOf<Set<String>> { emptySet() }
 internal val LocalToggleTrackLike = compositionLocalOf<((FullTrackInfo) -> Unit)?> { null }
 
 internal fun isTrackLikedInSet(track: FullTrackInfo, likedIds: Set<String>): Boolean {
@@ -49,6 +51,18 @@ internal fun isTrackLikedInSet(track: FullTrackInfo, likedIds: Set<String>): Boo
     val realId = track.realId?.takeIf { it.isNotBlank() } ?: return false
     val cleanRealId = realId.removePrefix("local:").substringBefore(":")
     return cleanRealId in likedIds || realId in likedIds
+}
+
+internal fun isTrackInPlaylistKeys(track: FullTrackInfo, playlistKeys: Set<String>): Boolean {
+    if (playlistKeys.isEmpty()) return false
+    val normalizedId = track.id.replace('\\', '/')
+    val cleanId = normalizedId.removePrefix("local:").substringBefore(":")
+    val cleanPathFromId = normalizedId.removePrefix("local:")
+    if (normalizedId in playlistKeys || cleanId in playlistKeys || cleanPathFromId in playlistKeys) return true
+    val realId = track.realId?.takeIf { it.isNotBlank() }?.replace('\\', '/') ?: return false
+    val cleanRealId = realId.removePrefix("local:").substringBefore(":")
+    val cleanPathFromReal = realId.removePrefix("local:")
+    return realId in playlistKeys || cleanRealId in playlistKeys || cleanPathFromReal in playlistKeys
 }
 
 @Composable
@@ -76,6 +90,7 @@ internal fun PlaylistTrackRow(
     trailingContent: (@Composable () -> Unit)? = null,
     bottomContent: (@Composable () -> Unit)? = null,
     isLiked: Boolean = isTrackLikedInSet(track, LocalLikedTrackIds.current),
+    isInPlaylist: Boolean = isTrackInPlaylistKeys(track, LocalPlaylistTrackKeys.current),
     onToggleLike: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -118,7 +133,13 @@ internal fun PlaylistTrackRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             leadingContent?.invoke()
-            PlaylistTrackThumbnail(track, loadThumbnail, displaySize = if (narrow) 44.dp else 52.dp, isLiked = isLiked)
+            PlaylistTrackThumbnail(
+                track = track,
+                loadThumbnail = loadThumbnail,
+                displaySize = if (narrow) 44.dp else 52.dp,
+                isLiked = isLiked,
+                isInPlaylist = isInPlaylist,
+            )
             Spacer(Modifier.width(if (narrow) 8.dp else 10.dp))
             Layout(
                 modifier = Modifier.weight(1f),
@@ -238,6 +259,7 @@ private fun PlaylistTrackThumbnail(
     loadThumbnail: Boolean,
     displaySize: Dp,
     isLiked: Boolean = false,
+    isInPlaylist: Boolean = false,
 ) {
     val thumbnailSize = if (with(LocalDensity.current) { displaySize.roundToPx() } <= 120) 120 else 200
     val coverUri = track.coverUri?.takeIf { it.isNotBlank() }
@@ -269,7 +291,7 @@ private fun PlaylistTrackThumbnail(
         } else {
             ContentTypeIcon(ContentType.ALBUM, modifier = Modifier.size(22.dp))
         }
-        if (isLiked) {
+        if (isLiked || isInPlaylist) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -278,12 +300,21 @@ private fun PlaylistTrackThumbnail(
                     .background(Color.Black.copy(alpha = 0.62f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Favorite,
-                    contentDescription = "В любимых",
-                    tint = Color(0xFFFF3B5C),
-                    modifier = Modifier.size(9.dp),
-                )
+                if (isLiked) {
+                    Icon(
+                        imageVector = Icons.Filled.Favorite,
+                        contentDescription = "В любимых",
+                        tint = Color(0xFFFF3B5C),
+                        modifier = Modifier.size(9.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
+                        contentDescription = "В плейлисте",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(10.dp),
+                    )
+                }
             }
         }
     }
