@@ -243,6 +243,20 @@ class MusicRepository(
         durationMs = durationMs,
     )
 
+    suspend fun fetchTrackLyricsVariants(
+        yandexTrackId: String?,
+        title: String,
+        artist: String,
+        album: String? = null,
+        durationMs: Long = 0L,
+    ): List<TrackLyrics> = lyricsClient.fetchOnlineLyricsVariants(
+        yandexTrackId = yandexTrackId,
+        title = title,
+        artist = artist,
+        album = album,
+        durationMs = durationMs,
+    )
+
     suspend fun translateLyrics(
         lyrics: TrackLyrics,
         artist: String = "",
