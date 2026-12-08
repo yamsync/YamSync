@@ -590,7 +590,12 @@ fun App() {
                             },
                             onStartArtistWave = { artistId, artistName ->
                                 searchViewModel.startArtistWave(artistId, artistName)
-                            }
+                            },
+                            onDownloadAllTracks = if (!isWaveQueue && !searchViewModel.isDownloadedTracksScreen) {
+                                { searchViewModel.downloadCurrentTrackListToLocal() }
+                            } else null,
+                            activeDownloadProgress = searchViewModel.activePlaylistDownloadProgress,
+                            onCancelDownload = { searchViewModel.cancelPlaylistDownload() }
                         )
                     }
                     }
