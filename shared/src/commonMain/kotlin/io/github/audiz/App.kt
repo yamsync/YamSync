@@ -899,6 +899,17 @@ fun App() {
                         if (!isLandscapeMobile) nav.updateMobilePlayerExpanded(false)
                         searchViewModel.loadAlbumTracks(albumId, albumTitle)
                     },
+                    onPlaySimilarTrack = { simTrack ->
+                        searchViewModel.playTrack(
+                            trackId = simTrack.id,
+                            trackTitle = simTrack.title,
+                            artistName = simTrack.artists.joinToString(", ") { it.name },
+                            albumId = simTrack.albums.firstOrNull()?.id,
+                        )
+                    },
+                    onQueueSimilarTrack = { simTrack ->
+                        searchViewModel.addToUpNext(simTrack)
+                    },
                     onDismiss = { dialog = null },
                 )
 

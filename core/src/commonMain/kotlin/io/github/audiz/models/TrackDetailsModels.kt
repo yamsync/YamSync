@@ -18,6 +18,12 @@ data class TrackR128Info(
     val truePeak: Double,
 )
 
+data class SimilarArtistSummary(
+    val id: Long,
+    val name: String,
+    val coverUri: String? = null,
+)
+
 data class TrackExtendedInfo(
     val trackId: String? = null,
     val title: String,
@@ -41,4 +47,6 @@ data class TrackExtendedInfo(
     val localFilePath: String? = null,
     val playlists: List<String> = emptyList(),
     val wikiSummary: TrackWikiSummary? = null,
+    val similarTracks: List<FullTrackInfo> = emptyList(),
+    val similarArtists: List<SimilarArtistSummary> = emptyList(),
 )
