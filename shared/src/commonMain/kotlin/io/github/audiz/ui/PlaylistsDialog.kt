@@ -281,8 +281,12 @@ fun PlaylistsDialog(
         DeletePlaylistConfirmDialog(
             playlist = target,
             onDismiss = { playlistToDelete = null },
-            onConfirm = {
-                viewModel.deleteLocalPlaylist(target.id, deleteDownloadedTracks = true)
+            onConfirm = { deletePlaylist, deleteAllTracks ->
+                viewModel.applyLocalPlaylistRemoval(
+                    playlistId = target.id,
+                    deletePlaylist = deletePlaylist,
+                    deleteDownloadedTracks = deleteAllTracks
+                )
                 playlistToDelete = null
             }
         )

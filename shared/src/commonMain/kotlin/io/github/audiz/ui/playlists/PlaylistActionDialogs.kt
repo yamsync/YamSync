@@ -3,6 +3,7 @@ package io.github.audiz.ui.playlists
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -13,7 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.audiz.SearchViewModel
 import io.github.audiz.getPlatformPresetDirectories
@@ -303,8 +306,12 @@ internal fun RenameLocalPlaylistDialog(
 internal fun DeletePlaylistConfirmDialog(
     playlist: LocalPlaylist,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: (deletePlaylist: Boolean, deleteAllTracks: Boolean) -> Unit
 ) {
+    val hasTracks = playlist.trackPaths.isNotEmpty()
+    var deletePlaylist by remember(playlist.id) { mutableStateOf(true) }
+    var deleteAllTracks by remember(playlist.id) { mutableStateOf(false) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -317,27 +324,47 @@ internal fun DeletePlaylistConfirmDialog(
         },
         title = {
             Text(
-                text = "Удалить плейлист?",
+                text = "Что удалить?",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column {
                 Text(
-                    text = "Вы действительно хотите удалить плейлист «${playlist.title}»?",
-                    style = MaterialTheme.typography.bodyMedium
+                    text = playlist.title.ifBlank { "Без названия" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = "Скачанные треки этого плейлиста также будут удалены с устройства. Файлы из вашей личной медиатеки устройства затронуты не будут.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                Spacer(Modifier.height(8.dp))
+                PlaylistRemovalCheckboxRow(
+                    label = "Удалить плейлист",
+                    checked = deletePlaylist,
+                    enabled = true,
+                    onCheckedChange = { deletePlaylist = it }
                 )
+                PlaylistRemovalCheckboxRow(
+                    label = if (hasTracks) "Удалить все треки (${playlist.trackCount})" else "Удалить все треки",
+                    checked = deleteAllTracks,
+                    enabled = hasTracks,
+                    onCheckedChange = { deleteAllTracks = it }
+                )
+                if (deleteAllTracks) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Файлы из вашей личной медиатеки и треки других плейлистов затронуты не будут.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = onConfirm,
+                enabled = deletePlaylist || deleteAllTracks,
+                onClick = { onConfirm(deletePlaylist, deleteAllTracks) },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError
@@ -356,6 +383,33 @@ internal fun DeletePlaylistConfirmDialog(
             }
         }
     )
+}
+
+@Composable
+private fun PlaylistRemovalCheckboxRow(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = checked, enabled = enabled, onCheckedChange = null)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = label,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.45f),
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }
 
 @Composable

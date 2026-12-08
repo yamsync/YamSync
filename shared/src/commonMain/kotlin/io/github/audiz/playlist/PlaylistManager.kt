@@ -398,8 +398,31 @@ class PlaylistManager(
      * исключая пользовательскую медиатеку и файлы, используемые в других локальных плейлистах.
      */
     fun deleteLocalPlaylist(playlistId: String, deleteDownloadedTracks: Boolean = true) {
-        val targetPlaylist = localPlaylists.firstOrNull { it.id == playlistId } ?: return
-        localPlaylists.removeAll { it.id == playlistId }
+        applyLocalPlaylistRemoval(
+            playlistId = playlistId,
+            deletePlaylist = true,
+            deleteDownloadedTracks = deleteDownloadedTracks
+        )
+    }
+
+    fun applyLocalPlaylistRemoval(
+        playlistId: String,
+        deletePlaylist: Boolean,
+        deleteDownloadedTracks: Boolean
+    ) {
+        if (!deletePlaylist && !deleteDownloadedTracks) return
+        val targetIndex = localPlaylists.indexOfFirst { it.id == playlistId }
+        if (targetIndex < 0) return
+        val targetPlaylist = localPlaylists[targetIndex]
+
+        if (deletePlaylist) {
+            localPlaylists.removeAll { it.id == playlistId }
+        } else {
+            localPlaylists[targetIndex] = targetPlaylist.copy(
+                trackPaths = emptyList(),
+                updatedAt = currentTimeMillis()
+            )
+        }
         val storagePath = getMusicStoragePath()
         scope.launch(DispatcherIO) {
             saveLocalPlaylists(storagePath, localPlaylists.toList())
@@ -412,6 +435,7 @@ class PlaylistManager(
 
                     // 🛡️ Защита: собираем пути треков остальных локальных плейлистов
                     val otherPlaylistsTracks = localPlaylists
+                        .filter { it.id != playlistId }
                         .flatMap { it.trackPaths }
                         .mapNotNull { path ->
                             val clean = path.trim()
@@ -478,7 +502,13 @@ class PlaylistManager(
                         LocalTrackResolver.invalidateAllCaches()
                         downloadManager.incrementDownloadVersion()
                         withContext(Dispatchers.Main) {
-                            onStatusMessage("🗑️ Плейлист и $deletedFilesCount скачанных треков удалены")
+                            onStatusMessage(
+                                if (deletePlaylist) {
+                                    "🗑️ Плейлист и $deletedFilesCount скачанных треков удалены"
+                                } else {
+                                    "🗑️ Удалено $deletedFilesCount скачанных треков плейлиста"
+                                }
+                            )
                         }
                         return@launch
                     }
@@ -486,7 +516,9 @@ class PlaylistManager(
             }
 
             withContext(Dispatchers.Main) {
-                onStatusMessage("🗑️ Плейлист удален")
+                onStatusMessage(
+                    if (deletePlaylist) "🗑️ Плейлист удален" else "🗑️ Треки плейлиста очищены"
+                )
             }
         }
     }

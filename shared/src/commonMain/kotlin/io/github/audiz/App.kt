@@ -595,7 +595,12 @@ fun App() {
                                 { searchViewModel.downloadCurrentTrackListToLocal() }
                             } else null,
                             activeDownloadProgress = searchViewModel.activePlaylistDownloadProgress,
-                            onCancelDownload = { searchViewModel.cancelPlaylistDownload() }
+                            onCancelDownload = { searchViewModel.cancelPlaylistDownload() },
+                            onDeleteLocalPlaylist = if (!isWaveQueue && searchViewModel.isDownloadedTracksScreen) {
+                                searchViewModel.localPlaylists
+                                    .firstOrNull { it.title == searchViewModel.currentScreenTitle }
+                                    ?.let { localPl -> { dialog = AppDialog.DeleteLocalPlaylist(localPl) } }
+                            } else null
                         )
                     }
                     }
@@ -885,6 +890,29 @@ fun App() {
                     onConfirm = { target, selection ->
                         dialog = null
                         searchViewModel.applyPlayerTrackRemoval(target, selection)
+                    }
+                )
+
+                is AppDialog.DeleteLocalPlaylist -> io.github.audiz.ui.playlists.DeletePlaylistConfirmDialog(
+                    playlist = current.playlist,
+                    onDismiss = { dialog = null },
+                    onConfirm = { deletePlaylist, deleteAllTracks ->
+                        dialog = null
+                        searchViewModel.applyLocalPlaylistRemoval(
+                            playlistId = current.playlist.id,
+                            deletePlaylist = deletePlaylist,
+                            deleteDownloadedTracks = deleteAllTracks
+                        )
+                        if (deletePlaylist && searchViewModel.isDownloadedTracksScreen &&
+                            searchViewModel.currentScreenTitle == current.playlist.title
+                        ) {
+                            searchViewModel.closeArtistTracks()
+                        } else if (!deletePlaylist && deleteAllTracks &&
+                            searchViewModel.isDownloadedTracksScreen &&
+                            searchViewModel.currentScreenTitle == current.playlist.title
+                        ) {
+                            searchViewModel.openLocalPlaylist(current.playlist.copy(trackPaths = emptyList()))
+                        }
                     }
                 )
 
