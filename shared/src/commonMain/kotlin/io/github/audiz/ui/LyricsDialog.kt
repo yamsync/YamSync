@@ -3,8 +3,10 @@ package io.github.audiz.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,6 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
@@ -48,10 +52,12 @@ internal fun LyricsDialog(
     state: PlayerUiState,
     positionProvider: () -> Long,
     isTranslationEnabled: Boolean = true,
-    loadLyrics: suspend (trackId: String?, title: String, artist: String, durationMs: Long, forceRefresh: Boolean) -> TrackLyrics?,
-    translateLyrics: suspend (lyrics: TrackLyrics, trackKey: String, artist: String, title: String) -> TrackLyrics?,
+    loadLyricsVariants: suspend (trackId: String?, title: String, artist: String, durationMs: Long, forceRefresh: Boolean) -> List<TrackLyrics>,
+    translateLyrics: suspend (lyrics: TrackLyrics, trackKey: String, variantIndex: Int, artist: String, title: String) -> TrackLyrics?,
     getSavedOffsetMs: (trackKey: String) -> Long = { 0L },
     onOffsetChange: (trackKey: String, offsetMs: Long) -> Unit = { _, _ -> },
+    getSavedVariantIndex: (trackKey: String) -> Int = { 0 },
+    onVariantIndexChange: (trackKey: String, index: Int) -> Unit = { _, _ -> },
     onSeek: (Long) -> Unit,
     onPlayPause: () -> Unit,
     onDismiss: () -> Unit,
@@ -62,34 +68,50 @@ internal fun LyricsDialog(
     } else 0f
 
     val scope = rememberCoroutineScope()
-    var lyrics by remember { mutableStateOf<TrackLyrics?>(null) }
+    var variants by remember { mutableStateOf<List<TrackLyrics>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
     val trackKey = "${state.trackId.orEmpty()}|${state.trackTitle.trim()}|${state.artistName}"
+    var selectedVariantIndex by remember(trackKey) { mutableIntStateOf(getSavedVariantIndex(trackKey)) }
     var showTranslation by remember(trackKey) { mutableStateOf(false) }
     var isTranslating by remember(trackKey) { mutableStateOf(false) }
     var translationFailed by remember(trackKey) { mutableStateOf(false) }
     var syncOffsetMs by remember(trackKey) { mutableLongStateOf(getSavedOffsetMs(trackKey)) }
 
+    val safeIndex = selectedVariantIndex.coerceIn(0, (variants.size - 1).coerceAtLeast(0))
+    val lyrics = variants.getOrNull(safeIndex)
+
     fun updateSyncOffset(newOffsetMs: Long) {
-        val clamped = newOffsetMs.coerceIn(-10_000L, 10_000L)
+        val clamped = newOffsetMs.coerceIn(SYNC_OFFSET_MIN_MS, SYNC_OFFSET_MAX_MS)
         syncOffsetMs = clamped
         onOffsetChange(trackKey, clamped)
+    }
+
+    fun selectVariant(newIndex: Int) {
+        if (variants.isEmpty()) return
+        val wrapped = ((newIndex % variants.size) + variants.size) % variants.size
+        selectedVariantIndex = wrapped
+        onVariantIndexChange(trackKey, wrapped)
+        updateSyncOffset(0L)
+        translationFailed = false
+        showTranslation = isTranslationEnabled && variants[wrapped].hasTranslation
     }
 
     LaunchedEffect(trackKey, reloadNonce) {
         isLoading = true
         translationFailed = false
-        val loaded = loadLyrics(
+        val loaded = loadLyricsVariants(
             state.trackId,
             state.trackTitle,
             state.artistName,
             state.durationMs,
             reloadNonce > 0,
         )
-        lyrics = loaded
-        showTranslation = isTranslationEnabled && loaded?.hasTranslation == true
+        variants = loaded
+        val clampedIdx = getSavedVariantIndex(trackKey).coerceIn(0, (loaded.size - 1).coerceAtLeast(0))
+        selectedVariantIndex = clampedIdx
+        showTranslation = isTranslationEnabled && loaded.getOrNull(clampedIdx)?.hasTranslation == true
         isLoading = false
     }
 
@@ -141,9 +163,12 @@ internal fun LyricsDialog(
                             val subtitleParts = buildList {
                                 if (state.artistName.isNotBlank()) add(state.artistName)
                                 lyrics?.let { add(it.source.displayName) }
-                                if (lyrics?.isSynced == true) add("Синхр.")
+                                if (lyrics?.isSynced == true) {
+                                    val vLabel = lyrics.variantLabel
+                                    add(if (variants.size > 1 && !vLabel.isNullOrBlank()) vLabel else "Синхр.")
+                                }
                                 if (showTranslation && lyrics?.hasTranslation == true) {
-                                    val trSrc = lyrics?.translationSource
+                                    val trSrc = lyrics.translationSource
                                     add(if (!trSrc.isNullOrBlank()) "Перевод: $trSrc" else "Перевод")
                                 }
                                 if (translationFailed) add("Перевод недоступен")
@@ -175,11 +200,16 @@ internal fun LyricsDialog(
                                             val translated = translateLyrics(
                                                 loadedLyrics,
                                                 trackKey,
+                                                safeIndex,
                                                 state.artistName,
                                                 state.trackTitle,
                                             )
                                             if (translated != null && translated.hasTranslation) {
-                                                lyrics = translated
+                                                if (safeIndex in variants.indices) {
+                                                    val updated = variants.toMutableList()
+                                                    updated[safeIndex] = translated
+                                                    variants = updated
+                                                }
                                                 showTranslation = true
                                             } else {
                                                 translationFailed = true
@@ -310,6 +340,9 @@ internal fun LyricsDialog(
                                     onSeek = { targetLineMs ->
                                         onSeek((targetLineMs - syncOffsetMs).coerceAtLeast(0L))
                                     },
+                                    onSnapLineToNow = { targetLineMs ->
+                                        updateSyncOffset(targetLineMs - currentPositionMs)
+                                    },
                                 )
                             }
                             else -> {
@@ -322,12 +355,17 @@ internal fun LyricsDialog(
                         }
                     }
 
-                    // Тонкая подстройка синхронизации (только для синхронизированного LRC)
-                    if (!isLoading && lyrics?.isSynced == true) {
+                    // Тонкая подстройка синхронизации и переключение версий (для синхронизированного LRC)
+                    if (!isLoading && (lyrics?.isSynced == true || variants.size > 1)) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f))
                         LyricsSyncOffsetBar(
+                            isSynced = lyrics?.isSynced == true,
                             offsetMs = syncOffsetMs,
+                            variantIndex = safeIndex,
+                            variantCount = variants.size,
                             isCompact = isCompact,
+                            onPrevVariant = { selectVariant(safeIndex - 1) },
+                            onNextVariant = { selectVariant(safeIndex + 1) },
                             onStepMinus = { updateSyncOffset(syncOffsetMs - SYNC_OFFSET_STEP_MS) },
                             onStepPlus = { updateSyncOffset(syncOffsetMs + SYNC_OFFSET_STEP_MS) },
                             onReset = { updateSyncOffset(0L) },
@@ -381,6 +419,7 @@ internal fun LyricsDialog(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SyncedLyricsContent(
     lyrics: TrackLyrics,
@@ -388,6 +427,7 @@ private fun SyncedLyricsContent(
     showTranslation: Boolean,
     isCompact: Boolean,
     onSeek: (Long) -> Unit,
+    onSnapLineToNow: (Long) -> Unit,
 ) {
     val listState = rememberLazyListState()
     val activeIndex = remember(lyrics.lines, positionMs) {
@@ -476,10 +516,16 @@ private fun SyncedLyricsContent(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(bgColor)
-                        .clickable {
-                            userScrollPaused = false
-                            onSeek(line.timeMs)
-                        }
+                        .combinedClickable(
+                            onClick = {
+                                userScrollPaused = false
+                                onSeek(line.timeMs)
+                            },
+                            onLongClick = {
+                                userScrollPaused = false
+                                onSnapLineToNow(line.timeMs)
+                            },
+                        )
                         .pointerHoverIcon(PointerIcon.Hand)
                         .padding(horizontal = 12.dp, vertical = if (isActive) 10.dp else 7.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -587,13 +633,19 @@ private fun PlainLyricsContent(
 }
 
 private const val SYNC_OFFSET_STEP_MS = 250L
-private const val SYNC_OFFSET_MIN_MS = -10_000L
-private const val SYNC_OFFSET_MAX_MS = 10_000L
+private const val SYNC_OFFSET_MIN_MS = -180_000L
+private const val SYNC_OFFSET_MAX_MS = 180_000L
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LyricsSyncOffsetBar(
+    isSynced: Boolean,
     offsetMs: Long,
+    variantIndex: Int,
+    variantCount: Int,
     isCompact: Boolean,
+    onPrevVariant: () -> Unit,
+    onNextVariant: () -> Unit,
     onStepMinus: () -> Unit,
     onStepPlus: () -> Unit,
     onReset: () -> Unit,
@@ -601,79 +653,143 @@ private fun LyricsSyncOffsetBar(
     val isModified = offsetMs != 0L
     val labelColor = if (isModified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        if (!isCompact) {
-            Text(
-                text = "Синхронизация",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                maxLines = 1,
-                modifier = Modifier.padding(end = 10.dp),
-            )
-        }
-
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-            ) {
-                IconButton(
-                    onClick = onStepMinus,
-                    enabled = offsetMs > SYNC_OFFSET_MIN_MS,
-                    modifier = Modifier.size(26.dp).pointerHoverIcon(PointerIcon.Hand),
+            if (variantCount > 1) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Remove,
-                        contentDescription = "Сдвинуть текст позже (-0.25 с)",
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .then(
-                            if (isModified) {
-                                Modifier
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                                    .clickable(onClick = onReset)
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                            } else Modifier
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        IconButton(
+                            onClick = onPrevVariant,
+                            modifier = Modifier.size(26.dp).pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ChevronLeft,
+                                contentDescription = "Предыдущий вариант текста",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Text(
+                            text = "${variantIndex + 1}/$variantCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 4.dp),
                         )
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = formatSyncOffsetSeconds(offsetMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (isModified) FontWeight.SemiBold else FontWeight.Medium,
-                        color = labelColor,
-                        maxLines = 1,
-                    )
-                }
-
-                IconButton(
-                    onClick = onStepPlus,
-                    enabled = offsetMs < SYNC_OFFSET_MAX_MS,
-                    modifier = Modifier.size(26.dp).pointerHoverIcon(PointerIcon.Hand),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = "Сдвинуть текст раньше (+0.25 с)",
-                        modifier = Modifier.size(16.dp),
-                    )
+                        IconButton(
+                            onClick = onNextVariant,
+                            modifier = Modifier.size(26.dp).pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ChevronRight,
+                                contentDescription = "Следующий вариант текста",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
             }
+
+            if (isSynced) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!isCompact && variantCount <= 1) {
+                        Text(
+                            text = "Синхронизация",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                            maxLines = 1,
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        ) {
+                            IconButton(
+                                onClick = onStepMinus,
+                                enabled = offsetMs > SYNC_OFFSET_MIN_MS,
+                                modifier = Modifier.size(26.dp).pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Remove,
+                                    contentDescription = "Сдвинуть текст позже (-0.25 с)",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .then(
+                                        if (isModified) {
+                                            Modifier
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                                .clickable(onClick = onReset)
+                                                .pointerHoverIcon(PointerIcon.Hand)
+                                        } else Modifier
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = formatSyncOffsetSeconds(offsetMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isModified) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = labelColor,
+                                    maxLines = 1,
+                                )
+                            }
+
+                            IconButton(
+                                onClick = onStepPlus,
+                                enabled = offsetMs < SYNC_OFFSET_MAX_MS,
+                                modifier = Modifier.size(26.dp).pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "Сдвинуть текст раньше (+0.25 с)",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isSynced) {
+            Text(
+                text = "Удерживайте строку, чтобы синхронизировать с текущим моментом",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

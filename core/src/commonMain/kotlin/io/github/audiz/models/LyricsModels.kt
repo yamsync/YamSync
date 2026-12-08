@@ -21,6 +21,7 @@ data class TrackLyrics(
     val source: LyricsSource,
     val translatedPlainText: String? = null,
     val translationSource: String? = null,
+    val variantLabel: String? = null,
 ) {
     val hasTranslation: Boolean
         get() = lines.any { !it.translation.isNullOrBlank() } || !translatedPlainText.isNullOrBlank()

@@ -2287,25 +2287,26 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
-    private val lyricsCache = mutableMapOf<String, TrackLyrics?>()
+    private val lyricsCache = mutableMapOf<String, List<TrackLyrics>>()
 
     /**
-     * Загружает текст песни для текущего трека:
+     * Загружает варианты текста песни для текущего трека:
      * 1) локальный .lrc рядом с аудиофайлом,
-     * 2) параллельно LRCLIB (синхронизированный LRC) и API Яндекс Музыки.
+     * 2) параллельно LRCLIB (до 6 вариантов с разными таймкодами) и API Яндекс Музыки,
+     * 3) запасные Amalgama и lyrics.ovh.
      */
-    suspend fun loadTrackLyrics(
+    suspend fun loadTrackLyricsVariants(
         trackId: String?,
         title: String,
         artist: String,
         durationMs: Long,
         forceRefresh: Boolean = false,
-    ): TrackLyrics? {
+    ): List<TrackLyrics> {
         val cleanTitle = title.trim()
-        if (cleanTitle.isBlank() || cleanTitle == "Выберите трек") return null
+        if (cleanTitle.isBlank() || cleanTitle == "Выберите трек") return emptyList()
         val cacheKey = "${trackId.orEmpty()}|$cleanTitle|$artist"
         if (!forceRefresh && cacheKey in lyricsCache) {
-            return lyricsCache[cacheKey]
+            return lyricsCache[cacheKey].orEmpty()
         }
 
         val trackInfo = playerActionTrack()
@@ -2315,13 +2316,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         val result = withContext(DispatcherIO) {
             // 1. Проверяем локальный .lrc рядом с файлом трека
             if (localAudioPath != null) {
-                loadSiblingLrcFile(localAudioPath)?.let { return@withContext it }
+                loadSiblingLrcFile(localAudioPath)?.let { return@withContext listOf(it) }
             }
 
-            // 2. Сетевой каскад: LRCLIB + Яндекс Музыка
+            // 2. Сетевой каскад: LRCLIB (варианты) + Яндекс Музыка + Amalgama / lyrics.ovh
             val yandexId = trackInfo?.realId?.takeIf { !isLocalTrackId(it) }
                 ?: trackId?.takeIf { !isLocalTrackId(it) }
-            repository.fetchTrackLyrics(
+            repository.fetchTrackLyricsVariants(
                 yandexTrackId = yandexId,
                 title = cleanTitle,
                 artist = artist,
@@ -2338,11 +2339,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     }
 
     private val lyricsOffsetByTrack = mutableMapOf<String, Long>()
+    private val lyricsVariantIndexByTrack = mutableMapOf<String, Int>()
 
     fun getLyricsOffsetMs(trackKey: String): Long = lyricsOffsetByTrack[trackKey] ?: 0L
 
     fun setLyricsOffsetMs(trackKey: String, offsetMs: Long) {
-        val clamped = offsetMs.coerceIn(-10_000L, 10_000L)
+        val clamped = offsetMs.coerceIn(-180_000L, 180_000L)
         if (clamped == 0L) {
             lyricsOffsetByTrack.remove(trackKey)
         } else {
@@ -2350,13 +2352,24 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
+    fun getLyricsVariantIndex(trackKey: String): Int = lyricsVariantIndexByTrack[trackKey] ?: 0
+
+    fun setLyricsVariantIndex(trackKey: String, index: Int) {
+        if (index <= 0) {
+            lyricsVariantIndexByTrack.remove(trackKey)
+        } else {
+            lyricsVariantIndexByTrack[trackKey] = index
+        }
+    }
+
     /**
-     * Переводит загруженный текст песни на русский (приоритет: Amalgama → автоперевод)
+     * Переводит загруженный вариант текста песни на русский (приоритет: Amalgama → автоперевод)
      * с сохранением LRC-таймкодов и обновляет кеш в памяти.
      */
     suspend fun translateTrackLyrics(
         lyrics: TrackLyrics,
         trackKey: String,
+        variantIndex: Int,
         artist: String,
         title: String,
     ): TrackLyrics? {
@@ -2365,7 +2378,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             repository.translateLyrics(lyrics, artist = artist, title = title, targetLang = "ru")
         }
         if (translated != null) {
-            lyricsCache[trackKey] = translated
+            val cached = lyricsCache[trackKey]
+            if (cached != null && variantIndex in cached.indices) {
+                val updated = cached.toMutableList()
+                updated[variantIndex] = translated
+                lyricsCache[trackKey] = updated
+            }
         }
         return translated
     }

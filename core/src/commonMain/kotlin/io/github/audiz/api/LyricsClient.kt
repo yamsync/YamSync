@@ -43,9 +43,7 @@ class LyricsClient(
     }
 
     /**
-     * Загружает текст песни из сетевых источников:
-     * 1) LRCLIB + Яндекс Музыка параллельно (приоритет: синхронизированный LRC → Яндекс → LRCLIB),
-     * 2) если не найдено — Amalgama (сразу с литературным переводом) и lyrics.ovh.
+     * Загружает текст песни из сетевых источников (возвращает лучший вариант).
      */
     suspend fun fetchOnlineLyrics(
         yandexTrackId: String?,
@@ -53,7 +51,26 @@ class LyricsClient(
         artist: String,
         album: String? = null,
         durationMs: Long = 0L,
-    ): TrackLyrics? = coroutineScope {
+    ): TrackLyrics? = fetchOnlineLyricsVariants(
+        yandexTrackId = yandexTrackId,
+        title = title,
+        artist = artist,
+        album = album,
+        durationMs = durationMs,
+    ).firstOrNull()
+
+    /**
+     * Загружает варианты текста песни из сетевых источников:
+     * 1) LRCLIB (до 6 вариантов с разными таймкодами) + Яндекс Музыка параллельно,
+     * 2) если не найдено — Amalgama (сразу с литературным переводом) и lyrics.ovh.
+     */
+    suspend fun fetchOnlineLyricsVariants(
+        yandexTrackId: String?,
+        title: String,
+        artist: String,
+        album: String? = null,
+        durationMs: Long = 0L,
+    ): List<TrackLyrics> = coroutineScope {
         val cleanYandexId = yandexTrackId
             ?.takeIf { it.isNotBlank() && !it.startsWith("local:") }
             ?.substringBefore(":")
@@ -61,8 +78,8 @@ class LyricsClient(
 
         val lrcLibDeferred = async {
             if (title.isNotBlank()) {
-                fetchFromLrcLib(title = title, artist = artist, album = album, durationMs = durationMs)
-            } else null
+                fetchVariantsFromLrcLib(title = title, artist = artist, album = album, durationMs = durationMs)
+            } else emptyList()
         }
         val yandexDeferred = async {
             if (cleanYandexId != null && context.getAuthHeader() != null) {
@@ -70,32 +87,32 @@ class LyricsClient(
             } else null
         }
 
-        val lrcLibResult = lrcLibDeferred.await()
-        if (lrcLibResult != null && lrcLibResult.isSynced) {
+        val lrcLibVariants = lrcLibDeferred.await()
+        if (lrcLibVariants.any { it.isSynced }) {
             yandexDeferred.cancel()
-            return@coroutineScope lrcLibResult
+            return@coroutineScope lrcLibVariants
         }
 
         val yandexResult = yandexDeferred.await()
         if (yandexResult != null) {
-            return@coroutineScope yandexResult
+            return@coroutineScope listOf(yandexResult) + lrcLibVariants
         }
 
-        if (lrcLibResult != null) {
-            return@coroutineScope lrcLibResult
+        if (lrcLibVariants.isNotEmpty()) {
+            return@coroutineScope lrcLibVariants
         }
 
         // Запасные источники: Amalgama + lyrics.ovh параллельно
-        if (title.isBlank() || artist.isBlank()) return@coroutineScope null
+        if (title.isBlank() || artist.isBlank()) return@coroutineScope emptyList()
         val amalgamaDeferred = async { fetchFromAmalgama(artist, title) }
         val lyricsOvhDeferred = async { fetchFromLyricsOvh(artist, title) }
 
         val amalgamaResult = amalgamaDeferred.await()
         if (amalgamaResult != null) {
             lyricsOvhDeferred.cancel()
-            return@coroutineScope amalgamaResult
+            return@coroutineScope listOf(amalgamaResult)
         }
-        lyricsOvhDeferred.await()
+        listOfNotNull(lyricsOvhDeferred.await())
     }
 
     private suspend fun fetchFromAmalgama(artist: String, title: String): TrackLyrics? {
@@ -186,28 +203,27 @@ class LyricsClient(
         }
     }
 
-    private suspend fun fetchFromLrcLib(
+    private suspend fun fetchVariantsFromLrcLib(
         title: String,
         artist: String,
         album: String?,
         durationMs: Long,
-    ): TrackLyrics? {
+    ): List<TrackLyrics> {
         val cleanTitle = title.trim()
         val cleanArtist = artist.trim()
         val durationSec = (durationMs / 1000L).takeIf { it > 0L }
+        val primaryArtist = cleanArtist.substringBefore(",").substringBefore(" feat.").substringBefore(" ft.").trim()
 
-        // 1. Точный запрос /api/get
+        // Запрашиваем /api/search, чтобы сразу получить все версии таймкодов одним запросом
+        val searchVariants = queryLrcLibSearchVariants(cleanTitle, primaryArtist, album?.trim(), durationSec)
+        if (searchVariants.isNotEmpty()) return searchVariants
+
+        // Fallback на точный /api/get, если /api/search ничего не вернул
         if (cleanArtist.isNotBlank()) {
             val exact = queryLrcLibGet(cleanTitle, cleanArtist, album?.trim(), durationSec)
-            if (exact != null) return exact
+            if (exact != null) return listOf(exact)
         }
-
-        // 2. Поисковый запрос /api/search (учитывает отличия в написании, альбом и нескольких артистов)
-        val primaryArtist = cleanArtist.substringBefore(",").substringBefore(" feat.").substringBefore(" ft.").trim()
-        val searchResult = queryLrcLibSearch(cleanTitle, primaryArtist, album?.trim(), durationSec)
-        if (searchResult != null) return searchResult
-
-        return null
+        return emptyList()
     }
 
     private suspend fun queryLrcLibGet(
@@ -236,51 +252,74 @@ class LyricsClient(
         }
     }
 
-    private suspend fun queryLrcLibSearch(
+    private suspend fun queryLrcLibSearchVariants(
         title: String,
         artist: String,
         album: String?,
         durationSec: Long?,
-    ): TrackLyrics? {
+    ): List<TrackLyrics> {
         return try {
             val response: HttpResponse = client.get(LRCLIB_SEARCH_URL) {
                 header(HttpHeaders.UserAgent, LRCLIB_USER_AGENT)
                 parameter("track_name", title)
                 if (artist.isNotBlank()) parameter("artist_name", artist)
             }
-            if (response.status != HttpStatusCode.OK) return null
+            if (response.status != HttpStatusCode.OK) return emptyList()
             val entries = json.decodeFromString<List<LrcLibEntry>>(response.bodyAsText())
-            if (entries.isEmpty()) return null
+            if (entries.isEmpty()) return emptyList()
 
             val candidates = entries.filter { !it.instrumental && (!it.syncedLyrics.isNullOrBlank() || !it.plainLyrics.isNullOrBlank()) }
-            if (candidates.isEmpty()) return null
-
-            val durationFiltered = if (durationSec != null) {
-                candidates.filter { entry ->
-                    val d = entry.duration ?: return@filter true
-                    abs(d - durationSec) <= 6.0
-                }.ifEmpty { candidates }
-            } else {
-                candidates
-            }
+            if (candidates.isEmpty()) return emptyList()
 
             // Приоритет: совпадение альбома → валидный синхронизированный текст (в пределах ±10 сек) → ближайшая длительность
-            val best = durationFiltered.sortedWith(
+            val sorted = candidates.sortedWith(
                 compareByDescending<LrcLibEntry> { albumMatchScore(it.albumName, album) }
                     .thenByDescending { !it.syncedLyrics.isNullOrBlank() && isDurationCloseForSync(it.duration, durationSec) }
                     .thenBy { entry ->
                         if (durationSec != null && entry.duration != null) abs(entry.duration - durationSec) else 0.0
                     }
-            ).firstOrNull() ?: return null
+            )
 
-            val allowSynced = isDurationCloseForSync(best.duration, durationSec)
-            best.toTrackLyrics(allowSynced = allowSynced)
+            // Собираем до 6 синхронизированных вариантов с заметно разным стартом вокала (шаг >= 2 сек),
+            // чтобы пользователь мог в 1 клик переключиться на нужную версию таймкодов.
+            val syncedVariants = mutableListOf<TrackLyrics>()
+            val seenStartBuckets = mutableSetOf<Long>()
+            for (entry in sorted) {
+                if (entry.syncedLyrics.isNullOrBlank()) continue
+                if (!isDurationCloseForSync(entry.duration, durationSec)) continue
+                val parsed = entry.toTrackLyrics(allowSynced = true) ?: continue
+                if (!parsed.isSynced || parsed.lines.isEmpty()) continue
+                val firstStartMs = parsed.lines.firstOrNull { it.text.isNotBlank() }?.timeMs ?: parsed.lines.first().timeMs
+                val bucket = firstStartMs / 2_000L
+                if (seenStartBuckets.add(bucket)) {
+                    val startLabel = formatShortTimestamp(firstStartMs)
+                    val albumHint = entry.albumName?.trim()?.takeIf { it.isNotBlank() }?.take(28)
+                    val label = if (albumHint != null) "$startLabel • $albumHint" else "старт $startLabel"
+                    syncedVariants.add(parsed.copy(variantLabel = label))
+                    if (syncedVariants.size >= MAX_LRCLIB_VARIANTS) break
+                }
+            }
+
+            if (syncedVariants.isNotEmpty()) return syncedVariants
+
+            // Если нет подходящих синхронизированных вариантов в пределах ±10 сек — отдаём обычный текст
+            val bestPlain = sorted.firstOrNull()?.toTrackLyrics(allowSynced = false)
+            listOfNotNull(bestPlain)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             CoreLogger.d("LyricsClient", "LRCLIB /api/search ошибка: ${e.message}")
-            null
+            emptyList()
         }
+    }
+
+    private fun formatShortTimestamp(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        val minStr = min.toString().padStart(2, '0')
+        val secStr = sec.toString().padStart(2, '0')
+        return "$minStr:$secStr"
     }
 
     private fun isDurationCloseForSync(entryDurationSec: Double?, trackDurationSec: Long?): Boolean {
@@ -541,6 +580,7 @@ class LyricsClient(
         private const val LRCLIB_GET_URL = "https://lrclib.net/api/get"
         private const val LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
         private const val MAX_SYNC_DURATION_DIFF_SEC = 10.0
+        private const val MAX_LRCLIB_VARIANTS = 6
         private const val LYRICS_OVH_URL = "https://api.lyrics.ovh/v1"
         private const val LYRICS_OVH_TIMEOUT_MS = 4_000L
         private const val GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
