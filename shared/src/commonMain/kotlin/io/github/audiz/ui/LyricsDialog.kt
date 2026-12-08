@@ -63,9 +63,7 @@ internal fun LyricsDialog(
     onDismiss: () -> Unit,
 ) {
     val currentPositionMs = positionProvider()
-    val progress = if (state.durationMs > 0L) {
-        (currentPositionMs.toDouble() / state.durationMs).coerceIn(0.0, 1.0).toFloat()
-    } else 0f
+    val livePlayerState = state.copy(currentPositionMs = currentPositionMs)
 
     val scope = rememberCoroutineScope()
     var variants by remember { mutableStateOf<List<TrackLyrics>>(emptyList()) }
@@ -73,6 +71,8 @@ internal fun LyricsDialog(
     var reloadNonce by remember { mutableIntStateOf(0) }
 
     val trackKey = "${state.trackId.orEmpty()}|${state.trackTitle.trim()}|${state.artistName}"
+    var seekPreview by remember(trackKey) { mutableStateOf<Float?>(null) }
+    val displayPositionMs = seekPreview?.let(livePlayerState::positionAt) ?: currentPositionMs
     var selectedVariantIndex by remember(trackKey) { mutableIntStateOf(getSavedVariantIndex(trackKey)) }
     var showTranslation by remember(trackKey) { mutableStateOf(false) }
     var isTranslating by remember(trackKey) { mutableStateOf(false) }
@@ -393,18 +393,22 @@ internal fun LyricsDialog(
                                 )
                             }
                             Text(
-                                text = formatTime(currentPositionMs),
+                                text = formatTime(displayPositionMs),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                             )
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(2.dp)),
-                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                PlayerSeekBar(
+                                    state = livePlayerState,
+                                    preview = seekPreview,
+                                    onPreviewChange = { seekPreview = it },
+                                    onSeek = onSeek,
+                                    barHeight = 5.dp,
+                                    touchTargetHeight = 20.dp,
+                                    thumbSize = 12.dp,
+                                )
+                            }
                             Text(
                                 text = formatTime(state.durationMs),
                                 style = MaterialTheme.typography.labelSmall,
