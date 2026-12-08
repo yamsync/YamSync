@@ -202,9 +202,9 @@ class LyricsClient(
             if (exact != null) return exact
         }
 
-        // 2. Поисковый запрос /api/search (учитывает отличия в написании и нескольких артистов)
+        // 2. Поисковый запрос /api/search (учитывает отличия в написании, альбом и нескольких артистов)
         val primaryArtist = cleanArtist.substringBefore(",").substringBefore(" feat.").substringBefore(" ft.").trim()
-        val searchResult = queryLrcLibSearch(cleanTitle, primaryArtist, durationSec)
+        val searchResult = queryLrcLibSearch(cleanTitle, primaryArtist, album?.trim(), durationSec)
         if (searchResult != null) return searchResult
 
         return null
@@ -226,7 +226,8 @@ class LyricsClient(
             }
             if (response.status != HttpStatusCode.OK) return null
             val entry = json.decodeFromString<LrcLibEntry>(response.bodyAsText())
-            entry.toTrackLyrics()
+            val allowSynced = isDurationCloseForSync(entry.duration, durationSec)
+            entry.toTrackLyrics(allowSynced = allowSynced)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -238,6 +239,7 @@ class LyricsClient(
     private suspend fun queryLrcLibSearch(
         title: String,
         artist: String,
+        album: String?,
         durationSec: Long?,
     ): TrackLyrics? {
         return try {
@@ -262,15 +264,17 @@ class LyricsClient(
                 candidates
             }
 
-            // Предпочитаем запись с синхронизированным текстом и ближайшей длительностью
+            // Приоритет: совпадение альбома → валидный синхронизированный текст (в пределах ±10 сек) → ближайшая длительность
             val best = durationFiltered.sortedWith(
-                compareByDescending<LrcLibEntry> { !it.syncedLyrics.isNullOrBlank() }
+                compareByDescending<LrcLibEntry> { albumMatchScore(it.albumName, album) }
+                    .thenByDescending { !it.syncedLyrics.isNullOrBlank() && isDurationCloseForSync(it.duration, durationSec) }
                     .thenBy { entry ->
                         if (durationSec != null && entry.duration != null) abs(entry.duration - durationSec) else 0.0
                     }
-            ).firstOrNull()
+            ).firstOrNull() ?: return null
 
-            best?.toTrackLyrics()
+            val allowSynced = isDurationCloseForSync(best.duration, durationSec)
+            best.toTrackLyrics(allowSynced = allowSynced)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -279,10 +283,23 @@ class LyricsClient(
         }
     }
 
-    private fun LrcLibEntry.toTrackLyrics(): TrackLyrics? {
+    private fun isDurationCloseForSync(entryDurationSec: Double?, trackDurationSec: Long?): Boolean {
+        if (entryDurationSec == null || trackDurationSec == null || trackDurationSec <= 0L) return true
+        return abs(entryDurationSec - trackDurationSec) <= MAX_SYNC_DURATION_DIFF_SEC
+    }
+
+    private fun albumMatchScore(entryAlbum: String?, expectedAlbum: String?): Int {
+        val cleanExpected = expectedAlbum?.trim()?.takeIf { it.isNotBlank() } ?: return 0
+        val cleanEntry = entryAlbum?.trim()?.takeIf { it.isNotBlank() } ?: return 0
+        if (cleanEntry.equals(cleanExpected, ignoreCase = true)) return 2
+        if (cleanEntry.contains(cleanExpected, ignoreCase = true) || cleanExpected.contains(cleanEntry, ignoreCase = true)) return 1
+        return 0
+    }
+
+    private fun LrcLibEntry.toTrackLyrics(allowSynced: Boolean = true): TrackLyrics? {
         if (instrumental) return null
         val synced = syncedLyrics?.trim()?.takeIf { it.isNotBlank() }
-        if (synced != null) {
+        if (allowSynced && synced != null) {
             val lines = LrcParser.parse(synced)
             if (lines.isNotEmpty()) {
                 return TrackLyrics(
@@ -293,7 +310,9 @@ class LyricsClient(
                 )
             }
         }
-        val plain = plainLyrics?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val plain = plainLyrics?.trim()?.takeIf { it.isNotBlank() }
+            ?: synced?.let { LrcParser.toPlainText(LrcParser.parse(it)).takeIf(String::isNotBlank) }
+            ?: return null
         return TrackLyrics(
             lines = emptyList(),
             plainText = plain,
@@ -521,6 +540,7 @@ class LyricsClient(
     companion object {
         private const val LRCLIB_GET_URL = "https://lrclib.net/api/get"
         private const val LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
+        private const val MAX_SYNC_DURATION_DIFF_SEC = 10.0
         private const val LYRICS_OVH_URL = "https://api.lyrics.ovh/v1"
         private const val LYRICS_OVH_TIMEOUT_MS = 4_000L
         private const val GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
