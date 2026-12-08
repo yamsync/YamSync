@@ -27,14 +27,15 @@ object AudioMetadataTagger {
 
         return try {
             when {
-                ext == "mp3" || isMp3Header(audioBytes) -> {
-                    embedId3v2(audioBytes, title, artist, album, year, coverBytes)
+                isMp4Header(audioBytes) -> {
+                    // MP4-контейнер (включая aac-mp4 и flac-mp4 независимо от расширения файла)
+                    embedM4a(audioBytes, title, artist, album, year, coverBytes)
                 }
-                ext == "flac" || isFlacHeader(audioBytes) -> {
+                isFlacHeader(audioBytes) || ext == "flac" -> {
                     embedFlac(audioBytes, title, artist, album, year, coverBytes)
                 }
-                (ext in setOf("m4a", "mp4", "aac")) && isMp4Header(audioBytes) -> {
-                    embedM4a(audioBytes, title, artist, album, year, coverBytes)
+                ext == "mp3" || isMp3Header(audioBytes) -> {
+                    embedId3v2(audioBytes, title, artist, album, year, coverBytes)
                 }
                 ext == "aac" -> {
                     // Raw ADTS AAC поток поддерживает добавление ID3v2 в начало файла

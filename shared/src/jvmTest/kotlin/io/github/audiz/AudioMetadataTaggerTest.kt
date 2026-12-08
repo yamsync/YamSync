@@ -116,6 +116,44 @@ class AudioMetadataTaggerTest {
     }
 
     @Test
+    fun testFlacInMp4ContainerTagAndCoverEmbedding() {
+        // Минимальный валидный MP4-контейнер (ftyp + moov + mdat), сохранённый с расширением .flac (flac-mp4)
+        val ftyp = byteArrayOf(
+            0x00, 0x00, 0x00, 0x10,
+            'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
+            'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
+            0x00, 0x00, 0x02, 0x00
+        )
+        val moov = byteArrayOf(
+            0x00, 0x00, 0x00, 0x08,
+            'm'.code.toByte(), 'o'.code.toByte(), 'o'.code.toByte(), 'v'.code.toByte()
+        )
+        val mdat = byteArrayOf(
+            0x00, 0x00, 0x00, 0x0C,
+            'm'.code.toByte(), 'd'.code.toByte(), 'a'.code.toByte(), 't'.code.toByte(),
+            0x01, 0x02, 0x03, 0x04
+        )
+        val flacMp4 = ftyp + moov + mdat
+
+        val tagged = AudioMetadataTagger.embedMetadata(
+            audioBytes = flacMp4,
+            extension = "flac",
+            title = "Hi-Res Track",
+            artist = "Hi-Res Artist",
+            album = "Hi-Res Album",
+            year = "2025",
+            coverBytes = fakeJpeg
+        )
+
+        assertTrue(tagged.size > flacMp4.size, "flac-mp4 container must receive MP4 metadata atoms")
+        // Заголовок ftyp должен остаться нетронутым (без ID3v2 в начале)
+        assertEquals('f'.code.toByte(), tagged[4])
+        assertEquals('t'.code.toByte(), tagged[5])
+        assertEquals('y'.code.toByte(), tagged[6])
+        assertEquals('p'.code.toByte(), tagged[7])
+    }
+
+    @Test
     fun testCorruptDataFallback() {
         val corruptedBytes = byteArrayOf(0x01, 0x02, 0x03)
         val result = AudioMetadataTagger.embedMetadata(

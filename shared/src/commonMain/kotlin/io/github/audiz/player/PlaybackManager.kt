@@ -614,6 +614,7 @@ class PlaybackManager(
             transitionLead.cancel()
         }
         isFallbackDownloading = false
+        hasAttemptedLqFallback = false
         wasInterruptedBySystem = false
         progressJob?.cancel()
         val effectiveCrossfade = if (crossfadeMs > 0L) {
@@ -1129,6 +1130,7 @@ class PlaybackManager(
     }
 
     private var isFallbackDownloading = false
+    private var hasAttemptedLqFallback = false
 
     private suspend fun handlePlaybackError(errorMsg: String) {
         println("PlaybackManager: ⚠️ Ошибка воспроизведения: $errorMsg (trackId=$trackId, currentPlayingFilePath=$currentPlayingFilePath)")
@@ -1188,6 +1190,14 @@ class PlaybackManager(
             } finally {
                 isFallbackDownloading = false
             }
+        }
+
+        if (isCurrentTrackHQ && currentId != null && !currentId.startsWith("local:") && !hasAttemptedLqFallback) {
+            hasAttemptedLqFallback = true
+            isCurrentTrackHQ = false
+            println("PlaybackManager: ♻️ Ошибка воспроизведения HQ -> страховочный fallback на LQ для $currentTitle ($currentId)")
+            playTrackForceLQ(currentId, currentTitle, currentArtist, source = TrackPlaySource.PLAY)
+            return
         }
 
         isNextLoading = false

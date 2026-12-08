@@ -6,53 +6,89 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.media.AudioAttributes
+import android.media.AudioAttributes as PlatformAudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.MediaPlayer
 import android.media.audiofx.Equalizer as AndroidEqualizer
 import android.media.audiofx.Visualizer
+import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.common.audio.ToInt16PcmAudioProcessor
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.extractor.DefaultExtractorsFactory
 import io.github.audiz.dsp.AudioVisualizer
 import io.github.audiz.dsp.EqualizerEngine
 import io.github.audiz.dsp.SpectrumBands
+import io.github.audiz.dsp.VisualizerConstants
+import io.github.audiz.stream.AndroidStreamDataSource
+import io.github.audiz.stream.AndroidStreamSession
+import io.github.audiz.stream.LocalStreamProxy
 import io.github.audiz.util.AppLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.hypot
 import kotlin.math.log10
 import kotlin.math.roundToInt
-import io.github.audiz.stream.AndroidStreamMediaDataSource
-import io.github.audiz.stream.LocalStreamProxy
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import io.github.audiz.dsp.VisualizerConstants
 
+@OptIn(UnstableApi::class)
 actual class AudioPlayer actual constructor() {
 
-    private var mediaPlayer: MediaPlayer? = null
-    private var fadingMediaPlayer: MediaPlayer? = null
-    @Volatile private var preparingMediaPlayer: MediaPlayer? = null
-    @Volatile private var preparingMediaDataSource: AndroidStreamMediaDataSource? = null
-    @Volatile private var currentMediaDataSource: AndroidStreamMediaDataSource? = null
-    @Volatile private var fadingMediaDataSource: AndroidStreamMediaDataSource? = null
-    @Volatile private var preparingSessionId: Long = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val playerScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+
+    private var activePlayer: ExoPlayer? = null
+    private var fadingPlayer: ExoPlayer? = null
+    private var preparingPlayer: ExoPlayer? = null
+
+    private var activeStreamSession: AndroidStreamSession? = null
+    private var fadingStreamSession: AndroidStreamSession? = null
+    private var preparingStreamSession: AndroidStreamSession? = null
+
     @Volatile private var currentSessionId: Long = 0L
+    @Volatile private var cachedIsPlaying: Boolean = false
+    @Volatile private var cachedDurationMs: Long = 0L
+    @Volatile private var cachedPositionMs: Long = 0L
+    @Volatile private var currentVolume: Float = 1f
+
     private var prepareTimeoutJob: Job? = null
     private var crossfadeJob: Job? = null
     private var visualizer: Visualizer? = null
     private var equalizer: AndroidEqualizer? = null
     // Эквалайзер уходящего при кроссфейде плеера: живёт, пока тот доигрывает, чтобы тембр не менялся
     private var fadingEqualizer: AndroidEqualizer? = null
-    private val playerScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+
+    private var onCompletionListener: (() -> Unit)? = null
+    private var onInterruptionListener: ((shouldPause: Boolean, canResume: Boolean) -> Unit)? = null
+    private var onErrorListener: ((String) -> Unit)? = null
+    private var onPlaybackStartedListener: (() -> Unit)? = null
+    private var onNearEndListener: (() -> Unit)? = null
+
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var isNoisyReceiverRegistered = false
 
     init {
         playerScope.launch {
@@ -65,22 +101,22 @@ actual class AudioPlayer actual constructor() {
                 if (!enabled) {
                     releaseVisualizer()
                 } else if (visualizer == null && isPlaying()) {
-                    val sessionId = mediaPlayer?.audioSessionId ?: 0
-                    if (sessionId > 0) setupVisualizer(sessionId)
+                    val sessionId = activePlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+                    if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+                        setupVisualizer(sessionId)
+                    }
                 }
             }
         }
     }
 
-    private var tempFile: File? = null
-    private var oldTempFile: File? = null
-    private var onCompletionListener: (() -> Unit)? = null
-    private var onInterruptionListener: ((shouldPause: Boolean, canResume: Boolean) -> Unit)? = null
-    private var onErrorListener: ((String) -> Unit)? = null
-    private var onPlaybackStartedListener: (() -> Unit)? = null
-
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private var isNoisyReceiverRegistered = false
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
+        }
+    }
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -121,9 +157,9 @@ actual class AudioPlayer actual constructor() {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return true
 
         val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val playbackAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            val playbackAttributes = PlatformAudioAttributes.Builder()
+                .setUsage(PlatformAudioAttributes.USAGE_MEDIA)
+                .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC)
                 .build()
             val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(playbackAttributes)
@@ -183,25 +219,43 @@ actual class AudioPlayer actual constructor() {
         }
     }
 
-    private fun attachCompletion(player: MediaPlayer) {
-        player.setOnCompletionListener {
-            if (mediaPlayer === player) {
-                try {
-                    fadingMediaPlayer?.stop()
-                    fadingMediaPlayer?.release()
-                } catch (_: Exception) {}
-                fadingMediaPlayer = null
-                releaseFadingEqualizer()
-                oldTempFile?.delete()
-                oldTempFile = null
-
-                abandonAudioFocus()
-                unregisterNoisyReceiver()
-                releaseVisualizer()
-                releaseEqualizer()
-                onCompletionListener?.invoke()
+    private fun createExoPlayer(): ExoPlayer {
+        val context = AppContextHolder.appContext
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                // Приводим 24-bit / 32-bit PCM (например, Hi-Res FLAC-in-MP4) к 16-bit PCM,
+                // чтобы AudioTrack, Equalizer и Visualizer стабильно работали на всех Android-устройствах.
+                return DefaultAudioSink.Builder(context)
+                    .setAudioProcessors(arrayOf(ToInt16PcmAudioProcessor()))
+                    .setEnableFloatOutput(false)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
             }
-        }
+        }.setEnableDecoderFallback(true)
+
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        return ExoPlayer.Builder(context, renderersFactory)
+            .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ false)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+    }
+
+    private fun releasePlayerSafely(player: ExoPlayer?) {
+        if (player == null) return
+        try {
+            player.stop()
+        } catch (_: Exception) {}
+        try {
+            player.release()
+        } catch (_: Exception) {}
     }
 
     private fun prepareForNewPlayback(crossfadeMs: Long): Long {
@@ -209,79 +263,67 @@ actual class AudioPlayer actual constructor() {
         prepareTimeoutJob?.cancel()
         prepareTimeoutJob = null
 
-        val oldPreparing = preparingMediaPlayer
-        preparingMediaPlayer = null
-        val oldPreparingDs = preparingMediaDataSource
-        preparingMediaDataSource = null
-        preparingSessionId = 0L
-        if (oldPreparing != null) {
-            try {
-                oldPreparing.reset()
-                oldPreparing.release()
-            } catch (_: Exception) {}
-        }
-        oldPreparingDs?.close()
+        val oldPreparing = preparingPlayer
+        preparingPlayer = null
+        val oldPreparingSession = preparingStreamSession
+        preparingStreamSession = null
+        releasePlayerSafely(oldPreparing)
+        oldPreparingSession?.close()
+
+        crossfadeJob?.cancel()
+        crossfadeJob = null
 
         if (crossfadeMs <= 0L) {
-            crossfadeJob?.cancel()
-            crossfadeJob = null
-
-            try {
-                fadingMediaPlayer?.stop()
-                fadingMediaPlayer?.release()
-            } catch (_: Exception) {}
-            fadingMediaPlayer = null
+            releasePlayerSafely(fadingPlayer)
+            fadingPlayer = null
             releaseFadingEqualizer()
-            fadingMediaDataSource?.close()
-            fadingMediaDataSource = null
+            fadingStreamSession?.close()
+            fadingStreamSession = null
 
-            try {
-                mediaPlayer?.stop()
-                mediaPlayer?.release()
-            } catch (_: Exception) {}
-            mediaPlayer = null
-            currentMediaDataSource?.close()
-            currentMediaDataSource = null
+            releasePlayerSafely(activePlayer)
+            activePlayer = null
+            activeStreamSession?.close()
+            activeStreamSession = null
+            releaseVisualizer()
+            releaseEqualizer()
 
-            oldTempFile?.delete()
-            oldTempFile = null
-            tempFile?.delete()
-            tempFile = null
+            cachedIsPlaying = false
+            cachedDurationMs = 0L
+            cachedPositionMs = 0L
         } else {
-            crossfadeJob?.cancel()
-            crossfadeJob = null
-
-            try {
-                fadingMediaPlayer?.stop()
-                fadingMediaPlayer?.release()
-            } catch (_: Exception) {}
-            fadingMediaPlayer = null
+            releasePlayerSafely(fadingPlayer)
+            fadingPlayer = null
             releaseFadingEqualizer()
-            fadingMediaDataSource?.close()
-            fadingMediaDataSource = currentMediaDataSource
-            currentMediaDataSource = null
-
-            oldTempFile?.delete()
-            oldTempFile = null
+            fadingStreamSession?.close()
+            fadingStreamSession = null
         }
+
         return newSessionId
     }
 
-    private fun startCrossfade(newPlayer: MediaPlayer, crossfadeMs: Long) {
+    private fun startCrossfade(newPlayer: ExoPlayer, newStreamSession: AndroidStreamSession?, crossfadeMs: Long) {
         crossfadeJob?.cancel()
-        val outgoing = fadingMediaPlayer ?: mediaPlayer
-        val canCrossfade = outgoing != null && outgoing !== newPlayer && (try { outgoing.isPlaying } catch (_: Exception) { false }) && crossfadeMs > 0L
+        val outgoing = activePlayer
+        val outgoingSession = activeStreamSession
+        val canCrossfade = outgoing != null &&
+                outgoing !== newPlayer &&
+                (try { outgoing.isPlaying } catch (_: Exception) { false }) &&
+                crossfadeMs > 0L
 
         if (canCrossfade && outgoing != null) {
-            fadingMediaPlayer = outgoing
-            mediaPlayer = newPlayer
+            fadingPlayer = outgoing
+            fadingStreamSession = outgoingSession
+            activePlayer = newPlayer
+            activeStreamSession = newStreamSession
 
-            setupVisualizer(newPlayer.audioSessionId)
-            // Эквалайзер уходящего трека остаётся с ним до конца кроссфейда
-            releaseFadingEqualizer()
-            fadingEqualizer = equalizer
-            equalizer = null
-            setupEqualizer(newPlayer.audioSessionId)
+            val newAudioSessionId = newPlayer.audioSessionId
+            if (newAudioSessionId != C.AUDIO_SESSION_ID_UNSET && newAudioSessionId > 0) {
+                setupVisualizer(newAudioSessionId)
+                releaseFadingEqualizer()
+                fadingEqualizer = equalizer
+                equalizer = null
+                setupEqualizer(newAudioSessionId)
+            }
 
             val stepIntervalMs = 40L
             val steps = (crossfadeMs / stepIntervalMs).toInt().coerceAtLeast(1)
@@ -293,185 +335,262 @@ actual class AudioPlayer actual constructor() {
                     val outFactor = kotlin.math.cos(t * (kotlin.math.PI / 2)).toFloat().coerceIn(0f, 1f)
                     val inFactor = kotlin.math.sin(t * (kotlin.math.PI / 2)).toFloat().coerceIn(0f, 1f)
 
-                    // Равномощный кроссфейд применяется к итоговому усилению: если пропустить
-                    // коэффициенты через кубическую кривую громкости, середина перехода проседает на ~6 дБ
                     val baseGain = volumeToGain(currentVolume)
                     val outGain = baseGain * outFactor
                     val inGain = baseGain * inFactor
 
-                    try { fadingMediaPlayer?.setVolume(outGain, outGain) } catch (_: Exception) {}
-                    try { newPlayer.setVolume(inGain, inGain) } catch (_: Exception) {}
+                    try { fadingPlayer?.volume = outGain } catch (_: Exception) {}
+                    try { newPlayer.volume = inGain } catch (_: Exception) {}
                 }
 
-                try {
-                    fadingMediaPlayer?.stop()
-                    fadingMediaPlayer?.release()
-                } catch (e: Exception) { if (e is CancellationException) throw e }
-                fadingMediaPlayer = null
+                releasePlayerSafely(fadingPlayer)
+                fadingPlayer = null
                 releaseFadingEqualizer()
-                fadingMediaDataSource?.close()
-                fadingMediaDataSource = null
-                oldTempFile?.delete()
-                oldTempFile = null
+                fadingStreamSession?.close()
+                fadingStreamSession = null
 
                 val finalGain = volumeToGain(currentVolume)
-                try { newPlayer.setVolume(finalGain, finalGain) } catch (_: Exception) {}
+                try { newPlayer.volume = finalGain } catch (_: Exception) {}
             }
         } else {
-            try {
-                outgoing?.stop()
-                outgoing?.release()
-            } catch (_: Exception) {}
-            fadingMediaPlayer = null
+            if (outgoing !== newPlayer) {
+                releasePlayerSafely(outgoing)
+                outgoingSession?.close()
+            }
+            releasePlayerSafely(fadingPlayer)
+            fadingPlayer = null
             releaseFadingEqualizer()
-            fadingMediaDataSource?.close()
-            fadingMediaDataSource = null
-            oldTempFile?.delete()
-            oldTempFile = null
+            fadingStreamSession?.close()
+            fadingStreamSession = null
 
-            mediaPlayer = newPlayer
+            activePlayer = newPlayer
+            activeStreamSession = newStreamSession
             val gain = volumeToGain(currentVolume)
-            newPlayer.setVolume(gain, gain)
-            setupVisualizer(newPlayer.audioSessionId)
-            setupEqualizer(newPlayer.audioSessionId)
+            try { newPlayer.volume = gain } catch (_: Exception) {}
+
+            val newAudioSessionId = newPlayer.audioSessionId
+            if (newAudioSessionId != C.AUDIO_SESSION_ID_UNSET && newAudioSessionId > 0) {
+                setupVisualizer(newAudioSessionId)
+                setupEqualizer(newAudioSessionId)
+            }
+        }
+    }
+
+    private fun startMediaSource(
+        mediaSource: MediaSource,
+        streamSession: AndroidStreamSession?,
+        crossfadeMs: Long,
+        sourceLabel: String,
+        timeoutMs: Long = 12000L
+    ) {
+        val sessionId = prepareForNewPlayback(crossfadeMs)
+        try {
+            val newPlayer = createExoPlayer()
+            preparingPlayer = newPlayer
+            preparingStreamSession = streamSession
+
+            val wasPlaying = try { activePlayer?.isPlaying == true } catch (_: Exception) { false }
+            newPlayer.volume = if (crossfadeMs > 0L && wasPlaying) 0f else volumeToGain(currentVolume)
+
+            var hasNotifiedStarted = false
+
+            newPlayer.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (sessionId != currentSessionId) {
+                        if (preparingPlayer === newPlayer) {
+                            preparingPlayer = null
+                            preparingStreamSession = null
+                        }
+                        releasePlayerSafely(newPlayer)
+                        streamSession?.close()
+                        return
+                    }
+
+                    when (playbackState) {
+                        Player.STATE_READY -> {
+                            prepareTimeoutJob?.cancel()
+                            prepareTimeoutJob = null
+
+                            val dur = newPlayer.duration
+                            if (dur != C.TIME_UNSET && dur > 0L) {
+                                cachedDurationMs = dur
+                            }
+
+                            if (!hasNotifiedStarted) {
+                                hasNotifiedStarted = true
+                                if (preparingPlayer === newPlayer) {
+                                    preparingPlayer = null
+                                }
+                                if (preparingStreamSession === streamSession) {
+                                    preparingStreamSession = null
+                                }
+
+                                requestAudioFocus()
+                                registerNoisyReceiver()
+                                startCrossfade(newPlayer, streamSession, crossfadeMs)
+                                cachedIsPlaying = newPlayer.playWhenReady
+                                onPlaybackStartedListener?.invoke()
+                            }
+                        }
+
+                        Player.STATE_ENDED -> {
+                            if (activePlayer === newPlayer) {
+                                cachedIsPlaying = false
+                                releasePlayerSafely(fadingPlayer)
+                                fadingPlayer = null
+                                releaseFadingEqualizer()
+                                fadingStreamSession?.close()
+                                fadingStreamSession = null
+
+                                abandonAudioFocus()
+                                unregisterNoisyReceiver()
+                                releaseVisualizer()
+                                releaseEqualizer()
+                                onCompletionListener?.invoke()
+                            }
+                        }
+
+                        else -> Unit
+                    }
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (activePlayer === newPlayer) {
+                        cachedIsPlaying = isPlaying
+                    }
+                }
+
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    if (activePlayer === newPlayer && audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+                        setupVisualizer(audioSessionId)
+                        setupEqualizer(audioSessionId)
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    val causeMsg = error.cause?.message ?: error.message ?: "unknown"
+                    AppLogger.e(
+                        "AudioPlayer",
+                        "Ошибка ExoPlayer ($sourceLabel, сессия=$sessionId, code=${error.errorCodeName}): $causeMsg",
+                        error
+                    )
+                    prepareTimeoutJob?.cancel()
+                    prepareTimeoutJob = null
+
+                    if (preparingPlayer === newPlayer) {
+                        preparingPlayer = null
+                    }
+                    if (preparingStreamSession === streamSession) {
+                        preparingStreamSession = null
+                    }
+                    if (activePlayer === newPlayer) {
+                        activePlayer = null
+                        activeStreamSession = null
+                        cachedIsPlaying = false
+                        releaseVisualizer()
+                        releaseEqualizer()
+                    }
+                    releasePlayerSafely(newPlayer)
+                    streamSession?.close()
+
+                    if (sessionId == currentSessionId) {
+                        val userMsg = if (causeMsg.contains("EACCES") || causeMsg.contains("Permission denied", ignoreCase = true)) {
+                            "Ошибка доступа к файлу: нет разрешения на чтение хранилища. Предоставьте доступ в настройках устройства."
+                        } else {
+                            "Ошибка декодирования или загрузки ($sourceLabel, ${error.errorCodeName}): $causeMsg"
+                        }
+                        onErrorListener?.invoke(userMsg)
+                    }
+                }
+            })
+
+            if (timeoutMs > 0L) {
+                prepareTimeoutJob = playerScope.launch {
+                    delay(timeoutMs)
+                    if (sessionId == currentSessionId && preparingPlayer === newPlayer) {
+                        AppLogger.w("AudioPlayer", "Таймаут буферизации ExoPlayer для сессии $sessionId ($sourceLabel)")
+                        preparingPlayer = null
+                        preparingStreamSession = null
+                        releasePlayerSafely(newPlayer)
+                        streamSession?.close()
+                        onErrorListener?.invoke("Таймаут буферизации аудиопотока")
+                    }
+                }
+            }
+
+            newPlayer.setMediaSource(mediaSource)
+            newPlayer.playWhenReady = true
+            newPlayer.prepare()
+        } catch (e: Exception) {
+            AppLogger.e("AudioPlayer", "Ошибка запуска ExoPlayer ($sourceLabel): ${e.message}", e)
+            streamSession?.close()
+            if (sessionId == currentSessionId) {
+                preparingPlayer = null
+                preparingStreamSession = null
+                onErrorListener?.invoke("Не удалось инициализировать аудиоплеер: ${e.message}")
+            }
         }
     }
 
     actual fun playFromBytes(bytes: ByteArray) = playFromBytes(bytes, 0L)
 
     actual fun playFromBytes(bytes: ByteArray, crossfadeMs: Long) {
-        val sessionId = prepareForNewPlayback(crossfadeMs)
-        try {
-            val ext = when {
-                bytes.size >= 8 && bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
-                        bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte() -> ".m4a"
-                bytes.size >= 4 && bytes[0] == 'f'.code.toByte() && bytes[1] == 'L'.code.toByte() &&
-                        bytes[2] == 'a'.code.toByte() && bytes[3] == 'C'.code.toByte() -> ".flac"
-                else -> ".mp3"
-            }
-            val tmp = File.createTempFile("yandex_audio_", ext).apply {
-                setReadable(true, true)
-                setWritable(true, true)
-            }
-            tmp.deleteOnExit()
-            FileOutputStream(tmp).use { it.write(bytes) }
-            oldTempFile?.delete()
-            oldTempFile = tempFile
-            tempFile = tmp
-
-            requestAudioFocus()
-            registerNoisyReceiver()
-
-            val newPlayer = MediaPlayer().apply {
-                setDataSource(tmp.absolutePath)
-                try {
-                    setWakeMode(AppContextHolder.appContext, PowerManager.PARTIAL_WAKE_LOCK)
-                } catch (e: Exception) {
-                    AppLogger.e("AudioPlayer", "Не удалось установить WakeMode: ${e.message}", e)
-                }
-                attachCompletion(this)
-                setOnErrorListener { mp, what, extra ->
-                    AppLogger.e("AudioPlayer", "Ошибка воспроизведения байтов ($what, $extra)")
-                    if (sessionId == currentSessionId) {
-                        try { mp.reset(); mp.release() } catch (_: Exception) {}
-                        onErrorListener?.invoke("Ошибка воспроизведения аудио ($what, $extra)")
-                    } else {
-                        try { mp.reset(); mp.release() } catch (_: Exception) {}
-                    }
-                    true
-                }
-                prepare()
-                val wasPlaying = try { mediaPlayer?.isPlaying == true } catch (_: Exception) { false }
-                if (crossfadeMs > 0L && wasPlaying) {
-                    setVolume(0f, 0f)
-                } else {
-                    val gain = volumeToGain(currentVolume)
-                    setVolume(gain, gain)
-                }
-                start()
-            }
-            startCrossfade(newPlayer, crossfadeMs)
-            onPlaybackStartedListener?.invoke()
-        } catch (e: Exception) {
-            AppLogger.e("AudioPlayerAndroid", "Ошибка воспроизведения из bytes: ${e.message}")
-            if (sessionId == currentSessionId) {
-                onErrorListener?.invoke("Ошибка воспроизведения аудио: ${e.message}")
-            }
+        runOnMain {
+            val factory = DataSource.Factory { ByteArrayDataSource(bytes) }
+            val mediaSource = ProgressiveMediaSource.Factory(factory, DefaultExtractorsFactory())
+                .createMediaSource(MediaItem.fromUri(Uri.parse("memory://audio")))
+            startMediaSource(
+                mediaSource = mediaSource,
+                streamSession = null,
+                crossfadeMs = crossfadeMs,
+                sourceLabel = "bytes",
+                timeoutMs = 10000L
+            )
         }
     }
 
     actual fun playFromFile(filePath: String) = playFromFile(filePath, 0L)
 
     actual fun playFromFile(filePath: String, crossfadeMs: Long) {
-        val sessionId = prepareForNewPlayback(crossfadeMs)
-        try {
-            requestAudioFocus()
-            registerNoisyReceiver()
-
+        runOnMain {
             val cleanPath = filePath.trim().removePrefix("local:").removePrefix("file://")
             val resolvedPath = resolveLocalPath(cleanPath)
             val file = File(resolvedPath)
 
-            val newPlayer = MediaPlayer().apply {
-                if (file.exists()) {
-                    java.io.FileInputStream(file).use { fis ->
-                        setDataSource(fis.fd, 0L, file.length())
-                    }
-                } else {
-                    setDataSource(resolvedPath)
+            if (!file.exists()) {
+                val sessionId = prepareForNewPlayback(0L)
+                if (sessionId == currentSessionId) {
+                    onErrorListener?.invoke("Локальный файл не найден: $resolvedPath")
                 }
-                try {
-                    setWakeMode(AppContextHolder.appContext, PowerManager.PARTIAL_WAKE_LOCK)
-                } catch (e: Exception) {
-                    AppLogger.e("AudioPlayer", "Не удалось установить WakeMode: ${e.message}", e)
-                }
-                attachCompletion(this)
-                setOnErrorListener { mp, what, extra ->
-                    AppLogger.e("AudioPlayer", "Ошибка воспроизведения файла ($what, $extra)")
-                    if (sessionId == currentSessionId) {
-                        try { mp.reset(); mp.release() } catch (_: Exception) {}
-                        onErrorListener?.invoke("Ошибка воспроизведения файла ($what, $extra)")
-                    } else {
-                        try { mp.reset(); mp.release() } catch (_: Exception) {}
-                    }
-                    true
-                }
-                prepare()
-                val wasPlaying = try { mediaPlayer?.isPlaying == true } catch (_: Exception) { false }
-                if (crossfadeMs > 0L && wasPlaying) {
-                    setVolume(0f, 0f)
-                } else {
-                    val gain = volumeToGain(currentVolume)
-                    setVolume(gain, gain)
-                }
-                start()
+                return@runOnMain
             }
-            startCrossfade(newPlayer, crossfadeMs)
-            onPlaybackStartedListener?.invoke()
-        } catch (e: Exception) {
-            AppLogger.e("AudioPlayerAndroid", "Ошибка воспроизведения файла: ${e.message}")
-            if (sessionId == currentSessionId) {
-                val msg = e.message ?: ""
-                val errorMsg = if (msg.contains("EACCES") || msg.contains("Permission denied", ignoreCase = true)) {
-                    "Ошибка доступа к файлу: нет разрешения на чтение хранилища. Предоставьте доступ в настройках устройства."
-                } else {
-                    "Ошибка воспроизведения файла: ${e.message}"
+            if (!file.canRead()) {
+                val sessionId = prepareForNewPlayback(0L)
+                if (sessionId == currentSessionId) {
+                    onErrorListener?.invoke("Ошибка доступа к файлу: нет разрешения на чтение хранилища. Предоставьте доступ в настройках устройства.")
                 }
-                onErrorListener?.invoke(errorMsg)
+                return@runOnMain
             }
+
+            val context = AppContextHolder.appContext
+            val dataSourceFactory = DefaultDataSource.Factory(context)
+            val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory, DefaultExtractorsFactory())
+                .createMediaSource(MediaItem.fromUri(Uri.fromFile(file)))
+
+            startMediaSource(
+                mediaSource = mediaSource,
+                streamSession = null,
+                crossfadeMs = crossfadeMs,
+                sourceLabel = "file",
+                timeoutMs = 10000L
+            )
         }
     }
 
     actual fun playFromUrl(url: String) = playFromUrl(url, 0L)
 
     actual fun playFromUrl(url: String, crossfadeMs: Long) {
-        val sessionId = prepareForNewPlayback(crossfadeMs)
-        try {
-            val newPlayer = MediaPlayer()
-            preparingMediaPlayer = newPlayer
-            preparingSessionId = sessionId
-
-            var mediaDataSource: AndroidStreamMediaDataSource? = null
+        runOnMain {
             if (url.startsWith("yamusic-stream://")) {
                 val queryParams = parseQueryParams(url)
                 val trackIdWithExt = url.substringAfter("yamusic-stream://stream/").substringBefore("?")
@@ -480,112 +599,40 @@ actual class AudioPlayer actual constructor() {
                 val title = queryParams["title"] ?: ""
                 val artist = queryParams["artist"] ?: ""
 
-                val ds = LocalStreamProxy.createMediaDataSource(trackId, quality, title, artist)
-                if (ds != null) {
-                    mediaDataSource = ds
-                    preparingMediaDataSource = ds
-                    newPlayer.setDataSource(ds)
-                } else {
-                    newPlayer.setDataSource(url)
+                val streamSession = LocalStreamProxy.createStreamSession(trackId, quality, title, artist)
+                if (streamSession == null) {
+                    val sessionId = prepareForNewPlayback(0L)
+                    if (sessionId == currentSessionId) {
+                        onErrorListener?.invoke("Потоковый прокси не инициализирован")
+                    }
+                    return@runOnMain
                 }
+
+                val mediaSource = ProgressiveMediaSource.Factory(
+                    AndroidStreamDataSource.Factory(streamSession),
+                    DefaultExtractorsFactory()
+                ).createMediaSource(MediaItem.fromUri(Uri.parse(url)))
+
+                startMediaSource(
+                    mediaSource = mediaSource,
+                    streamSession = streamSession,
+                    crossfadeMs = crossfadeMs,
+                    sourceLabel = "stream",
+                    timeoutMs = 12000L
+                )
             } else {
-                newPlayer.setDataSource(url)
-            }
+                val context = AppContextHolder.appContext
+                val dataSourceFactory = DefaultDataSource.Factory(context)
+                val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory, DefaultExtractorsFactory())
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(url)))
 
-            try {
-                newPlayer.setWakeMode(AppContextHolder.appContext, PowerManager.PARTIAL_WAKE_LOCK)
-            } catch (e: Exception) {
-                AppLogger.e("AudioPlayer", "Не удалось установить WakeMode: ${e.message}", e)
-            }
-            attachCompletion(newPlayer)
-
-            newPlayer.setOnErrorListener { mp, what, extra ->
-                AppLogger.e("AudioPlayer", "Ошибка MediaPlayer для сессии $sessionId (what=$what, extra=$extra)")
-                prepareTimeoutJob?.cancel()
-                prepareTimeoutJob = null
-                mediaDataSource?.close()
-                if (sessionId == currentSessionId) {
-                    if (preparingMediaPlayer === mp) {
-                        preparingMediaPlayer = null
-                    }
-                    if (preparingMediaDataSource === mediaDataSource) {
-                        preparingMediaDataSource = null
-                    }
-                    try { mp.reset(); mp.release() } catch (_: Exception) {}
-                    onErrorListener?.invoke("Ошибка декодирования или загрузки потока ($what, $extra)")
-                } else {
-                    try { mp.reset(); mp.release() } catch (_: Exception) {}
-                }
-                true
-            }
-
-            newPlayer.setOnPreparedListener { mp ->
-                prepareTimeoutJob?.cancel()
-                prepareTimeoutJob = null
-
-                if (sessionId != currentSessionId) {
-                    AppLogger.d("AudioPlayer", "Сессия $sessionId устарела (текущая: $currentSessionId), освобождаем плеер")
-                    mediaDataSource?.close()
-                    try { mp.reset(); mp.release() } catch (_: Exception) {}
-                    if (preparingMediaPlayer === mp) {
-                        preparingMediaPlayer = null
-                    }
-                    if (preparingMediaDataSource === mediaDataSource) {
-                        preparingMediaDataSource = null
-                    }
-                    return@setOnPreparedListener
-                }
-
-                if (preparingMediaPlayer === mp) {
-                    preparingMediaPlayer = null
-                }
-                if (preparingMediaDataSource === mediaDataSource) {
-                    preparingMediaDataSource = null
-                }
-                currentMediaDataSource = mediaDataSource
-
-                requestAudioFocus()
-                registerNoisyReceiver()
-
-                val wasPlaying = try { mediaPlayer?.isPlaying == true } catch (_: Exception) { false }
-                if (crossfadeMs > 0L && wasPlaying) {
-                    mp.setVolume(0f, 0f)
-                } else {
-                    val gain = volumeToGain(currentVolume)
-                    mp.setVolume(gain, gain)
-                }
-
-                try {
-                    mp.start()
-                    startCrossfade(mp, crossfadeMs)
-                    onPlaybackStartedListener?.invoke()
-                } catch (e: Exception) {
-                    AppLogger.e("AudioPlayer", "Ошибка старта плеера: ${e.message}", e)
-                    mediaDataSource?.close()
-                    try { mp.reset(); mp.release() } catch (_: Exception) {}
-                    onErrorListener?.invoke("Ошибка запуска воспроизведения: ${e.message}")
-                }
-            }
-
-            prepareTimeoutJob = playerScope.launch {
-                delay(12000L)
-                if (sessionId == currentSessionId && preparingMediaPlayer === newPlayer) {
-                    AppLogger.w("AudioPlayer", "Таймаут буферизации для сессии $sessionId")
-                    preparingMediaPlayer = null
-                    preparingMediaDataSource = null
-                    mediaDataSource?.close()
-                    try { newPlayer.reset(); newPlayer.release() } catch (_: Exception) {}
-                    onErrorListener?.invoke("Таймаут буферизации аудиопотока")
-                }
-            }
-
-            newPlayer.prepareAsync()
-        } catch (e: Exception) {
-            AppLogger.e("AudioPlayerAndroid", "Ошибка вызова playFromUrl: ${e.message}")
-            if (sessionId == currentSessionId) {
-                preparingMediaPlayer = null
-                preparingMediaDataSource = null
-                onErrorListener?.invoke("Не удалось инициализировать аудиоплеер: ${e.message}")
+                startMediaSource(
+                    mediaSource = mediaSource,
+                    streamSession = null,
+                    crossfadeMs = crossfadeMs,
+                    sourceLabel = "url",
+                    timeoutMs = 12000L
+                )
             }
         }
     }
@@ -606,129 +653,143 @@ actual class AudioPlayer actual constructor() {
     }
 
     actual fun pause() {
-        try {
-            mediaPlayer?.takeIf { it.isPlaying }?.pause()
-        } catch (_: Exception) {}
-        try {
-            fadingMediaPlayer?.takeIf { it.isPlaying }?.pause()
-        } catch (_: Exception) {}
-        try {
-            visualizer?.enabled = false
-        } catch (_: Exception) {}
-        unregisterNoisyReceiver()
+        runOnMain {
+            try { activePlayer?.pause() } catch (_: Exception) {}
+            try { fadingPlayer?.pause() } catch (_: Exception) {}
+            cachedIsPlaying = false
+            try { visualizer?.enabled = false } catch (_: Exception) {}
+            unregisterNoisyReceiver()
+        }
     }
 
     actual fun resume(): Boolean {
-        requestAudioFocus()
-        registerNoisyReceiver()
-        try {
-            mediaPlayer?.start()
-            fadingMediaPlayer?.start()
+        runOnMain {
+            requestAudioFocus()
+            registerNoisyReceiver()
             try {
-                if (!AudioVisualizer.isEnabled) {
-                    releaseVisualizer()
-                } else if (visualizer == null) {
-                    val sessionId = mediaPlayer?.audioSessionId ?: 0
-                    if (sessionId > 0) setupVisualizer(sessionId)
-                } else {
-                    visualizer?.enabled = true
-                }
+                activePlayer?.play()
+                fadingPlayer?.play()
+                cachedIsPlaying = activePlayer?.playWhenReady == true
+                try {
+                    val sessionId = activePlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+                    if (!AudioVisualizer.isEnabled) {
+                        releaseVisualizer()
+                    } else if (visualizer == null) {
+                        if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) setupVisualizer(sessionId)
+                    } else {
+                        visualizer?.enabled = true
+                    }
+                } catch (_: Throwable) {}
+                try {
+                    val sessionId = activePlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+                    if (equalizer == null) {
+                        if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) setupEqualizer(sessionId)
+                    } else {
+                        applyEqualizerState(EqualizerEngine.state.value)
+                    }
+                } catch (_: Throwable) {}
             } catch (_: Throwable) {}
-            try {
-                if (equalizer == null) {
-                    val sessionId = mediaPlayer?.audioSessionId ?: 0
-                    if (sessionId > 0) setupEqualizer(sessionId)
-                } else {
-                    applyEqualizerState(EqualizerEngine.state.value)
-                }
-            } catch (_: Throwable) {}
-        } catch (_: Throwable) {}
+        }
         return true
     }
 
     actual fun stop() {
-        currentSessionId++
-        prepareTimeoutJob?.cancel()
-        prepareTimeoutJob = null
+        runOnMain {
+            currentSessionId++
+            prepareTimeoutJob?.cancel()
+            prepareTimeoutJob = null
 
-        val oldPreparing = preparingMediaPlayer
-        preparingMediaPlayer = null
-        val oldPreparingDs = preparingMediaDataSource
-        preparingMediaDataSource = null
-        preparingSessionId = 0L
-        if (oldPreparing != null) {
-            try { oldPreparing.reset(); oldPreparing.release() } catch (_: Exception) {}
+            releasePlayerSafely(preparingPlayer)
+            preparingPlayer = null
+            preparingStreamSession?.close()
+            preparingStreamSession = null
+
+            crossfadeJob?.cancel()
+            crossfadeJob = null
+            releasePlayerSafely(fadingPlayer)
+            fadingPlayer = null
+            releaseFadingEqualizer()
+            fadingStreamSession?.close()
+            fadingStreamSession = null
+
+            releasePlayerSafely(activePlayer)
+            activePlayer = null
+            activeStreamSession?.close()
+            activeStreamSession = null
+
+            cachedIsPlaying = false
+            cachedDurationMs = 0L
+            cachedPositionMs = 0L
+
+            abandonAudioFocus()
+            unregisterNoisyReceiver()
+            releaseVisualizer()
+            releaseEqualizer()
         }
-        oldPreparingDs?.close()
-
-        crossfadeJob?.cancel()
-        crossfadeJob = null
-        try {
-            fadingMediaPlayer?.stop()
-            fadingMediaPlayer?.release()
-        } catch (_: Exception) {}
-        fadingMediaPlayer = null
-        releaseFadingEqualizer()
-        fadingMediaDataSource?.close()
-        fadingMediaDataSource = null
-        oldTempFile?.delete()
-        oldTempFile = null
-
-        currentMediaDataSource?.close()
-        currentMediaDataSource = null
-
-        abandonAudioFocus()
-        unregisterNoisyReceiver()
-        releaseVisualizer()
-        releaseEqualizer()
-        try {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-        } catch (_: Exception) {}
-        mediaPlayer = null
-        tempFile?.delete()
-        tempFile = null
     }
 
     actual fun isPlaying(): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            return cachedIsPlaying
+        }
         return try {
-            mediaPlayer?.isPlaying ?: (fadingMediaPlayer?.isPlaying ?: false)
+            val playing = (activePlayer?.isPlaying == true) || (fadingPlayer?.isPlaying == true)
+            cachedIsPlaying = playing
+            playing
         } catch (_: Exception) {
-            false
+            cachedIsPlaying
         }
     }
 
     actual fun getDurationMs(): Long {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            return cachedDurationMs
+        }
         return try {
-            mediaPlayer?.duration?.toLong() ?: 0L
+            val dur = activePlayer?.duration ?: C.TIME_UNSET
+            if (dur != C.TIME_UNSET && dur > 0L) {
+                cachedDurationMs = dur
+                dur
+            } else {
+                cachedDurationMs
+            }
         } catch (_: Exception) {
-            0L
+            cachedDurationMs
         }
     }
 
     actual fun getCurrentPositionMs(): Long {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            return cachedPositionMs
+        }
         return try {
-            mediaPlayer?.currentPosition?.toLong() ?: 0L
+            val pos = activePlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            cachedPositionMs = pos
+            pos
         } catch (_: Exception) {
-            0L
+            cachedPositionMs
         }
     }
 
     actual fun seekTo(positionMs: Long) {
-        try {
-            mediaPlayer?.seekTo(positionMs.coerceAtLeast(0L).toInt())
-        } catch (_: Throwable) {}
+        val safePos = positionMs.coerceAtLeast(0L)
+        cachedPositionMs = safePos
+        runOnMain {
+            try {
+                activePlayer?.seekTo(safePos)
+            } catch (_: Throwable) {}
+        }
     }
-
-    private var currentVolume: Float = 1f
 
     actual fun setVolume(volume: Float) {
         currentVolume = volume.coerceIn(0f, 1f)
-        if (crossfadeJob?.isActive != true) {
-            val gain = volumeToGain(currentVolume)
-            try {
-                mediaPlayer?.setVolume(gain, gain)
-            } catch (_: Exception) {}
+        runOnMain {
+            if (crossfadeJob?.isActive != true) {
+                val gain = volumeToGain(currentVolume)
+                try {
+                    activePlayer?.volume = gain
+                } catch (_: Exception) {}
+            }
         }
     }
 
@@ -748,30 +809,32 @@ actual class AudioPlayer actual constructor() {
         onPlaybackStartedListener = listener
     }
 
-    private var onNearEndListener: (() -> Unit)? = null
     actual fun setOnNearEndListener(listener: (() -> Unit)?) {
         onNearEndListener = listener
     }
 
     actual fun updateNearEndThreshold(thresholdMs: Long, expectedDurationMs: Long) {
-        // Android MediaPlayer handles near-end progress via PlaybackManager polling
+        // Android handles near-end progress via PlaybackManager polling
     }
 
     actual fun release() {
         stop()
-        releaseVisualizer()
-        releaseEqualizer()
-        releaseFadingEqualizer()
-        playerScope.cancel()
-        onCompletionListener = null
-        onInterruptionListener = null
-        onErrorListener = null
-        onPlaybackStartedListener = null
+        runOnMain {
+            releaseVisualizer()
+            releaseEqualizer()
+            releaseFadingEqualizer()
+            playerScope.cancel()
+            onCompletionListener = null
+            onInterruptionListener = null
+            onErrorListener = null
+            onPlaybackStartedListener = null
+            onNearEndListener = null
+        }
     }
 
     private fun setupEqualizer(audioSessionId: Int) {
         releaseEqualizer()
-        if (audioSessionId <= 0) return
+        if (audioSessionId <= 0 || audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
 
         try {
             val eq = AndroidEqualizer(0, audioSessionId)
@@ -838,7 +901,7 @@ actual class AudioPlayer actual constructor() {
 
     private fun setupVisualizer(audioSessionId: Int) {
         releaseVisualizer()
-        if (!AudioVisualizer.isEnabled || audioSessionId <= 0) return
+        if (!AudioVisualizer.isEnabled || audioSessionId <= 0 || audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
 
         val context = AppContextHolder.appContext
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -857,7 +920,7 @@ actual class AudioPlayer actual constructor() {
                 override fun onWaveFormDataCapture(visualizer: Visualizer?, waveform: ByteArray?, samplingRate: Int) {}
 
                 override fun onFftDataCapture(visualizer: Visualizer?, fft: ByteArray?, samplingRate: Int) {
-                    if (fft == null || fft.isEmpty() || !isPlaying()) return
+                    if (fft == null || fft.isEmpty() || !cachedIsPlaying) return
                     try {
                         processAndroidFft(fft, samplingRate, captureSize)
                     } catch (_: Throwable) {}
@@ -893,52 +956,19 @@ actual class AudioPlayer actual constructor() {
         val binHz = sampleRateHz / n.toFloat()
         if (binHz <= 0f) return
 
-        val magnitudesDb = FloatArray(numBins)
         val amplitudes = FloatArray(numBins)
-        magnitudesDb[0] = -100f
-
         for (k in 1 until numBins) {
             val r = fft[2 * k].toFloat()
             val i = fft[2 * k + 1].toFloat()
             val mag = hypot(r, i)
             amplitudes[k] = mag / 128f
-            magnitudesDb[k] = if (mag > 0.01f) {
-                (20f * log10(mag / 128f)).coerceIn(-60f, 0f)
-            } else {
-                -60f
-            }
         }
 
-        val threshold = -60f
-        fun calcBandEnergy(fStart: Float, fEnd: Float, tiltDb: Float, peakWeight: Float = 0.65f): Float {
-            val startBin = (fStart / binHz).toInt().coerceIn(1, numBins - 1)
-            val endBin = (fEnd / binHz).toInt().coerceIn(startBin, numBins - 1)
-            var sum = 0f
-            var maxDb = -120f
-            for (k in startBin..endBin) {
-                val v = magnitudesDb[k]
-                sum += v
-                if (v > maxDb) maxDb = v
-            }
-            val avgDb = sum / (endBin - startBin + 1)
-            val combinedDb = (maxDb * peakWeight + avgDb * (1f - peakWeight)) + tiltDb
-            return ((combinedDb - threshold) / (-threshold)).coerceIn(0f, 1f)
-        }
-
-        // 25 аппаратных полос (20 Гц .. 20 кГц) для обложки альбома
         val spectrum25 = FloatArray(25)
         for (k in 0 until 25) {
             val (fStart, fEnd) = FREQ_RANGES_25[k]
             spectrum25[k] = SpectrumBands.bandLevel(amplitudes, numBins, binHz, fStart, fEnd, SpectrumBands.tiltDb(k))
         }
-
-        // 5 полос для кнопок плеера и микро-иконок
-        // 1. Sub-bass / Kick (~30 - 170 Гц): -7.0 дБ
-        val b1 = calcBandEnergy(30f, 170f, tiltDb = -7.0f)
-        val b2 = calcBandEnergy(170f, 680f, tiltDb = 4.5f, peakWeight = 0.85f)
-        val b3 = calcBandEnergy(680f, 2200f, tiltDb = 3.0f)
-        val b4 = calcBandEnergy(2200f, 6500f, tiltDb = 9.0f)
-        val b5 = calcBandEnergy(6500f, 15000f, tiltDb = 15.5f)
 
         AudioVisualizer.updateSpectrum(spectrum25)
     }
