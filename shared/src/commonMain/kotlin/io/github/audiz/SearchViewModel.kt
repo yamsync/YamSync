@@ -1850,8 +1850,16 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         playlistManager.renameLocalPlaylist(playlistId, newTitle)
     }
 
-    fun deleteLocalPlaylist(playlistId: String, deleteDownloadedTracks: Boolean = true) {
+    fun deleteLocalPlaylist(playlistId: String, deleteDownloadedTracks: Boolean = false) {
         playlistManager.deleteLocalPlaylist(playlistId, deleteDownloadedTracks)
+    }
+
+    fun applyLocalPlaylistRemoval(
+        playlistId: String,
+        deletePlaylist: Boolean,
+        deleteDownloadedTracks: Boolean
+    ) {
+        playlistManager.applyLocalPlaylistRemoval(playlistId, deletePlaylist, deleteDownloadedTracks)
     }
 
     /**

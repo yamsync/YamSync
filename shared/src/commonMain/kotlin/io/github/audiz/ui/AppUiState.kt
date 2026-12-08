@@ -34,6 +34,8 @@ sealed interface AppDialog {
 
     data class PlayerTrackRemoval(val track: FullTrackInfo) : AppDialog
 
+    data class DeleteLocalPlaylist(val playlist: io.github.audiz.models.LocalPlaylist) : AppDialog
+
     data class DeleteTrack(
         val trackId: String,
         val title: String,

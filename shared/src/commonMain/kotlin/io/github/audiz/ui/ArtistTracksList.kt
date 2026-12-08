@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
@@ -86,6 +87,7 @@ fun ArtistTracksList(
     onDownloadAllTracks: (() -> Unit)? = null,
     activeDownloadProgress: PlaylistDownloadProgress? = null,
     onCancelDownload: (() -> Unit)? = null,
+    onDeleteLocalPlaylist: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(bottom = 16.dp),
 ) {
     val listState = rememberLazyListState()
@@ -167,48 +169,16 @@ fun ArtistTracksList(
                 )
             }
 
-            if (commonArtist != null && onArtistClick != null) {
-                Spacer(modifier = Modifier.width(8.dp))
-                TopBarIconButton(
-                    icon = Icons.Filled.Person,
-                    contentDescription = "Все треки: ${commonArtist.name}",
-                    outlined = true,
-                    onClick = { onArtistClick(commonArtist.id.toString(), commonArtist.name) }
-                )
-            }
+            val hasDownloadAction = onDownloadAllTracks != null
+            val hasArtistAction = commonArtist != null && onArtistClick != null
+            val hasWaveAction = waveArtist != null && waveArtist.id > 0L && onStartArtistWave != null
+            val hasRefreshAction = onRefresh != null
+            val hasLoadAllAction = canLoadMore && total > tracks.size
+            val hasDeleteAction = onDeleteLocalPlaylist != null
+            val hasMenuActions = hasDownloadAction || hasArtistAction || hasWaveAction ||
+                hasRefreshAction || hasLoadAllAction || hasDeleteAction
 
-            if (waveArtist != null && waveArtist.id > 0L && onStartArtistWave != null) {
-                Spacer(modifier = Modifier.width(8.dp))
-                TopBarIconButton(
-                    icon = Icons.Filled.Waves,
-                    contentDescription = "Волна по артисту: ${waveArtist.name}",
-                    outlined = true,
-                    onClick = { onStartArtistWave(waveArtist.id.toString(), waveArtist.name) }
-                )
-            }
-
-            if (onRefresh != null) {
-                Spacer(modifier = Modifier.width(8.dp))
-                TopBarIconButton(
-                    icon = Icons.Filled.Refresh,
-                    contentDescription = "Обновить список",
-                    outlined = true,
-                    onClick = onRefresh
-                )
-            }
-
-            if (canLoadMore && total > tracks.size) {
-                Spacer(modifier = Modifier.width(8.dp))
-                TopBarIconButton(
-                    icon = Icons.Filled.UnfoldMore,
-                    contentDescription = "Прогрузить весь список треков",
-                    outlined = true,
-                    isLoading = isLoadingAllPages,
-                    onClick = onLoadAllClick
-                )
-            }
-
-            if (onDownloadAllTracks != null) {
+            if (hasMenuActions) {
                 var menuExpanded by remember { mutableStateOf(false) }
                 val cleanTitle = title.removeSuffix(" [Офлайн-кеш]").trim()
                 val isDownloadingThisList = activeDownloadProgress != null &&
@@ -218,41 +188,135 @@ fun ArtistTracksList(
                 Box {
                     TopBarIconButton(
                         icon = Icons.Filled.MoreVert,
-                        contentDescription = "Меню плейлиста",
+                        contentDescription = "Меню списка",
                         outlined = true,
-                        isLoading = isDownloadingThisList,
+                        isLoading = isDownloadingThisList || isLoadingAllPages,
                         onClick = { menuExpanded = true }
                     )
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false }
                     ) {
-                        if (isDownloadingThisList && onCancelDownload != null) {
-                            DropdownMenuItem(
-                                text = { Text("Отменить скачивание", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null) },
-                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                                onClick = {
-                                    menuExpanded = false
-                                    onCancelDownload()
-                                }
-                            )
-                        } else {
-                            val canStartDownload = (tracks.isNotEmpty() || total > 0) && activeDownloadProgress == null
+                        if (onDownloadAllTracks != null) {
+                            if (isDownloadingThisList && onCancelDownload != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Отменить скачивание", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null) },
+                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                    onClick = {
+                                        menuExpanded = false
+                                        onCancelDownload()
+                                    }
+                                )
+                            } else {
+                                val canStartDownload = (tracks.isNotEmpty() || total > 0) && activeDownloadProgress == null
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (activeDownloadProgress != null) "Идёт другое скачивание…" else "Скачать все треки",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
+                                    enabled = canStartDownload,
+                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                    onClick = {
+                                        menuExpanded = false
+                                        onDownloadAllTracks()
+                                    }
+                                )
+                            }
+                        }
+
+                        if (commonArtist != null && onArtistClick != null) {
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = if (activeDownloadProgress != null) "Идёт другое скачивание…" else "Скачать все треки",
+                                        text = "Все треки: ${commonArtist.name}",
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
-                                leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
-                                enabled = canStartDownload,
+                                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
                                 modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                                 onClick = {
                                     menuExpanded = false
-                                    onDownloadAllTracks()
+                                    onArtistClick(commonArtist.id.toString(), commonArtist.name)
+                                }
+                            )
+                        }
+
+                        if (waveArtist != null && waveArtist.id > 0L && onStartArtistWave != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Волна по артисту: ${waveArtist.name}",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Filled.Waves, contentDescription = null) },
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                onClick = {
+                                    menuExpanded = false
+                                    onStartArtistWave(waveArtist.id.toString(), waveArtist.name)
+                                }
+                            )
+                        }
+
+                        if (hasLoadAllAction) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isLoadingAllPages) "Загрузка списка…" else "Прогрузить весь список",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Filled.UnfoldMore, contentDescription = null) },
+                                enabled = !isLoadingAllPages,
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                onClick = {
+                                    menuExpanded = false
+                                    onLoadAllClick()
+                                }
+                            )
+                        }
+
+                        if (onRefresh != null) {
+                            DropdownMenuItem(
+                                text = { Text("Обновить список", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                onClick = {
+                                    menuExpanded = false
+                                    onRefresh()
+                                }
+                            )
+                        }
+
+                        if (onDeleteLocalPlaylist != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Удалить плейлист",
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                onClick = {
+                                    menuExpanded = false
+                                    onDeleteLocalPlaylist()
                                 }
                             )
                         }

@@ -92,4 +92,66 @@ class PlaylistManagerDeleteTest {
             userLibraryDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun testApplyLocalPlaylistRemovalSelectiveModes() {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val tempStorageDir = java.nio.file.Files.createTempDirectory("music_app_storage_modes").toFile()
+
+        try {
+            val hqDir = File(tempStorageDir, "HQ/TestArtist").apply { mkdirs() }
+            val fileOnlyPlaylist1 = File(hqDir, "TestArtist — KeepMe.mp3").apply { writeBytes("audio_keep".toByteArray()) }
+            val fileClearTracks = File(hqDir, "TestArtist — ClearMe.mp3").apply { writeBytes("audio_clear".toByteArray()) }
+
+            val downloadManager = DownloadManager(
+                scope = scope,
+                repository = MusicRepository(),
+                getMusicStoragePath = { tempStorageDir.absolutePath },
+                getSelectedQuality = { "2" },
+                getPlayingTrackId = { null },
+                getPlayingTrackTitle = { "" },
+                getPlayingArtistName = { "" },
+                getPlayingFilePath = { null }
+            )
+
+            val playlistManager = PlaylistManager(
+                scope = scope,
+                repository = MusicRepository(),
+                getMusicStoragePath = { tempStorageDir.absolutePath },
+                getAccessToken = { "" },
+                downloadManager = downloadManager
+            )
+
+            val pl1 = LocalPlaylist(id = "pl_1", title = "Only Delete Playlist", trackPaths = listOf(fileOnlyPlaylist1.absolutePath))
+            val pl2 = LocalPlaylist(id = "pl_2", title = "Only Delete Tracks", trackPaths = listOf(fileClearTracks.absolutePath))
+            playlistManager.localPlaylists.addAll(listOf(pl1, pl2))
+
+            // 1. По умолчанию: удалить только плейлист, файлы оставить на диске
+            playlistManager.applyLocalPlaylistRemoval(
+                playlistId = "pl_1",
+                deletePlaylist = true,
+                deleteDownloadedTracks = false
+            )
+            assertEquals(1, playlistManager.localPlaylists.size)
+            assertEquals("pl_2", playlistManager.localPlaylists[0].id)
+            assertTrue(fileOnlyPlaylist1.exists(), "File must remain on disk when deleteDownloadedTracks = false")
+
+            // 2. Удалить только треки, сам плейлист оставить (пустым)
+            playlistManager.applyLocalPlaylistRemoval(
+                playlistId = "pl_2",
+                deletePlaylist = false,
+                deleteDownloadedTracks = true
+            )
+            val start = System.currentTimeMillis()
+            while (fileClearTracks.exists() && System.currentTimeMillis() - start < 2000) {
+                Thread.sleep(50)
+            }
+            assertEquals(1, playlistManager.localPlaylists.size)
+            assertEquals("pl_2", playlistManager.localPlaylists[0].id)
+            assertTrue(playlistManager.localPlaylists[0].trackPaths.isEmpty())
+            assertFalse(fileClearTracks.exists(), "File must be deleted when deleteDownloadedTracks = true")
+        } finally {
+            tempStorageDir.deleteRecursively()
+        }
+    }
 }
