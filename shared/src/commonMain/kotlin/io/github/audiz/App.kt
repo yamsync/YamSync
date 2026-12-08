@@ -861,6 +861,8 @@ fun App() {
                     isTranslationEnabled = searchViewModel.isLyricsTranslationEnabled,
                     loadLyrics = searchViewModel::loadTrackLyrics,
                     translateLyrics = searchViewModel::translateTrackLyrics,
+                    getSavedOffsetMs = searchViewModel::getLyricsOffsetMs,
+                    onOffsetChange = searchViewModel::setLyricsOffsetMs,
                     onSeek = playerActions.onSeek,
                     onPlayPause = playerActions.onPlayPause,
                     onDismiss = { dialog = null },

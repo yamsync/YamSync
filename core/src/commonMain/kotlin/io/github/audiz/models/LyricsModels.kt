@@ -4,6 +4,8 @@ enum class LyricsSource(val displayName: String) {
     LOCAL_LRC("Локальный .lrc"),
     YANDEX_MUSIC("Яндекс Музыка"),
     LRCLIB("LRCLIB"),
+    AMALGAMA("Amalgama"),
+    LYRICS_OVH("lyrics.ovh"),
 }
 
 data class LyricLine(
@@ -18,6 +20,7 @@ data class TrackLyrics(
     val isSynced: Boolean,
     val source: LyricsSource,
     val translatedPlainText: String? = null,
+    val translationSource: String? = null,
 ) {
     val hasTranslation: Boolean
         get() = lines.any { !it.translation.isNullOrBlank() } || !translatedPlainText.isNullOrBlank()
