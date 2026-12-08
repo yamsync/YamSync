@@ -1,8 +1,11 @@
 package io.github.audiz.api
 
 import io.github.audiz.core.CoreLogger
+import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
+import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LrcParser
+import io.github.audiz.models.SimilarArtistSummary
 import io.github.audiz.models.TrackExtendedInfo
 import io.github.audiz.models.TrackR128Info
 import io.github.audiz.models.TrackWikiSummary
@@ -65,10 +68,16 @@ class TrackInfoClient(
             } else null
         }
 
-        val yandexArtistBioDeferred = async {
+        val yandexArtistBriefDeferred = async {
             if (primaryArtistId != null && context.getAuthHeader() != null) {
-                fetchYandexArtistDescription(primaryArtistId, primaryArtistName)
+                fetchYandexArtistBriefInfo(primaryArtistId, primaryArtistName)
             } else null
+        }
+
+        val similarTracksDeferred = async {
+            if (cleanYandexId != null && context.getAuthHeader() != null) {
+                fetchYandexSimilarTracks(cleanYandexId)
+            } else emptyList()
         }
 
         val songWikiDeferred = async {
@@ -88,7 +97,9 @@ class TrackInfoClient(
         }
 
         val yandexTrack = yandexTrackDeferred.await()
-        val yandexArtistBio = yandexArtistBioDeferred.await()
+        val yandexArtistBrief = yandexArtistBriefDeferred.await()
+        val yandexArtistBio = yandexArtistBrief?.description
+        val similarTracks = similarTracksDeferred.await()
         val songWiki = songWikiDeferred.await()
 
         // Приоритет справки:
@@ -154,6 +165,8 @@ class TrackInfoClient(
             localFilePath = localFilePath,
             playlists = playlists,
             wikiSummary = finalWiki,
+            similarTracks = similarTracks,
+            similarArtists = yandexArtistBrief?.similarArtists.orEmpty(),
         )
     }
 
@@ -240,7 +253,12 @@ class TrackInfoClient(
         }
     }
 
-    private suspend fun fetchYandexArtistDescription(artistId: Long, artistName: String): TrackWikiSummary? {
+    private data class ParsedArtistBriefInfo(
+        val description: TrackWikiSummary? = null,
+        val similarArtists: List<SimilarArtistSummary> = emptyList(),
+    )
+
+    private suspend fun fetchYandexArtistBriefInfo(artistId: Long, artistName: String): ParsedArtistBriefInfo? {
         return try {
             val response: HttpResponse = client.get("https://api.music.yandex.ru/artists/$artistId/brief-info") {
                 applyAuthHeaders()
@@ -248,23 +266,86 @@ class TrackInfoClient(
             if (response.status != HttpStatusCode.OK) return null
             val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
             val resultObj = root["result"] as? JsonObject ?: return null
-            val artistObj = resultObj["artist"] as? JsonObject ?: return null
-            val descObj = artistObj["description"] as? JsonObject ?: return null
-            val text = descObj["text"]?.jsonPrimitive?.content?.trim()?.takeIf { it.length >= 40 } ?: return null
-            val uri = descObj["uri"]?.jsonPrimitive?.content?.trim()?.takeIf { it.startsWith("http") }
 
-            TrackWikiSummary(
-                title = artistObj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: artistName,
-                extract = text,
-                sourceUrl = uri,
-                sourceName = if (uri?.contains("wikipedia", ignoreCase = true) == true) "Яндекс / Википедия" else "Яндекс Музыка",
-                subject = WikiSubject.ARTIST,
-            )
+            val artistObj = resultObj["artist"] as? JsonObject
+            val descObj = artistObj?.get("description") as? JsonObject
+            val text = descObj?.get("text")?.jsonPrimitive?.content?.trim()?.takeIf { it.length >= 40 }
+            val uri = descObj?.get("uri")?.jsonPrimitive?.content?.trim()?.takeIf { it.startsWith("http") }
+            val description = if (text != null) {
+                TrackWikiSummary(
+                    title = artistObj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: artistName,
+                    extract = text,
+                    sourceUrl = uri,
+                    sourceName = if (uri?.contains("wikipedia", ignoreCase = true) == true) "Яндекс / Википедия" else "Яндекс Музыка",
+                    subject = WikiSubject.ARTIST,
+                )
+            } else null
+
+            val similarArtists = (resultObj["similarArtists"] as? JsonArray).orEmpty().mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val id = obj["id"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L } ?: return@mapNotNull null
+                val name = obj["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val coverUri = (obj["cover"] as? JsonObject)?.get("uri")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                SimilarArtistSummary(id = id, name = name, coverUri = coverUri)
+            }.take(8)
+
+            ParsedArtistBriefInfo(description = description, similarArtists = similarArtists)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             CoreLogger.d("TrackInfoClient", "Не удалось загрузить brief-info артиста $artistId: ${e.message}")
             null
+        }
+    }
+
+    private suspend fun fetchYandexSimilarTracks(trackId: String): List<FullTrackInfo> {
+        return try {
+            val response: HttpResponse = client.get("${ApiUrls.TRACKS_URL}/$trackId/similar") {
+                applyAuthHeaders()
+            }
+            if (response.status != HttpStatusCode.OK) return emptyList()
+            val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val resultObj = root["result"] as? JsonObject ?: return emptyList()
+            val tracksArray = resultObj["similarTracks"] as? JsonArray ?: return emptyList()
+
+            tracksArray.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val id = obj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val title = obj["title"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val durationMs = obj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                val coverUri = obj["coverUri"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                val artists = (obj["artists"] as? JsonArray).orEmpty().mapNotNull { a ->
+                    val aObj = a as? JsonObject ?: return@mapNotNull null
+                    val aName = aObj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val aId = aObj["id"]?.jsonPrimitive?.longOrNull ?: 0L
+                    FullArtistInfo(id = aId, name = aName, available = true)
+                }
+                val albums = (obj["albums"] as? JsonArray).orEmpty().take(1).mapNotNull { al ->
+                    val alObj = al as? JsonObject ?: return@mapNotNull null
+                    val alId = alObj["id"]?.jsonPrimitive?.longOrNull ?: 0L
+                    val alTitle = alObj["title"]?.jsonPrimitive?.content.orEmpty()
+                    FullAlbumInfo(
+                        id = alId,
+                        title = alTitle,
+                        year = alObj["year"]?.jsonPrimitive?.intOrNull,
+                        genre = alObj["genre"]?.jsonPrimitive?.content,
+                    )
+                }
+                FullTrackInfo(
+                    id = id,
+                    title = title,
+                    available = true,
+                    durationMs = durationMs,
+                    artists = artists,
+                    albums = albums,
+                    coverUri = coverUri,
+                )
+            }.take(8)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreLogger.d("TrackInfoClient", "Не удалось загрузить похожие треки ($trackId): ${e.message}")
+            emptyList()
         }
     }
 

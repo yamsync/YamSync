@@ -9,9 +9,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.audiz.models.FullArtistInfo
+import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.TrackExtendedInfo
 import io.github.audiz.models.TrackWikiSummary
 import io.github.audiz.player.PlayerUiState
@@ -44,6 +47,8 @@ internal fun TrackInfoDialog(
     loadTrackInfo: suspend (state: PlayerUiState, forceRefresh: Boolean) -> TrackExtendedInfo,
     onOpenArtist: ((FullArtistInfo) -> Unit)? = null,
     onOpenAlbum: ((albumId: Long, albumTitle: String) -> Unit)? = null,
+    onPlaySimilarTrack: ((FullTrackInfo) -> Unit)? = null,
+    onQueueSimilarTrack: ((FullTrackInfo) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var info by remember { mutableStateOf<TrackExtendedInfo?>(null) }
@@ -365,9 +370,177 @@ internal fun TrackInfoDialog(
                                     }
                                 }
                             }
+
+                            // Похожие артисты
+                            if (current.similarArtists.isNotEmpty()) {
+                                InfoSectionCard(title = "Похожие артисты") {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        current.similarArtists.forEach { artist ->
+                                            val canOpen = onOpenArtist != null
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                modifier = if (canOpen) {
+                                                    Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable {
+                                                            onDismiss()
+                                                            onOpenArtist.invoke(
+                                                                FullArtistInfo(
+                                                                    id = artist.id,
+                                                                    name = artist.name,
+                                                                    available = true,
+                                                                )
+                                                            )
+                                                        }
+                                                        .pointerHoverIcon(PointerIcon.Hand)
+                                                } else Modifier,
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Person,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(13.dp),
+                                                    )
+                                                    Text(
+                                                        text = artist.name,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Похожие треки
+                            if (current.similarTracks.isNotEmpty()) {
+                                InfoSectionCard(title = "Похожие треки") {
+                                    current.similarTracks.forEachIndexed { idx, simTrack ->
+                                        SimilarTrackItemRow(
+                                            track = simTrack,
+                                            onPlay = onPlaySimilarTrack?.let { play ->
+                                                {
+                                                    onDismiss()
+                                                    play(simTrack)
+                                                }
+                                            },
+                                            onQueue = onQueueSimilarTrack?.let { queue ->
+                                                { queue(simTrack) }
+                                            },
+                                        )
+                                        if (idx < current.similarTracks.lastIndex) {
+                                            HorizontalDivider(
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SimilarTrackItemRow(
+    track: FullTrackInfo,
+    onPlay: (() -> Unit)?,
+    onQueue: (() -> Unit)?,
+) {
+    val thumb = rememberCoverBitmap(track.coverUri, 120)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .then(
+                if (onPlay != null) {
+                    Modifier
+                        .clickable(onClick = onPlay)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                } else Modifier
+            )
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (thumb != null) {
+                Image(
+                    painter = remember(thumb) { BitmapPainter(thumb, filterQuality = FilterQuality.Medium) },
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.MusicNote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val artistStr = track.artists.joinToString(", ") { it.name }
+            if (artistStr.isNotBlank()) {
+                Text(
+                    text = artistStr,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (track.durationMs > 0L) {
+            Text(
+                text = formatTime(track.durationMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+
+        if (onQueue != null) {
+            IconButton(
+                onClick = onQueue,
+                modifier = Modifier.size(30.dp).pointerHoverIcon(PointerIcon.Hand),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                    contentDescription = "Добавить в очередь",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
