@@ -280,29 +280,37 @@ class LyricsClient(
                     }
             )
 
-            // Собираем до 6 синхронизированных вариантов с заметно разным стартом вокала (шаг >= 2 сек),
-            // чтобы пользователь мог в 1 клик переключиться на нужную версию таймкодов.
+            // Собираем до 6 синхронизированных вариантов с заметно разным стартом вокала (шаг >= 2 сек):
+            // сначала записи с близкой длительностью (±10 сек), затем остальные (пользователь может
+            // переключить вариант или привязать строку долгим нажатием).
             val syncedVariants = mutableListOf<TrackLyrics>()
             val seenStartBuckets = mutableSetOf<Long>()
-            for (entry in sorted) {
-                if (entry.syncedLyrics.isNullOrBlank()) continue
-                if (!isDurationCloseForSync(entry.duration, durationSec)) continue
-                val parsed = entry.toTrackLyrics(allowSynced = true) ?: continue
-                if (!parsed.isSynced || parsed.lines.isEmpty()) continue
-                val firstStartMs = parsed.lines.firstOrNull { it.text.isNotBlank() }?.timeMs ?: parsed.lines.first().timeMs
-                val bucket = firstStartMs / 2_000L
-                if (seenStartBuckets.add(bucket)) {
-                    val startLabel = formatShortTimestamp(firstStartMs)
-                    val albumHint = entry.albumName?.trim()?.takeIf { it.isNotBlank() }?.take(28)
-                    val label = if (albumHint != null) "$startLabel • $albumHint" else "старт $startLabel"
-                    syncedVariants.add(parsed.copy(variantLabel = label))
+
+            fun collectSynced(requireCloseDuration: Boolean) {
+                for (entry in sorted) {
                     if (syncedVariants.size >= MAX_LRCLIB_VARIANTS) break
+                    if (entry.syncedLyrics.isNullOrBlank()) continue
+                    val isClose = isDurationCloseForSync(entry.duration, durationSec)
+                    if (requireCloseDuration != isClose) continue
+                    val parsed = entry.toTrackLyrics(allowSynced = true) ?: continue
+                    if (!parsed.isSynced || parsed.lines.isEmpty()) continue
+                    val firstStartMs = parsed.lines.firstOrNull { it.text.isNotBlank() }?.timeMs ?: parsed.lines.first().timeMs
+                    val bucket = firstStartMs / 2_000L
+                    if (seenStartBuckets.add(bucket)) {
+                        val startLabel = formatShortTimestamp(firstStartMs)
+                        val albumHint = entry.albumName?.trim()?.takeIf { it.isNotBlank() }?.take(28)
+                        val label = if (albumHint != null) "$startLabel • $albumHint" else "старт $startLabel"
+                        syncedVariants.add(parsed.copy(variantLabel = label))
+                    }
                 }
             }
 
+            collectSynced(requireCloseDuration = true)
+            collectSynced(requireCloseDuration = false)
+
             if (syncedVariants.isNotEmpty()) return syncedVariants
 
-            // Если нет подходящих синхронизированных вариантов в пределах ±10 сек — отдаём обычный текст
+            // Если синхронизированных вариантов нет вообще — отдаём обычный текст
             val bestPlain = sorted.firstOrNull()?.toTrackLyrics(allowSynced = false)
             listOfNotNull(bestPlain)
         } catch (e: CancellationException) {
