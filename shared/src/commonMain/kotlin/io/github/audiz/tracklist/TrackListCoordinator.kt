@@ -89,7 +89,8 @@ class TrackListCoordinator(
     private val pageSize = 100
     private var currentOffset = 0
     private var isChunkLoading = false
-    private var currentCacheKey: String? = null
+    var currentCacheKey: String? by mutableStateOf(null)
+        private set
     private var paginationJob: Job? = null
     private var isCoordinatorLoading = false
 

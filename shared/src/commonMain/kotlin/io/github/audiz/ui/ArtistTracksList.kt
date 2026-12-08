@@ -8,6 +8,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.UnfoldMore
@@ -16,12 +19,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.audiz.models.ChartPositionInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.PlaybackQueueManager
+import io.github.audiz.playlist.PlaylistDownloadProgress
 import io.github.audiz.tracklist.TrackListScrollRequest
 
 @Composable
@@ -77,6 +83,9 @@ fun ArtistTracksList(
     modifier: Modifier = Modifier,
     onQueuePlaylistTrack: ((FullTrackInfo) -> Unit)? = null,
     onManagePlaylistTrackRemoval: ((FullTrackInfo) -> Unit)? = null,
+    onDownloadAllTracks: (() -> Unit)? = null,
+    activeDownloadProgress: PlaylistDownloadProgress? = null,
+    onCancelDownload: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(bottom = 16.dp),
 ) {
     val listState = rememberLazyListState()
@@ -197,6 +206,121 @@ fun ArtistTracksList(
                     isLoading = isLoadingAllPages,
                     onClick = onLoadAllClick
                 )
+            }
+
+            if (onDownloadAllTracks != null) {
+                var menuExpanded by remember { mutableStateOf(false) }
+                val cleanTitle = title.removeSuffix(" [Офлайн-кеш]").trim()
+                val isDownloadingThisList = activeDownloadProgress != null &&
+                    activeDownloadProgress.playlistTitle.equals(cleanTitle, ignoreCase = true)
+
+                Spacer(modifier = Modifier.width(8.dp))
+                Box {
+                    TopBarIconButton(
+                        icon = Icons.Filled.MoreVert,
+                        contentDescription = "Меню плейлиста",
+                        outlined = true,
+                        isLoading = isDownloadingThisList,
+                        onClick = { menuExpanded = true }
+                    )
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        if (isDownloadingThisList && onCancelDownload != null) {
+                            DropdownMenuItem(
+                                text = { Text("Отменить скачивание", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null) },
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                onClick = {
+                                    menuExpanded = false
+                                    onCancelDownload()
+                                }
+                            )
+                        } else {
+                            val canStartDownload = (tracks.isNotEmpty() || total > 0) && activeDownloadProgress == null
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (activeDownloadProgress != null) "Идёт другое скачивание…" else "Скачать все треки",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
+                                enabled = canStartDownload,
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                onClick = {
+                                    menuExpanded = false
+                                    onDownloadAllTracks()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (activeDownloadProgress != null) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val counter = if (activeDownloadProgress.totalCount > 0) {
+                            "${activeDownloadProgress.downloadedCount}/${activeDownloadProgress.totalCount}"
+                        } else {
+                            "…"
+                        }
+                        val label = buildString {
+                            append("Скачивание «${activeDownloadProgress.playlistTitle}» ($counter)")
+                            if (activeDownloadProgress.currentTrackTitle.isNotBlank()) {
+                                append(" · ")
+                                append(activeDownloadProgress.currentTrackTitle)
+                            }
+                        }
+                        Text(
+                            text = label,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (onCancelDownload != null) {
+                            IconButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier.size(24.dp).pointerHoverIcon(PointerIcon.Hand)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Отменить скачивание",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (activeDownloadProgress.isIndeterminate || activeDownloadProgress.totalCount <= 0) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    } else {
+                        val fraction = (activeDownloadProgress.downloadedCount.toFloat() / activeDownloadProgress.totalCount.toFloat())
+                            .coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
         }
 

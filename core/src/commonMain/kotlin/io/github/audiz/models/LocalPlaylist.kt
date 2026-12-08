@@ -9,7 +9,8 @@ data class LocalPlaylist(
     val description: String = "",
     val createdAt: Long = 0L,               // Время создания (timestamp ms)
     val updatedAt: Long = 0L,
-    val trackPaths: List<String> = emptyList()
+    val trackPaths: List<String> = emptyList(),
+    val sourceKey: String? = null           // Стабильный ключ онлайн-источника (likes, playlist_..., album_...)
 ) {
     val trackCount: Int get() = trackPaths.size
 }

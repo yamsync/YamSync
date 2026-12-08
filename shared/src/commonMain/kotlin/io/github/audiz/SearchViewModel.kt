@@ -1963,8 +1963,25 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val activePlaylistDownloadProgress: PlaylistDownloadProgress?
         get() = playlistManager.activeDownloadProgress
 
+    val currentTrackListSourceKey: String?
+        get() = trackListCoordinator.currentCacheKey
+
     fun downloadYandexPlaylistToLocal(playlist: PlaylistInfo) {
         playlistManager.downloadYandexPlaylistToLocal(playlist)
+    }
+
+    fun downloadCurrentTrackListToLocal() {
+        val active = trackListCoordinator
+        if (active.isDownloadedTracksScreen) return
+        val cleanTitle = active.currentScreenTitle.removeSuffix(" [Офлайн-кеш]").trim().ifBlank { "Мой плейлист" }
+        val sourceKey = active.currentCacheKey ?: cleanTitle
+        playlistManager.downloadTrackListToLocal(
+            title = cleanTitle,
+            trackIds = active.allTrackIds.toList(),
+            knownTracks = active.loadedTracks.toList(),
+            description = active.viewedUserPlaylist?.description ?: "",
+            sourceKey = sourceKey
+        )
     }
 
     fun cancelPlaylistDownload() {
