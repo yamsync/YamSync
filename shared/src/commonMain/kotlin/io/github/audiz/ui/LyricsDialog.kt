@@ -77,15 +77,15 @@ internal fun LyricsDialog(
     var showTranslation by remember(trackKey) { mutableStateOf(false) }
     var isTranslating by remember(trackKey) { mutableStateOf(false) }
     var translationFailed by remember(trackKey) { mutableStateOf(false) }
-    var syncOffsetMs by remember(trackKey) { mutableLongStateOf(getSavedOffsetMs(trackKey)) }
-
     val safeIndex = selectedVariantIndex.coerceIn(0, (variants.size - 1).coerceAtLeast(0))
     val lyrics = variants.getOrNull(safeIndex)
+    val offsetKey = "$trackKey#v$safeIndex"
+    var syncOffsetMs by remember(offsetKey) { mutableLongStateOf(getSavedOffsetMs(offsetKey)) }
 
     fun updateSyncOffset(newOffsetMs: Long) {
         val clamped = newOffsetMs.coerceIn(SYNC_OFFSET_MIN_MS, SYNC_OFFSET_MAX_MS)
         syncOffsetMs = clamped
-        onOffsetChange(trackKey, clamped)
+        onOffsetChange(offsetKey, clamped)
     }
 
     fun selectVariant(newIndex: Int) {
@@ -93,7 +93,6 @@ internal fun LyricsDialog(
         val wrapped = ((newIndex % variants.size) + variants.size) % variants.size
         selectedVariantIndex = wrapped
         onVariantIndexChange(trackKey, wrapped)
-        updateSyncOffset(0L)
         translationFailed = false
         showTranslation = isTranslationEnabled && variants[wrapped].hasTranslation
     }
@@ -406,7 +405,6 @@ internal fun LyricsDialog(
                                     onSeek = onSeek,
                                     barHeight = 5.dp,
                                     touchTargetHeight = 20.dp,
-                                    thumbSize = 12.dp,
                                 )
                             }
                             Text(
