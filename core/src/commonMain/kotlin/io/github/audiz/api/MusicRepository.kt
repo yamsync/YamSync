@@ -245,8 +245,10 @@ class MusicRepository(
 
     suspend fun translateLyrics(
         lyrics: TrackLyrics,
+        artist: String = "",
+        title: String = "",
         targetLang: String = "ru",
-    ): TrackLyrics? = lyricsClient.translateLyrics(lyrics, targetLang)
+    ): TrackLyrics? = lyricsClient.translateLyrics(lyrics, artist = artist, title = title, targetLang = targetLang)
 
     suspend fun fetchTrackExtendedInfo(
         yandexTrackId: String?,

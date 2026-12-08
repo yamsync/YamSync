@@ -14,11 +14,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -47,7 +49,9 @@ internal fun LyricsDialog(
     positionProvider: () -> Long,
     isTranslationEnabled: Boolean = true,
     loadLyrics: suspend (trackId: String?, title: String, artist: String, durationMs: Long, forceRefresh: Boolean) -> TrackLyrics?,
-    translateLyrics: suspend (lyrics: TrackLyrics, trackKey: String) -> TrackLyrics?,
+    translateLyrics: suspend (lyrics: TrackLyrics, trackKey: String, artist: String, title: String) -> TrackLyrics?,
+    getSavedOffsetMs: (trackKey: String) -> Long = { 0L },
+    onOffsetChange: (trackKey: String, offsetMs: Long) -> Unit = { _, _ -> },
     onSeek: (Long) -> Unit,
     onPlayPause: () -> Unit,
     onDismiss: () -> Unit,
@@ -66,6 +70,13 @@ internal fun LyricsDialog(
     var showTranslation by remember(trackKey) { mutableStateOf(false) }
     var isTranslating by remember(trackKey) { mutableStateOf(false) }
     var translationFailed by remember(trackKey) { mutableStateOf(false) }
+    var syncOffsetMs by remember(trackKey) { mutableLongStateOf(getSavedOffsetMs(trackKey)) }
+
+    fun updateSyncOffset(newOffsetMs: Long) {
+        val clamped = newOffsetMs.coerceIn(-10_000L, 10_000L)
+        syncOffsetMs = clamped
+        onOffsetChange(trackKey, clamped)
+    }
 
     LaunchedEffect(trackKey, reloadNonce) {
         isLoading = true
@@ -131,7 +142,10 @@ internal fun LyricsDialog(
                                 if (state.artistName.isNotBlank()) add(state.artistName)
                                 lyrics?.let { add(it.source.displayName) }
                                 if (lyrics?.isSynced == true) add("Синхр.")
-                                if (showTranslation && lyrics?.hasTranslation == true) add("Перевод")
+                                if (showTranslation && lyrics?.hasTranslation == true) {
+                                    val trSrc = lyrics?.translationSource
+                                    add(if (!trSrc.isNullOrBlank()) "Перевод: $trSrc" else "Перевод")
+                                }
                                 if (translationFailed) add("Перевод недоступен")
                             }
                             if (subtitleParts.isNotEmpty()) {
@@ -158,7 +172,12 @@ internal fun LyricsDialog(
                                         isTranslating = true
                                         translationFailed = false
                                         scope.launch {
-                                            val translated = translateLyrics(loadedLyrics, trackKey)
+                                            val translated = translateLyrics(
+                                                loadedLyrics,
+                                                trackKey,
+                                                state.artistName,
+                                                state.trackTitle,
+                                            )
                                             if (translated != null && translated.hasTranslation) {
                                                 lyrics = translated
                                                 showTranslation = true
@@ -267,7 +286,7 @@ internal fun LyricsDialog(
                                         textAlign = TextAlign.Center,
                                     )
                                     Text(
-                                        text = "Проверили локальный .lrc, LRCLIB и Яндекс Музыку",
+                                        text = "Проверили локальный .lrc, LRCLIB, Яндекс Музыку, Amalgama и lyrics.ovh",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
@@ -285,10 +304,12 @@ internal fun LyricsDialog(
                             currentLyrics.isSynced -> {
                                 SyncedLyricsContent(
                                     lyrics = currentLyrics,
-                                    positionMs = currentPositionMs,
+                                    positionMs = (currentPositionMs + syncOffsetMs).coerceAtLeast(0L),
                                     showTranslation = showTranslation,
                                     isCompact = isCompact,
-                                    onSeek = onSeek,
+                                    onSeek = { targetLineMs ->
+                                        onSeek((targetLineMs - syncOffsetMs).coerceAtLeast(0L))
+                                    },
                                 )
                             }
                             else -> {
@@ -299,6 +320,18 @@ internal fun LyricsDialog(
                                 )
                             }
                         }
+                    }
+
+                    // Тонкая подстройка синхронизации (только для синхронизированного LRC)
+                    if (!isLoading && lyrics?.isSynced == true) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f))
+                        LyricsSyncOffsetBar(
+                            offsetMs = syncOffsetMs,
+                            isCompact = isCompact,
+                            onStepMinus = { updateSyncOffset(syncOffsetMs - SYNC_OFFSET_STEP_MS) },
+                            onStepPlus = { updateSyncOffset(syncOffsetMs + SYNC_OFFSET_STEP_MS) },
+                            onReset = { updateSyncOffset(0L) },
+                        )
                     }
 
                     // Нижняя мини-панель управления воспроизведением
@@ -551,4 +584,110 @@ private fun PlainLyricsContent(
             )
         }
     }
+}
+
+private const val SYNC_OFFSET_STEP_MS = 250L
+private const val SYNC_OFFSET_MIN_MS = -10_000L
+private const val SYNC_OFFSET_MAX_MS = 10_000L
+
+@Composable
+private fun LyricsSyncOffsetBar(
+    offsetMs: Long,
+    isCompact: Boolean,
+    onStepMinus: () -> Unit,
+    onStepPlus: () -> Unit,
+    onReset: () -> Unit,
+) {
+    val isModified = offsetMs != 0L
+    val labelColor = if (isModified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (!isCompact) {
+            Text(
+                text = "Синхронизация",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                maxLines = 1,
+                modifier = Modifier.padding(end = 10.dp),
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            ) {
+                IconButton(
+                    onClick = onStepMinus,
+                    enabled = offsetMs > SYNC_OFFSET_MIN_MS,
+                    modifier = Modifier.size(26.dp).pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Remove,
+                        contentDescription = "Сдвинуть текст позже (-0.25 с)",
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .then(
+                            if (isModified) {
+                                Modifier
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                    .clickable(onClick = onReset)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                            } else Modifier
+                        )
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = formatSyncOffsetSeconds(offsetMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isModified) FontWeight.SemiBold else FontWeight.Medium,
+                        color = labelColor,
+                        maxLines = 1,
+                    )
+                }
+
+                IconButton(
+                    onClick = onStepPlus,
+                    enabled = offsetMs < SYNC_OFFSET_MAX_MS,
+                    modifier = Modifier.size(26.dp).pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "Сдвинуть текст раньше (+0.25 с)",
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatSyncOffsetSeconds(offsetMs: Long): String {
+    if (offsetMs == 0L) return "0.0 с"
+    val sign = if (offsetMs > 0L) "+" else "-"
+    val absMs = kotlin.math.abs(offsetMs)
+    val whole = absMs / 1000L
+    val remHundredths = (absMs % 1000L) / 10L
+    val frac = when {
+        remHundredths == 0L -> "0"
+        remHundredths % 10L == 0L -> (remHundredths / 10L).toString()
+        else -> remHundredths.toString().padStart(2, '0')
+    }
+    return "$sign$whole.$frac с"
 }

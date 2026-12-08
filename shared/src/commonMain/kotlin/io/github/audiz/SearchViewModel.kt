@@ -2337,17 +2337,32 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         return result
     }
 
+    private val lyricsOffsetByTrack = mutableMapOf<String, Long>()
+
+    fun getLyricsOffsetMs(trackKey: String): Long = lyricsOffsetByTrack[trackKey] ?: 0L
+
+    fun setLyricsOffsetMs(trackKey: String, offsetMs: Long) {
+        val clamped = offsetMs.coerceIn(-10_000L, 10_000L)
+        if (clamped == 0L) {
+            lyricsOffsetByTrack.remove(trackKey)
+        } else {
+            lyricsOffsetByTrack[trackKey] = clamped
+        }
+    }
+
     /**
-     * Переводит загруженный текст песни на русский (построчно с сохранением LRC-таймкодов)
-     * и обновляет кеш в памяти.
+     * Переводит загруженный текст песни на русский (приоритет: Amalgama → автоперевод)
+     * с сохранением LRC-таймкодов и обновляет кеш в памяти.
      */
     suspend fun translateTrackLyrics(
         lyrics: TrackLyrics,
         trackKey: String,
+        artist: String,
+        title: String,
     ): TrackLyrics? {
         if (lyrics.hasTranslation) return lyrics
         val translated = withContext(DispatcherIO) {
-            repository.translateLyrics(lyrics, targetLang = "ru")
+            repository.translateLyrics(lyrics, artist = artist, title = title, targetLang = "ru")
         }
         if (translated != null) {
             lyricsCache[trackKey] = translated

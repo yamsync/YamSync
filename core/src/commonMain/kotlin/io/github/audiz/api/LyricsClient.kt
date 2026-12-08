@@ -33,6 +33,7 @@ private data class LrcLibEntry(
 
 class LyricsClient(
     private val context: ApiSessionContext,
+    private val amalgamaClient: AmalgamaClient = AmalgamaClient(context),
 ) {
     private val client get() = context.client
     private val json get() = context.json
@@ -42,8 +43,9 @@ class LyricsClient(
     }
 
     /**
-     * Загружает текст песни из сетевых источников (LRCLIB + Яндекс Музыка параллельно).
-     * Приоритет: синхронизированный LRC → текст из Яндекс Музыки → обычный текст из LRCLIB.
+     * Загружает текст песни из сетевых источников:
+     * 1) LRCLIB + Яндекс Музыка параллельно (приоритет: синхронизированный LRC → Яндекс → LRCLIB),
+     * 2) если не найдено — Amalgama (сразу с литературным переводом) и lyrics.ovh.
      */
     suspend fun fetchOnlineLyrics(
         yandexTrackId: String?,
@@ -79,7 +81,67 @@ class LyricsClient(
             return@coroutineScope yandexResult
         }
 
-        lrcLibResult
+        if (lrcLibResult != null) {
+            return@coroutineScope lrcLibResult
+        }
+
+        // Запасные источники: Amalgama + lyrics.ovh параллельно
+        if (title.isBlank() || artist.isBlank()) return@coroutineScope null
+        val amalgamaDeferred = async { fetchFromAmalgama(artist, title) }
+        val lyricsOvhDeferred = async { fetchFromLyricsOvh(artist, title) }
+
+        val amalgamaResult = amalgamaDeferred.await()
+        if (amalgamaResult != null) {
+            lyricsOvhDeferred.cancel()
+            return@coroutineScope amalgamaResult
+        }
+        lyricsOvhDeferred.await()
+    }
+
+    private suspend fun fetchFromAmalgama(artist: String, title: String): TrackLyrics? {
+        val pairs = amalgamaClient.fetchTranslationPairs(artist, title) ?: return null
+        val plain = pairs.joinToString("\n") { it.first }.trim()
+        if (plain.isBlank()) return null
+        val translated = pairs.joinToString("\n") { it.second }.trim().takeIf { it.isNotBlank() }
+        return TrackLyrics(
+            lines = emptyList(),
+            plainText = plain,
+            isSynced = false,
+            source = LyricsSource.AMALGAMA,
+            translatedPlainText = translated,
+            translationSource = if (translated != null) "Amalgama" else null,
+        )
+    }
+
+    private suspend fun fetchFromLyricsOvh(artist: String, title: String): TrackLyrics? {
+        return withTimeoutOrNull(LYRICS_OVH_TIMEOUT_MS) {
+            try {
+                val primaryArtist = artist.substringBefore(",").substringBefore(" feat.").trim()
+                val cleanTitle = title.substringBefore("(").substringBefore("[").trim().ifBlank { title.trim() }
+                val encodedArtist = primaryArtist.encodeURLPathPart()
+                val encodedTitle = cleanTitle.encodeURLPathPart()
+                val response: HttpResponse = client.get("$LYRICS_OVH_URL/$encodedArtist/$encodedTitle") {
+                    header(HttpHeaders.UserAgent, LRCLIB_USER_AGENT)
+                }
+                if (response.status != HttpStatusCode.OK) return@withTimeoutOrNull null
+                val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+                val text = root["lyrics"]?.jsonPrimitive?.content?.trim()
+                    ?.replace("\r\n", "\n")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return@withTimeoutOrNull null
+                TrackLyrics(
+                    lines = emptyList(),
+                    plainText = text,
+                    isSynced = false,
+                    source = LyricsSource.LYRICS_OVH,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CoreLogger.d("LyricsClient", "lyrics.ovh ошибка: ${e.message}")
+                null
+            }
+        }
     }
 
     private suspend fun fetchFromYandexSupplement(trackId: String): TrackLyrics? {
@@ -258,11 +320,13 @@ class LyricsClient(
     }
 
     /**
-     * Построчно переводит текст песни на [targetLang] с сохранением 1-в-1 соответствия
-     * таймкодам (переводим только уникальные непустые строки батчами).
+     * Построчно переводит текст песни на [targetLang] с сохранением 1-в-1 соответствия таймкодам.
+     * Приоритет для русского: литературный перевод с Amalgama (с допереводом несовпавших строк) → автоперевод.
      */
     suspend fun translateLyrics(
         lyrics: TrackLyrics,
+        artist: String = "",
+        title: String = "",
         targetLang: String = "ru",
     ): TrackLyrics? {
         if (lyrics.hasTranslation) return lyrics
@@ -275,8 +339,52 @@ class LyricsClient(
         val uniqueLines = rawLines.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (uniqueLines.isEmpty()) return null
 
-        val translatedMap = translateUniqueLines(uniqueLines, targetLang)
+        // 1. Пробуем литературный перевод с Amalgama (если переводим на русский и известны артист/трек)
+        val amalgamaMap = if (targetLang == "ru" && artist.isNotBlank() && title.isNotBlank()) {
+            val pairs = amalgamaClient.fetchTranslationPairs(artist, title)
+            if (!pairs.isNullOrEmpty()) {
+                val map = HashMap<String, String>(pairs.size)
+                for ((orig, trans) in pairs) {
+                    val norm = AmalgamaClient.normalizeLineForMatch(orig)
+                    if (norm.isNotEmpty() && trans.isNotBlank() && norm !in map) {
+                        map[norm] = trans
+                    }
+                }
+                map
+            } else emptyMap()
+        } else emptyMap()
+
+        val translatedMap = HashMap<String, String>(uniqueLines.size)
+        var amalgamaMatchedCount = 0
+        val unmatchedLines = mutableListOf<String>()
+
+        for (line in uniqueLines) {
+            val norm = AmalgamaClient.normalizeLineForMatch(line)
+            val fromAmalgama = amalgamaMap[norm]
+            if (fromAmalgama != null) {
+                translatedMap[line] = fromAmalgama
+                amalgamaMatchedCount++
+            } else {
+                unmatchedLines.add(line)
+            }
+        }
+
+        val usedAmalgama = amalgamaMatchedCount >= minOf(uniqueLines.size, maxOf(2, (uniqueLines.size * 35) / 100))
+        val linesToAutoTranslate = if (usedAmalgama) {
+            unmatchedLines
+        } else {
+            // Если совпадений с Amalgama слишком мало (другая версия песни), переводим целиком автопереводом
+            translatedMap.clear()
+            uniqueLines
+        }
+
+        if (linesToAutoTranslate.isNotEmpty()) {
+            val autoMap = translateUniqueLines(linesToAutoTranslate, targetLang)
+            translatedMap.putAll(autoMap)
+        }
+
         if (translatedMap.isEmpty()) return null
+        val sourceLabel = if (usedAmalgama) "Amalgama" else "Автоперевод"
 
         return if (lyrics.isSynced) {
             val newLines = lyrics.lines.map { line ->
@@ -288,6 +396,7 @@ class LyricsClient(
             lyrics.copy(
                 lines = newLines,
                 translatedPlainText = newLines.mapNotNull { it.translation?.takeIf(String::isNotBlank) }.joinToString("\n"),
+                translationSource = sourceLabel,
             )
         } else {
             val translatedLines = rawLines.map { line ->
@@ -296,7 +405,10 @@ class LyricsClient(
             }
             val translatedPlain = translatedLines.joinToString("\n")
             if (translatedPlain.equals(lyrics.plainText, ignoreCase = true)) return null
-            lyrics.copy(translatedPlainText = translatedPlain)
+            lyrics.copy(
+                translatedPlainText = translatedPlain,
+                translationSource = sourceLabel,
+            )
         }
     }
 
@@ -409,9 +521,11 @@ class LyricsClient(
     companion object {
         private const val LRCLIB_GET_URL = "https://lrclib.net/api/get"
         private const val LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
+        private const val LYRICS_OVH_URL = "https://api.lyrics.ovh/v1"
+        private const val LYRICS_OVH_TIMEOUT_MS = 4_000L
         private const val GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
         private const val MYMEMORY_TRANSLATE_URL = "https://api.mymemory.translated.net/get"
         private const val TRANSLATE_TIMEOUT_MS = 6_000L
-        private const val LRCLIB_USER_AGENT = "Audiz/1.0 (https://github.com/audiz)"
+        private const val LRCLIB_USER_AGENT = "YamSync/1.1.3 (https://github.com/yamsync/YamSync)"
     }
 }
