@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.dp
 
 data class SettingsState(
     val isRecordToDiskActive: Boolean = false,
-    val selectedQuality: String = "2",
+    val selectedQuality: String = "1",
     val appTheme: String = "Dark",
     val accentColor: String = "purple",
     val musicStoragePath: String = "",
@@ -258,7 +258,7 @@ private enum class SettingsSection(
 
     fun summary(state: SettingsState): String? = when (this) {
         Sound -> if (state.crossfadeSeconds == 0) "Переход выключен" else "Переход: ${state.crossfadeSeconds} сек"
-        Downloads -> if (state.selectedQuality == "1") "Низкое качество" else "Высокое качество"
+        Downloads -> if (state.selectedQuality == "1") "Оптимальное качество" else "Максимальное качество"
         Appearance -> {
             val theme = when (state.appTheme) {
                 "Light" -> "Светлая"
