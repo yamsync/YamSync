@@ -253,27 +253,63 @@ private fun CrossfadeSettings(state: SettingsState, actions: SettingsActions) {
 @Composable
 private fun DownloadQualitySettings(state: SettingsState, actions: SettingsActions) {
     Text(
-        text = "Качество скачивания",
+        text = "Качество звука",
         style = MaterialTheme.typography.labelLarge
     )
-    Spacer(modifier = Modifier.height(4.dp))
+    Spacer(modifier = Modifier.height(6.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        QualityOptionRow(
+            selected = state.selectedQuality == "1",
+            title = "Оптимальное (рекомендуется)",
+            description = "Хороший звук, быстрый старт и заметно меньше трафика и места",
+            onClick = { actions.onSaveQuality("1") },
+        )
+        QualityOptionRow(
+            selected = state.selectedQuality == "2",
+            title = "Максимальное",
+            description = "Выше битрейт, но больше расход трафика и вес файлов; на большинстве наушников разница почти не слышна",
+            onClick = { actions.onSaveQuality("2") },
+        )
+    }
+}
+
+@Composable
+private fun QualityOptionRow(
+    selected: Boolean,
+    title: String,
+    description: String,
+    onClick: () -> Unit,
+) {
     Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(
-                selected = state.selectedQuality == "1",
-                onClick = { actions.onSaveQuality("1") }
+        RadioButton(
+            selected = selected,
+            onClick = onClick,
+            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+        )
+        Column(
+            modifier = Modifier.weight(1f).padding(start = 4.dp, top = 10.dp, end = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Text("Low", style = MaterialTheme.typography.bodyMedium)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(
-                selected = state.selectedQuality == "2",
-                onClick = { actions.onSaveQuality("2") }
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text("High", style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
