@@ -24,7 +24,7 @@ actual object LocalStreamProxy {
 
     private val proxyScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
-    private val activeDataSources = ConcurrentHashMap<String, AndroidStreamMediaDataSource>()
+    private val activeSessions = ConcurrentHashMap<String, AndroidStreamSession>()
 
     actual fun start(
         repository: MusicRepository,
@@ -39,7 +39,7 @@ actual object LocalStreamProxy {
         this.onTrackSavedCallback = onTrackSaved
         this.onStreamReadFailedCallback = onStreamReadFailed
         this.isStarted = true
-        AppLogger.d("LocalStreamProxy", "⚡ [StreamProxy] Android LocalStreamProxy активирован (MediaDataSource)")
+        AppLogger.d("LocalStreamProxy", "⚡ [StreamProxy] Android LocalStreamProxy активирован (Media3 DataSource)")
     }
 
     actual fun stop() {
@@ -48,8 +48,8 @@ actual object LocalStreamProxy {
         onStreamReadFailedCallback = null
         activeDownloadJobs.values.forEach { it.cancel() }
         activeDownloadJobs.clear()
-        activeDataSources.values.forEach { it.close() }
-        activeDataSources.clear()
+        activeSessions.values.forEach { it.close() }
+        activeSessions.clear()
         AppLogger.d("LocalStreamProxy", "⚡ [StreamProxy] Android LocalStreamProxy остановлен")
     }
 
@@ -81,14 +81,14 @@ actual object LocalStreamProxy {
         return "yamusic-stream://stream/$cleanTrackId.$ext?quality=$quality&title=$encTitle&artist=$encArtist"
     }
 
-    fun createMediaDataSource(
+    fun createStreamSession(
         trackId: String,
         quality: String,
         title: String,
         artist: String
-    ): AndroidStreamMediaDataSource? {
+    ): AndroidStreamSession? {
         val repo = repository ?: return null
-        val dataSource = AndroidStreamMediaDataSource(
+        val session = AndroidStreamSession(
             repository = repo,
             trackId = trackId,
             quality = quality,
@@ -99,12 +99,12 @@ actual object LocalStreamProxy {
                 }
             }
         )
-        activeDataSources[trackId] = dataSource
-        return dataSource
+        activeSessions.put(trackId, session)?.close()
+        return session
     }
 
-    fun releaseMediaDataSource(trackId: String) {
-        activeDataSources.remove(trackId)?.close()
+    fun releaseStreamSession(trackId: String) {
+        activeSessions.remove(trackId)?.close()
     }
 
     private fun triggerBackgroundSave(
