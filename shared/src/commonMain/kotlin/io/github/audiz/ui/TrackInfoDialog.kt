@@ -9,10 +9,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
@@ -21,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -38,6 +42,7 @@ import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.TrackExtendedInfo
 import io.github.audiz.models.TrackWikiSummary
 import io.github.audiz.player.PlayerUiState
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -49,11 +54,22 @@ internal fun TrackInfoDialog(
     onOpenAlbum: ((albumId: Long, albumTitle: String) -> Unit)? = null,
     onPlaySimilarTrack: ((FullTrackInfo) -> Unit)? = null,
     onQueueSimilarTrack: ((FullTrackInfo) -> Unit)? = null,
+    onAddSimilarTrackToPlaylist: ((FullTrackInfo) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var info by remember { mutableStateOf<TrackExtendedInfo?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var reloadNonce by remember { mutableIntStateOf(0) }
+    var queuedTrackId by remember { mutableStateOf<String?>(null) }
+    var queuedTrackTitle by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(queuedTrackId) {
+        if (queuedTrackId != null) {
+            delay(2_200L)
+            queuedTrackId = null
+            queuedTrackTitle = null
+        }
+    }
 
     val trackKey = "${state.trackId.orEmpty()}|${state.trackTitle}|${state.artistName}"
 
@@ -144,6 +160,7 @@ internal fun TrackInfoDialog(
                     val current = info
                     Column(
                         modifier = Modifier
+                            .weight(1f, fill = false)
                             .fillMaxWidth()
                             .verticalScroll(scrollState)
                             .padding(horizontal = if (isCompact) 16.dp else 20.dp, vertical = 16.dp),
@@ -429,6 +446,7 @@ internal fun TrackInfoDialog(
                                     current.similarTracks.forEachIndexed { idx, simTrack ->
                                         SimilarTrackItemRow(
                                             track = simTrack,
+                                            justQueued = queuedTrackId == simTrack.id,
                                             onPlay = onPlaySimilarTrack?.let { play ->
                                                 {
                                                     onDismiss()
@@ -436,7 +454,14 @@ internal fun TrackInfoDialog(
                                                 }
                                             },
                                             onQueue = onQueueSimilarTrack?.let { queue ->
-                                                { queue(simTrack) }
+                                                {
+                                                    queue(simTrack)
+                                                    queuedTrackId = simTrack.id
+                                                    queuedTrackTitle = simTrack.title
+                                                }
+                                            },
+                                            onAddToPlaylist = onAddSimilarTrackToPlaylist?.let { add ->
+                                                { add(simTrack) }
                                             },
                                         )
                                         if (idx < current.similarTracks.lastIndex) {
@@ -449,6 +474,34 @@ internal fun TrackInfoDialog(
                             }
                         }
                     }
+
+                    // Подтверждение добавления в очередь
+                    val toastTitle = queuedTrackTitle
+                    if (toastTitle != null) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF1D9E75).copy(alpha = 0.14f))
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = Color(0xFF1D9E75),
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "«$toastTitle» добавлен в очередь",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFF1D9E75),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -458,10 +511,14 @@ internal fun TrackInfoDialog(
 @Composable
 private fun SimilarTrackItemRow(
     track: FullTrackInfo,
+    justQueued: Boolean,
     onPlay: (() -> Unit)?,
     onQueue: (() -> Unit)?,
+    onAddToPlaylist: (() -> Unit)?,
 ) {
     val thumb = rememberCoverBitmap(track.coverUri, 120)
+    var menuExpanded by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -530,17 +587,50 @@ private fun SimilarTrackItemRow(
             )
         }
 
-        if (onQueue != null) {
-            IconButton(
-                onClick = onQueue,
-                modifier = Modifier.size(30.dp).pointerHoverIcon(PointerIcon.Hand),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                    contentDescription = "Добавить в очередь",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
+        if (onQueue != null || onAddToPlaylist != null) {
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(30.dp).pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(
+                        imageVector = if (justQueued) Icons.Filled.Check else Icons.Filled.MoreVert,
+                        contentDescription = if (justQueued) "Добавлено в очередь" else "Действия с треком",
+                        tint = if (justQueued) Color(0xFF1D9E75) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    if (onQueue != null) {
+                        DropdownMenuItem(
+                            text = { Text("Следующим в очередь", maxLines = 1) },
+                            leadingIcon = {
+                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onQueue()
+                            },
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        )
+                    }
+                    if (onAddToPlaylist != null) {
+                        DropdownMenuItem(
+                            text = { Text("Добавить в плейлист", maxLines = 1) },
+                            leadingIcon = {
+                                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onAddToPlaylist()
+                            },
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        )
+                    }
+                }
             }
         }
     }

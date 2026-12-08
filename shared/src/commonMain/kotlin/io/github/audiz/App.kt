@@ -910,6 +910,9 @@ fun App() {
                     onQueueSimilarTrack = { simTrack ->
                         searchViewModel.addToUpNext(simTrack)
                     },
+                    onAddSimilarTrackToPlaylist = { simTrack ->
+                        dialog = AppDialog.AddToPlaylist(simTrack)
+                    },
                     onDismiss = { dialog = null },
                 )
 
