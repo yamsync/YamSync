@@ -71,12 +71,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
 
       - name: Build Linux Package
-        run: ./gradlew :desktopApp:packageDeb --stacktrace
+        run: ./gradlew :desktopApp:packageReleaseDeb --stacktrace
 
       - name: Collect Linux Artifacts
         run: |
           mkdir -p release-linux
-          find desktopApp/build/compose/binaries/main -name "*.deb" -exec cp {} release-linux/ \;
+          find desktopApp/build/compose/binaries/main-release -name "*.deb" -exec cp {} release-linux/ \;
 
       - name: Upload Linux Artifacts
         uses: actions/upload-artifact@v4

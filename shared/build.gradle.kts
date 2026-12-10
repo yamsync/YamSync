@@ -68,16 +68,19 @@ kotlin {
                 // FLAC playback fallback
                 implementation("org.jflac:jflac-codec:1.5.2")
 
-                // JavaFX Media (AAC, M4A, MP3, WAV) for Windows, Linux, macOS
+                // JavaFX Media (AAC, M4A, MP3, WAV) — подключаем нативные артефакты только текущей ОС сборки
                 val javafxVersion = "21.0.6"
-                implementation("org.openjfx:javafx-base:$javafxVersion")
-                implementation("org.openjfx:javafx-graphics:$javafxVersion")
-                implementation("org.openjfx:javafx-media:$javafxVersion")
-                for (platform in listOf("win", "linux", "mac")) {
-                    implementation("org.openjfx:javafx-base:$javafxVersion:$platform")
-                    implementation("org.openjfx:javafx-graphics:$javafxVersion:$platform")
-                    implementation("org.openjfx:javafx-media:$javafxVersion:$platform")
+                val osName = System.getProperty("os.name").lowercase()
+                val osArch = System.getProperty("os.arch").lowercase()
+                val isArm64 = osArch.contains("aarch64") || osArch.contains("arm64")
+                val javafxPlatform = when {
+                    osName.contains("win") -> "win"
+                    osName.contains("mac") || osName.contains("darwin") -> if (isArm64) "mac-aarch64" else "mac"
+                    else -> if (isArm64) "linux-aarch64" else "linux"
                 }
+                implementation("org.openjfx:javafx-base:$javafxVersion:$javafxPlatform")
+                implementation("org.openjfx:javafx-graphics:$javafxVersion:$javafxPlatform")
+                implementation("org.openjfx:javafx-media:$javafxVersion:$javafxPlatform")
             }
         }
 
