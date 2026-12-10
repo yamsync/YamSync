@@ -16,17 +16,25 @@ class TrackListSortTest {
     )
 
     @Test
-    fun defaultAndReversePreserveAndInvertOriginalOrder() {
+    fun defaultTogglesBetweenOriginalAndReversedOrder() {
         val defaultSort = TrackListSort()
         assertEquals(listOf("1", "2", "3", "4"), defaultSort.applyTo(sampleTracks).map { it.id })
         assertNull(defaultSort.shortBadge())
 
-        val reverseSort = defaultSort.selectField(TrackListSortField.REVERSE)
+        // Повторный клик по «По умолчанию» включает обратный порядок
+        val reverseSort = defaultSort.selectField(TrackListSortField.DEFAULT)
         assertEquals(listOf("4", "3", "2", "1"), reverseSort.applyTo(sampleTracks).map { it.id })
         assertEquals("Обратный", reverseSort.shortBadge())
 
+        // Ещё один клик возвращает исходный порядок
         val backToDefault = reverseSort.selectField(TrackListSortField.DEFAULT)
         assertEquals(listOf("1", "2", "3", "4"), backToDefault.applyTo(sampleTracks).map { it.id })
+        assertNull(backToDefault.shortBadge())
+
+        // Переход с другого режима на «По умолчанию» всегда начинает с исходного порядка
+        val fromArtist = TrackListSort().selectField(TrackListSortField.ARTIST).selectField(TrackListSortField.DEFAULT)
+        assertEquals(listOf("1", "2", "3", "4"), fromArtist.applyTo(sampleTracks).map { it.id })
+        assertNull(fromArtist.shortBadge())
     }
 
     @Test
