@@ -28,3 +28,6 @@ GEMINI.md.txt
 .android/
 .gradle_home/
 .rbpo-cache/
+*.jks
+*.keystore
+keystore.properties
