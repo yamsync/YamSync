@@ -1081,6 +1081,20 @@ class PlaylistManager(
                 val claimedPathsInRun = mutableSetOf<String>()
                 val claimedNameKeysInRun = mutableSetOf<String>()
                 val orderedResolvedPaths = mutableListOf<String>()
+                val supersededLegacyPaths = mutableSetOf<String>()
+
+                // Ключи "artist::plainTitle" треков без version — для них базовое имя файла (без version) зарезервировано
+                val unversionedNameKeys = mutableSetOf<String>()
+                fun registerUnversionedKey(track: FullTrackInfo) {
+                    if (track.version.isNullOrBlank()) {
+                        val artist = track.artists.firstOrNull()?.name ?: "Unknown Artist"
+                        val plainKey = "${artist.trim().lowercase()}::${track.title.trim().lowercase()}"
+                        unversionedNameKeys.add(plainKey)
+                    }
+                }
+                for (track in knownTracks) {
+                    registerUnversionedKey(track)
+                }
 
                 data class PendingChunkDownload(
                     val chunkIndex: Int,
@@ -1108,6 +1122,7 @@ class PlaylistManager(
                                         val baseId = track.id.substringBefore(":")
                                         knownTracksMap[baseId] = track
                                         track.realId?.substringBefore(":")?.let { knownTracksMap[it] = track }
+                                        registerUnversionedKey(track)
                                     }
                                     detailsFetchError = null
                                     break
@@ -1175,8 +1190,11 @@ class PlaylistManager(
                             }
 
                             val artist = track.artists.firstOrNull()?.name ?: "Unknown Artist"
-                            val displayTitle = LocalTrackResolver.formatTrackTitle(track.title, track.version)
-                            val nameKey = "${artist.trim().lowercase()}::${displayTitle.trim().lowercase()}"
+                            val plainTitle = track.title.trim()
+                            val displayTitle = LocalTrackResolver.formatTrackTitle(plainTitle, track.version)
+                            val hasDistinctVersionTitle = !displayTitle.equals(plainTitle, ignoreCase = true)
+                            val nameKey = "${artist.trim().lowercase()}::${displayTitle.lowercase()}"
+                            val plainNameKey = "${artist.trim().lowercase()}::${plainTitle.lowercase()}"
 
                             val existingById = withContext(DispatcherIO) {
                                 downloadManager.localTrackResolver.getDownloadedTrackPathById(baseId)
@@ -1187,12 +1205,38 @@ class PlaylistManager(
                                 }
                             } else null
 
-                            val existingFile = existingById ?: existingByName
+                            // Обратная совместимость: если трек с version ранее был скачан старым кодом без version в имени,
+                            // переиспользуем его (если базовое имя не зарезервировано за треком без version и ещё не занято).
+                            val canUseLegacyPlainFile = hasDistinctVersionTitle && plainNameKey !in unversionedNameKeys
+                            val legacyPlainFile = if (canUseLegacyPlainFile) {
+                                withContext(DispatcherIO) {
+                                    downloadManager.getDownloadedTrackPath(artist, plainTitle)
+                                }
+                            } else null
+
+                            val preferredExisting = existingById ?: existingByName
+                            val existingFile = when {
+                                preferredExisting != null && preferredExisting !in claimedPathsInRun -> {
+                                    // Если уже есть новый файл с version, старый legacy-файл без version убираем из дублей плейлиста
+                                    if (legacyPlainFile != null && legacyPlainFile != preferredExisting && legacyPlainFile !in claimedPathsInRun) {
+                                        supersededLegacyPaths.add(legacyPlainFile)
+                                    }
+                                    preferredExisting
+                                }
+                                preferredExisting == null && legacyPlainFile != null && legacyPlainFile !in claimedPathsInRun -> {
+                                    legacyPlainFile
+                                }
+                                else -> preferredExisting ?: legacyPlainFile
+                            }
 
                             if (existingFile != null && existingFile !in claimedPathsInRun) {
                                 claimedPathsInRun.add(existingFile)
+                                supersededLegacyPaths.remove(existingFile)
                                 if (existingById == null) {
                                     claimedNameKeysInRun.add(nameKey)
+                                    if (existingFile == legacyPlainFile) {
+                                        claimedNameKeysInRun.add(plainNameKey)
+                                    }
                                 }
                                 resolvedChunkPaths[chunkIndex] = existingFile
                                 alreadyOnDiskCount++
@@ -1240,6 +1284,7 @@ class PlaylistManager(
                                 when (outcome) {
                                     is TrackDownloadOutcome.Success -> {
                                         claimedPathsInRun.add(outcome.path)
+                                        supersededLegacyPaths.remove(outcome.path)
                                         resolvedChunkPaths[chunkIndex] = outcome.path
                                         if (outcome.alreadyExisted) {
                                             alreadyOnDiskCount++
@@ -1282,7 +1327,11 @@ class PlaylistManager(
                             val idx = localPlaylists.indexOfFirst { it.id == localPl.id }
                             if (idx >= 0) {
                                 val cur = localPlaylists[idx]
-                                val mergedPaths = (orderedResolvedPaths + cur.trackPaths).distinct()
+                                val orderedSet = orderedResolvedPaths.toHashSet()
+                                val preservedExtra = cur.trackPaths.filter { path ->
+                                    path !in orderedSet && (path !in supersededLegacyPaths || path in claimedPathsInRun)
+                                }
+                                val mergedPaths = (orderedResolvedPaths + preservedExtra).distinct()
                                 if (mergedPaths != cur.trackPaths) {
                                     localPlaylists[idx] = cur.copy(
                                         trackPaths = mergedPaths,
