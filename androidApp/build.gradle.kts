@@ -11,6 +11,28 @@ val appVersion: String = providers.environmentVariable("APP_VERSION").orNull
     ?.removePrefix("v")?.takeIf { Regex("""\d+(\.\d+){1,2}""").matches(it) }
     ?: providers.gradleProperty("appVersion").get()
 
+val appVersionCode: Int = appVersion.split(".")
+    .mapNotNull { it.toIntOrNull() }
+    .let { parts ->
+        val major = parts.getOrElse(0) { 1 }
+        val minor = parts.getOrElse(1) { 0 }
+        val patch = parts.getOrElse(2) { 0 }
+        (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
+    }
+
+val releaseKeystoreFile = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.let { file(it) }
+    ?.takeIf { it.exists() }
+    ?: file("release.jks").takeIf { it.exists() }
+val releaseStorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
+val hasReleaseSigning = releaseKeystoreFile != null &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
 android {
     namespace = "io.github.audiz.android"
     compileSdk = 35
@@ -19,8 +41,19 @@ android {
         applicationId = "io.github.audiz.yandexdownloader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
+        versionCode = appVersionCode
         versionName = appVersion
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -34,7 +67,11 @@ android {
             ndk {
                 abiFilters += listOf("arm64-v8a")
             }
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
