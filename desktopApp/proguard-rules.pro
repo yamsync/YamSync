@@ -34,6 +34,9 @@
 # JavaFX / Audio codecs (reflection and native hooks)
 -keep class javafx.** { *; }
 -keep class com.sun.javafx.** { *; }
+-keep class com.sun.prism.** { *; }
+-keep class com.sun.glass.** { *; }
+-keep class com.sun.scenario.** { *; }
 -keep class com.sun.media.** { *; }
 -keep class javazoom.jl.** { *; }
 -keep class org.jflac.** { *; }
