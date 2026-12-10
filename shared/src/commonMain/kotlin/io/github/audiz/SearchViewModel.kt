@@ -57,6 +57,8 @@ import io.github.audiz.player.PlaybackSessionManager
 import io.github.audiz.tracklist.TrackListCoordinator
 import io.github.audiz.tracklist.TrackListNavigation
 import io.github.audiz.tracklist.TrackListScrollRequest
+import io.github.audiz.tracklist.TrackListSort
+import io.github.audiz.tracklist.TrackListSortField
 import io.github.audiz.util.AppLogger
 import io.github.audiz.search.PlaylistTrackIndex
 import io.github.audiz.search.SearchSuggestion
@@ -216,6 +218,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     val canLoadMore: Boolean
         get() = trackListCoordinator.canLoadMore
+
+    val currentTrackListSort: TrackListSort
+        get() = trackListCoordinator.sortOrder
+
+    fun selectTrackListSort(field: TrackListSortField) {
+        trackListCoordinator.selectSortField(field)
+    }
 
     val downloadingTrackId: String? get() = downloadManager.downloadingTrackId
     val isTrackDownloading: Boolean get() = downloadManager.isTrackDownloading

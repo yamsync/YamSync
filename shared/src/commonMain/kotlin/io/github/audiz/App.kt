@@ -622,6 +622,10 @@ fun App() {
                                 searchViewModel.localPlaylists
                                     .firstOrNull { it.title == searchViewModel.currentScreenTitle }
                                     ?.let { localPl -> { dialog = AppDialog.DeleteLocalPlaylist(localPl) } }
+                            } else null,
+                            sortOrder = searchViewModel.currentTrackListSort,
+                            onSelectSortField = if (!isWaveQueue) { field ->
+                                searchViewModel.selectTrackListSort(field)
                             } else null
                         )
                     }

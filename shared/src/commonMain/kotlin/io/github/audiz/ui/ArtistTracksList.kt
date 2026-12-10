@@ -1,5 +1,6 @@
 package io.github.audiz.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -8,18 +9,24 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
@@ -30,6 +37,8 @@ import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.playlist.PlaylistDownloadProgress
 import io.github.audiz.tracklist.TrackListScrollRequest
+import io.github.audiz.tracklist.TrackListSort
+import io.github.audiz.tracklist.TrackListSortField
 
 @Composable
 private fun LazyListState.OnBottomReached(buffer: Int = 2, onLoadMore: () -> Unit) {
@@ -88,10 +97,13 @@ fun ArtistTracksList(
     activeDownloadProgress: PlaylistDownloadProgress? = null,
     onCancelDownload: (() -> Unit)? = null,
     onDeleteLocalPlaylist: (() -> Unit)? = null,
+    sortOrder: TrackListSort = TrackListSort(),
+    onSelectSortField: ((TrackListSortField) -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(bottom = 16.dp),
 ) {
     val listState = rememberLazyListState()
     val visibleTrackIndices by listState.rememberVisiblePlaylistTrackIndices()
+    var showSortDialog by remember { mutableStateOf(false) }
     listState.OnBottomReached { if (canLoadMore) onLoadMore() }
 
     val scrollTargetIndex = scrollToTrackRequest?.let { request ->
@@ -167,15 +179,36 @@ fun ArtistTracksList(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val sortBadge = sortOrder.shortBadge()
+                if (sortBadge != null && onSelectSortField != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showSortDialog = true }
+                            .pointerHoverIcon(PointerIcon.Hand)
+                    ) {
+                        Text(
+                            text = sortBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
 
+            val hasSortAction = onSelectSortField != null && tracks.size > 1
             val hasDownloadAction = onDownloadAllTracks != null
             val hasArtistAction = commonArtist != null && onArtistClick != null
             val hasWaveAction = waveArtist != null && waveArtist.id > 0L && onStartArtistWave != null
             val hasRefreshAction = onRefresh != null
             val hasLoadAllAction = canLoadMore && total > tracks.size
             val hasDeleteAction = onDeleteLocalPlaylist != null
-            val hasMenuActions = hasDownloadAction || hasArtistAction || hasWaveAction ||
+            val hasMenuActions = hasSortAction || hasDownloadAction || hasArtistAction || hasWaveAction ||
                 hasRefreshAction || hasLoadAllAction || hasDeleteAction
 
             if (hasMenuActions) {
@@ -197,6 +230,24 @@ fun ArtistTracksList(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false }
                     ) {
+                        if (hasSortAction) {
+                            val badge = sortOrder.shortBadge()
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (badge != null) "Сортировка · $badge" else "Сортировка",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null) },
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                onClick = {
+                                    menuExpanded = false
+                                    showSortDialog = true
+                                }
+                            )
+                        }
                         if (onDownloadAllTracks != null) {
                             if (isDownloadingThisList && onCancelDownload != null) {
                                 DropdownMenuItem(
@@ -476,5 +527,150 @@ fun ArtistTracksList(
             }
         }
     }
+
+    if (showSortDialog && onSelectSortField != null) {
+        TrackListSortDialog(
+            currentSort = sortOrder,
+            onSelectField = { field ->
+                val closesImmediately = field == TrackListSortField.DEFAULT || field == TrackListSortField.REVERSE
+                onSelectSortField(field)
+                if (closesImmediately) {
+                    showSortDialog = false
+                }
+            },
+            onDismiss = { showSortDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun TrackListSortDialog(
+    currentSort: TrackListSort,
+    onSelectField: (TrackListSortField) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = listOf(
+        TrackListSortField.DEFAULT to "По умолчанию",
+        TrackListSortField.TITLE to "По названию",
+        TrackListSortField.ARTIST to "По исполнителю",
+        TrackListSortField.REVERSE to "Обратный порядок"
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Sort,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Сортировка списка",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                options.forEach { (field, label) ->
+                    val isSelected = currentSort.field == field
+                    val supportsDirection = field == TrackListSortField.TITLE || field == TrackListSortField.ARTIST
+                    val subtitle = when {
+                        isSelected && supportsDirection -> if (currentSort.ascending) "А → Я (нажмите ещё раз для Я → А)" else "Я → А (нажмите ещё раз для А → Я)"
+                        field == TrackListSortField.DEFAULT -> "Исходный порядок"
+                        field == TrackListSortField.REVERSE -> "В обратном порядке"
+                        else -> null
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectField(field) }
+                            .pointerHoverIcon(PointerIcon.Hand)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (subtitle != null) {
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            when {
+                                isSelected && supportsDirection -> Icon(
+                                    imageVector = if (currentSort.ascending) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                isSelected -> Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                field == TrackListSortField.REVERSE -> Icon(
+                                    imageVector = Icons.Filled.SwapVert,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+            ) {
+                Text("Готово")
+            }
+        }
+    )
 }
 
