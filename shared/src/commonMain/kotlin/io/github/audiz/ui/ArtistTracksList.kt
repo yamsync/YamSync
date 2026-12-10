@@ -104,6 +104,15 @@ fun ArtistTracksList(
     val listState = rememberLazyListState()
     val visibleTrackIndices by listState.rememberVisiblePlaylistTrackIndices()
     var showSortDialog by remember { mutableStateOf(false) }
+    var lastAppliedSort by remember { mutableStateOf(sortOrder) }
+    LaunchedEffect(sortOrder) {
+        if (sortOrder != lastAppliedSort) {
+            lastAppliedSort = sortOrder
+            if (tracks.isNotEmpty()) {
+                listState.scrollToItem(0)
+            }
+        }
+    }
     listState.OnBottomReached { if (canLoadMore) onLoadMore() }
 
     val scrollTargetIndex = scrollToTrackRequest?.let { request ->
