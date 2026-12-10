@@ -205,40 +205,6 @@ private fun HomeWaveSection(viewModel: SearchViewModel) {
                 }
             }
         }
-
-        val chipPresets = viewModel.quickWaveChips
-        val quickThemes = if (hasThematicWave) listOf(null) + chipPresets else chipPresets
-        if (quickThemes.isNotEmpty()) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                quickThemes.forEach { theme ->
-                    val selected = viewModel.isWaveMode && viewModel.currentWaveSeeds == theme?.seeds.orEmpty()
-                    val chipTitle = theme?.let { viewModel.formatWavePresetDisplay(it.title, it.seeds).compactTitle }
-                        ?: personalWaveTitle
-                    Surface(
-                        onClick = { viewModel.selectWaveTheme(theme) },
-                        enabled = !viewModel.isWaveLoading,
-                        modifier = Modifier.heightIn(min = 38.dp).pointerHoverIcon(PointerIcon.Hand),
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) lerp(colors.surfaceContainerLow, accent, 0.12f) else colors.surfaceContainerLow,
-                        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
-                    ) {
-                        Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                chipTitle,
-                                color = if (selected) accent else colors.onSurface,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 
     if (showThemes) WaveThemesDialog(viewModel, onDismiss = { showThemes = false })
