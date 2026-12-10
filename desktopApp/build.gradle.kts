@@ -22,8 +22,16 @@ compose.desktop {
     application {
         mainClass = "io.github.audiz.MainKt"
 
+        buildTypes.release.proguard {
+            isEnabled.set(true)
+            obfuscate.set(false)
+            optimize.set(true)
+            configurationFiles.from(project.file("proguard-rules.pro"))
+        }
+
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb, TargetFormat.Dmg)
+            modules("java.instrument", "java.management", "java.prefs", "jdk.crypto.ec", "jdk.unsupported")
 
             packageName = "yamsync"
             packageVersion = appVersion.let { if (it.count { c -> c == '.' } == 1) "$it.0" else it }
