@@ -1078,9 +1078,16 @@ class PlaylistManager(
                     }
                 }
 
-                val existingPlaylistPaths = localPl.trackPaths.toMutableSet()
                 val claimedPathsInRun = mutableSetOf<String>()
                 val claimedNameKeysInRun = mutableSetOf<String>()
+                val orderedResolvedPaths = mutableListOf<String>()
+
+                data class PendingChunkDownload(
+                    val chunkIndex: Int,
+                    val rawId: String,
+                    val track: FullTrackInfo,
+                    val needsIdSuffix: Boolean
+                )
 
                 // Скачивание порциями до 10 треков за раз (без N+1 и без перезаписи существующих файлов)
                 for (chunk in cleanTrackIdList.chunked(10)) {
@@ -1113,10 +1120,10 @@ class PlaylistManager(
                             }
                         }
 
-                        val chunkPaths = mutableListOf<String>()
-                        val pendingToDownload = mutableListOf<Triple<String, FullTrackInfo, Boolean>>()
+                        val resolvedChunkPaths = arrayOfNulls<String>(chunk.size)
+                        val pendingToDownload = mutableListOf<PendingChunkDownload>()
 
-                        for (rawId in chunk) {
+                        for ((chunkIndex, rawId) in chunk.withIndex()) {
                             ensureActive()
                             val baseId = rawId.removePrefix("local:").substringBefore(":")
                             val track = knownTracksMap[baseId]
@@ -1126,7 +1133,7 @@ class PlaylistManager(
                                 val exists = withContext(DispatcherIO) { localFileExists(localPath) }
                                 if (exists) {
                                     claimedPathsInRun.add(localPath)
-                                    if (existingPlaylistPaths.add(localPath)) chunkPaths.add(localPath)
+                                    resolvedChunkPaths[chunkIndex] = localPath
                                     alreadyOnDiskCount++
                                 } else {
                                     skippedCount++
@@ -1187,9 +1194,7 @@ class PlaylistManager(
                                 if (existingById == null) {
                                     claimedNameKeysInRun.add(nameKey)
                                 }
-                                if (existingPlaylistPaths.add(existingFile)) {
-                                    chunkPaths.add(existingFile)
-                                }
+                                resolvedChunkPaths[chunkIndex] = existingFile
                                 alreadyOnDiskCount++
                                 processedCount++
                                 activeDownloadProgress = activeDownloadProgress?.copy(
@@ -1200,15 +1205,15 @@ class PlaylistManager(
                             } else {
                                 val needsIdSuffix = (existingFile != null && existingFile in claimedPathsInRun) ||
                                     !claimedNameKeysInRun.add(nameKey)
-                                pendingToDownload.add(Triple(rawId, track, needsIdSuffix))
+                                pendingToDownload.add(PendingChunkDownload(chunkIndex, rawId, track, needsIdSuffix))
                             }
                         }
 
                         if (pendingToDownload.isNotEmpty()) {
                             val batchInfoMap = withContext(DispatcherIO) {
-                                downloadManager.getBatchTrackDownloadInfo(pendingToDownload.map { it.first })
+                                downloadManager.getBatchTrackDownloadInfo(pendingToDownload.map { it.rawId })
                             }
-                            for ((rawId, track, needsIdSuffix) in pendingToDownload) {
+                            for ((chunkIndex, rawId, track, needsIdSuffix) in pendingToDownload) {
                                 ensureActive()
                                 val baseId = rawId.substringBefore(":")
                                 val artist = track.artists.firstOrNull()?.name ?: "Unknown Artist"
@@ -1235,9 +1240,7 @@ class PlaylistManager(
                                 when (outcome) {
                                     is TrackDownloadOutcome.Success -> {
                                         claimedPathsInRun.add(outcome.path)
-                                        if (existingPlaylistPaths.add(outcome.path)) {
-                                            chunkPaths.add(outcome.path)
-                                        }
+                                        resolvedChunkPaths[chunkIndex] = outcome.path
                                         if (outcome.alreadyExisted) {
                                             alreadyOnDiskCount++
                                         } else {
@@ -1267,14 +1270,25 @@ class PlaylistManager(
                             }
                         }
 
-                        if (chunkPaths.isNotEmpty()) {
+                        var chunkHadResolved = false
+                        for (path in resolvedChunkPaths) {
+                            if (path != null) {
+                                orderedResolvedPaths.add(path)
+                                chunkHadResolved = true
+                            }
+                        }
+
+                        if (chunkHadResolved) {
                             val idx = localPlaylists.indexOfFirst { it.id == localPl.id }
                             if (idx >= 0) {
                                 val cur = localPlaylists[idx]
-                                localPlaylists[idx] = cur.copy(
-                                    trackPaths = (cur.trackPaths + chunkPaths).distinct(),
-                                    updatedAt = currentTimeMillis()
-                                )
+                                val mergedPaths = (orderedResolvedPaths + cur.trackPaths).distinct()
+                                if (mergedPaths != cur.trackPaths) {
+                                    localPlaylists[idx] = cur.copy(
+                                        trackPaths = mergedPaths,
+                                        updatedAt = currentTimeMillis()
+                                    )
+                                }
                             }
                         }
                     } catch (e: Throwable) {
