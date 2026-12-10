@@ -25,7 +25,7 @@ compose.desktop {
         buildTypes.release.proguard {
             isEnabled.set(true)
             obfuscate.set(false)
-            optimize.set(true)
+            optimize.set(false)
             configurationFiles.from(project.file("proguard-rules.pro"))
         }
 
