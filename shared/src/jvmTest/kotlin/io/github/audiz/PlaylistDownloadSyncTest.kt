@@ -130,4 +130,87 @@ class PlaylistDownloadSyncTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun keepsDistinctVersionsAndTrackIdSuffixedDuplicatesInLocalPlaylist() = runBlocking {
+        val (tempDir, dm, pm) = createFixture()
+        try {
+            val lqTiesto = File(tempDir, "LQ/Tiësto").apply { mkdirs() }
+            val mixFile = File(lqTiesto, "Tiësto — Just Be (Antillas Club Mix).m4a").apply { writeText("mix") }
+            val radioFile = File(lqTiesto, "Tiësto — Just Be (Radio Edit).m4a").apply { writeText("radio") }
+
+            val lqRammstein = File(tempDir, "LQ/Rammstein").apply { mkdirs() }
+            val ohneDich1 = File(lqRammstein, "Rammstein — Ohne Dich.m4a").apply { writeText("v1") }
+            val ohneDich2 = File(lqRammstein, "Rammstein — Ohne Dich [55555].m4a").apply { writeText("v2") }
+            dm.localTrackResolver.invalidateCache()
+
+            val tracks = listOf(
+                FullTrackInfo(
+                    id = "37993474",
+                    title = "Just Be",
+                    version = "Antillas Club Mix",
+                    artists = listOf(FullArtistInfo(1L, "Tiësto"))
+                ),
+                FullTrackInfo(
+                    id = "38535179",
+                    title = "Just Be",
+                    version = "Radio Edit",
+                    artists = listOf(FullArtistInfo(1L, "Tiësto"))
+                ),
+                FullTrackInfo(
+                    id = "51400683",
+                    title = "Ohne Dich",
+                    artists = listOf(FullArtistInfo(2L, "Rammstein"))
+                ),
+                FullTrackInfo(
+                    id = "55555",
+                    title = "Ohne Dich",
+                    artists = listOf(FullArtistInfo(2L, "Rammstein"))
+                )
+            )
+
+            pm.downloadTrackListToLocal(
+                title = "Мне нравится",
+                trackIds = tracks.map { it.id },
+                knownTracks = tracks,
+                sourceKey = "likes"
+            )
+            waitForDownloadFinish(pm)
+
+            assertEquals(1, pm.localPlaylists.size)
+            val saved = pm.localPlaylists.first()
+            assertEquals(
+                listOf(
+                    mixFile.absolutePath,
+                    radioFile.absolutePath,
+                    ohneDich1.absolutePath,
+                    ohneDich2.absolutePath
+                ),
+                saved.trackPaths
+            )
+            assertEquals(null, pm.lastDownloadReport)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recordsFailedTracksInDownloadReport() = runBlocking {
+        val (tempDir, _, pm) = createFixture()
+        try {
+            pm.downloadTrackListToLocal(
+                title = "Тест",
+                trackIds = listOf("local:/nonexistent/missing_track.m4a"),
+                sourceKey = "test_missing"
+            )
+            waitForDownloadFinish(pm)
+
+            val report = pm.lastDownloadReport
+            assertTrue(report != null)
+            assertEquals(1, report.failedTracks.size)
+            assertEquals("missing_track.m4a", report.failedTracks.first().title)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

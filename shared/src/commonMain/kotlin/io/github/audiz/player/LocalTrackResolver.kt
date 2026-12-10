@@ -16,7 +16,31 @@ class LocalTrackResolver(
     val getMusicStoragePath: () -> String
 ) {
     companion object {
+        private val TRACK_ID_SUFFIX_REGEX = Regex("""\[(\d+)]\s*$""")
+
         fun sanitizeKeepSpaces(input: String): String = io.github.audiz.sanitizeKeepSpaces(input)
+
+        /**
+         * Формирует полное отображаемое/файловое название трека с учётом версии (например, "Just Be (Radio Edit)").
+         * Если [version] пустой или уже присутствует в [title], возвращает [title] без изменений.
+         */
+        fun formatTrackTitle(title: String, version: String? = null): String {
+            val cleanTitle = title.trim()
+            val cleanVersion = version?.trim()?.takeIf { it.isNotBlank() } ?: return cleanTitle
+            if (cleanTitle.contains("($cleanVersion)", ignoreCase = true) ||
+                cleanTitle.endsWith(cleanVersion, ignoreCase = true)
+            ) {
+                return cleanTitle
+            }
+            return "$cleanTitle ($cleanVersion)"
+        }
+
+        /**
+         * Извлекает цифровой идентификатор трека из суффикса вида `... [123456]` в конце имени файла (без расширения).
+         */
+        fun extractTrackIdSuffix(rawName: String): String? {
+            return TRACK_ID_SUFFIX_REGEX.find(rawName.trim())?.groupValues?.getOrNull(1)
+        }
 
         private val versionLock = Any()
 
@@ -34,12 +58,14 @@ class LocalTrackResolver(
     private var localCacheVersion: Long = -1L
     private val downloadedPathCache = mutableMapOf<String, String>()
     private val downloadedIndex = mutableMapOf<String, String>()
+    private val downloadedByTrackId = mutableMapOf<String, String>()
     private val cacheLock = Any()
 
     fun invalidateCache() {
         synchronized(cacheLock) {
             downloadedPathCache.clear()
             downloadedIndex.clear()
+            downloadedByTrackId.clear()
             localCacheVersion = -1L
         }
     }
@@ -53,6 +79,7 @@ class LocalTrackResolver(
             if (localCacheVersion == globalCacheVersion) return
             downloadedPathCache.clear()
             downloadedIndex.clear()
+            downloadedByTrackId.clear()
             localCacheVersion = globalCacheVersion
 
             val storagePath = getMusicStoragePath().trim()
@@ -64,6 +91,10 @@ class LocalTrackResolver(
                 for (p in paths) {
                     val fileName = p.substringAfterLast('/')
                     val rawName = fileName.substringBeforeLast('.')
+
+                    extractTrackIdSuffix(rawName)?.let { suffixTrackId ->
+                        downloadedByTrackId[suffixTrackId] = p
+                    }
 
                     var artist = ""
                     var title = rawName
@@ -98,14 +129,30 @@ class LocalTrackResolver(
     }
 
     /**
+     * Быстрый O(1) поиск скачанного файла по суффиксу `[trackId]` в имени файла.
+     */
+    fun getDownloadedTrackPathById(trackId: String): String? {
+        val cleanId = trackId.trim().removePrefix("local:").substringBefore(":")
+        if (cleanId.isBlank() || !cleanId.all(Char::isDigit)) return null
+        synchronized(cacheLock) {
+            if (localCacheVersion != globalCacheVersion) {
+                ensureIndexLoaded()
+            }
+            val found = downloadedByTrackId[cleanId] ?: return null
+            return if (localFileExists(found)) found else null
+        }
+    }
+
+    /**
      * Поиск существующего пути файла трека на диске.
-     * Проверяет явный путь `local:/...`, затем папки качества HQ/LQ в указанном хранилище.
+     * Проверяет явный путь `local:/...`, затем точное совпадение по `[trackId]`, затем по `(artist, title)`.
      */
     fun findLocalTrackFile(
         trackId: String,
         artist: String,
         title: String,
-        selectedQuality: String = "1"
+        selectedQuality: String = "1",
+        version: String? = null
     ): String? {
         if (isLocalTrackId(trackId) || trackId.contains('/') || trackId.contains('\\')) {
             val candidate = trackId.removePrefix("local:")
@@ -115,11 +162,26 @@ class LocalTrackResolver(
             }
         }
 
-        return getDownloadedTrackPath(artist, title)
+        getDownloadedTrackPathById(trackId)?.let { return it }
+
+        val effectiveTitle = formatTrackTitle(title, version)
+        return getDownloadedTrackPath(artist, effectiveTitle)
     }
 
     fun isTrackDownloaded(artist: String, title: String): Boolean {
         return getDownloadedTrackPath(artist, title) != null
+    }
+
+    fun getDownloadedTrackPath(
+        artist: String,
+        title: String,
+        version: String?,
+        trackId: String? = null
+    ): String? {
+        if (!trackId.isNullOrBlank()) {
+            getDownloadedTrackPathById(trackId)?.let { return it }
+        }
+        return getDownloadedTrackPath(artist, formatTrackTitle(title, version))
     }
 
     fun getDownloadedTrackPath(artist: String, title: String): String? {
