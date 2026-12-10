@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -975,11 +976,81 @@ fun App() {
                     onDismiss = { showYamSyncDialog = false }
                 )
             }
+
+            val downloadReport = searchViewModel.lastPlaylistDownloadReport
+            if (downloadReport != null && downloadReport.failedTracks.isNotEmpty()) {
+                PlaylistDownloadReportDialog(
+                    report = downloadReport,
+                    onDismiss = { searchViewModel.dismissPlaylistDownloadReport() }
+                )
+            }
             }
         }
         }
     }
 }
+}
+
+@Composable
+private fun PlaylistDownloadReportDialog(
+    report: io.github.audiz.playlist.PlaylistDownloadReport,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Не удалось скачать: ${report.failedTracks.size}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Плейлист «${report.playlistTitle}»: скачано ${report.newlyDownloadedCount}, уже на диске ${report.alreadyOnDiskCount}, недоступно ${report.failedTracks.size} из ${report.totalCount}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                HorizontalDivider()
+                report.failedTracks.forEach { item ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        val label = if (item.artist.isNotBlank()) "${item.artist} — ${item.title}" else item.title
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = item.reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+            ) {
+                Text("Понятно")
+            }
+        }
+    )
 }
 
 @Composable

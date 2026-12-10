@@ -42,6 +42,7 @@ import io.github.audiz.player.TrackRemovalSelection
 import io.github.audiz.player.resolvePlayerArtist
 import io.github.audiz.playlist.PlaylistManager
 import io.github.audiz.playlist.PlaylistDownloadProgress
+import io.github.audiz.playlist.PlaylistDownloadReport
 import io.github.audiz.settings.SettingsManager
 import io.github.audiz.wave.WaveDisplayInfo
 import io.github.audiz.wave.WaveManager
@@ -1970,6 +1971,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     val activePlaylistDownloadProgress: PlaylistDownloadProgress?
         get() = playlistManager.activeDownloadProgress
+
+    val lastPlaylistDownloadReport: PlaylistDownloadReport?
+        get() = playlistManager.lastDownloadReport
+
+    fun dismissPlaylistDownloadReport() {
+        playlistManager.dismissDownloadReport()
+    }
 
     val currentTrackListSourceKey: String?
         get() = trackListCoordinator.currentCacheKey

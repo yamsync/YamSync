@@ -40,4 +40,40 @@ class LocalTrackResolverTest {
             directory.deleteRecursively()
         }
     }
+
+    @Test
+    fun formatTrackTitleAndTrackIdSuffixResolution() {
+        assertEquals("Just Be (Radio Edit)", LocalTrackResolver.formatTrackTitle("Just Be", "Radio Edit"))
+        assertEquals("Just Be (Radio Edit)", LocalTrackResolver.formatTrackTitle("Just Be (Radio Edit)", "Radio Edit"))
+        assertEquals("Just Be", LocalTrackResolver.formatTrackTitle("Just Be", null))
+        assertEquals("55555", LocalTrackResolver.extractTrackIdSuffix("Rammstein — Ohne Dich [55555]"))
+        assertNull(LocalTrackResolver.extractTrackIdSuffix("Rammstein — Ohne Dich"))
+
+        val directory = createTempDirectory().toFile()
+        try {
+            val baseFile = directory.resolve("LQ/Rammstein/Rammstein — Ohne Dich.m4a").apply {
+                parentFile.mkdirs()
+                createNewFile()
+            }
+            val suffixedFile = directory.resolve("LQ/Rammstein/Rammstein — Ohne Dich [55555].m4a").apply {
+                createNewFile()
+            }
+            val versionedFile = directory.resolve("LQ/Tiësto/Tiësto — Just Be (Radio Edit).m4a").apply {
+                parentFile.mkdirs()
+                createNewFile()
+            }
+            val resolver = LocalTrackResolver { directory.absolutePath }
+
+            assertEquals(suffixedFile.absolutePath, resolver.getDownloadedTrackPathById("55555"))
+            assertEquals(suffixedFile.absolutePath, resolver.findLocalTrackFile("55555", "Rammstein", "Ohne Dich"))
+            assertEquals(baseFile.absolutePath, resolver.findLocalTrackFile("51400683", "Rammstein", "Ohne Dich"))
+            assertEquals(
+                versionedFile.absolutePath,
+                resolver.getDownloadedTrackPath("Tiësto", "Just Be", version = "Radio Edit")
+            )
+            assertNull(resolver.getDownloadedTrackPath("Tiësto", "Just Be", version = "Antillas Club Mix"))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
 }
