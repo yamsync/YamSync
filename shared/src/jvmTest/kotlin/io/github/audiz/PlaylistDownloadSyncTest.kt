@@ -264,4 +264,74 @@ class PlaylistDownloadSyncTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun reusesLegacyUnversionedFileForVersionedTrackWithoutDuplication() = runBlocking {
+        val (tempDir, dm, pm) = createFixture()
+        try {
+            val lqQueen = File(tempDir, "LQ/Queen").apply { mkdirs() }
+            val legacyFile = File(lqQueen, "Queen — You Don't Fool Me.m4a").apply { writeText("legacy") }
+            dm.localTrackResolver.invalidateCache()
+
+            val track = FullTrackInfo(
+                id = "777",
+                title = "You Don't Fool Me",
+                version = "Remastered 2011",
+                artists = listOf(FullArtistInfo(1L, "Queen"))
+            )
+
+            pm.downloadTrackListToLocal(
+                title = "Мне нравится",
+                trackIds = listOf("777"),
+                knownTracks = listOf(track),
+                sourceKey = "likes"
+            )
+            waitForDownloadFinish(pm)
+
+            assertEquals(1, pm.localPlaylists.size)
+            assertEquals(listOf(legacyFile.absolutePath), pm.localPlaylists.first().trackPaths)
+            assertEquals(null, pm.lastDownloadReport)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun removesSupersededLegacyDuplicatesWhenVersionedFileAlreadyExists() = runBlocking {
+        val (tempDir, dm, pm) = createFixture()
+        try {
+            val lqEnigma = File(tempDir, "LQ/Enigma").apply { mkdirs() }
+            val legacyFile = File(lqEnigma, "Enigma — Sadeness.m4a").apply { writeText("old") }
+            val versionedFile = File(lqEnigma, "Enigma — Sadeness (Part I).m4a").apply { writeText("new") }
+            val manualFile = File(lqEnigma, "Enigma — Manual Track.m4a").apply { writeText("manual") }
+            dm.localTrackResolver.invalidateCache()
+
+            val created = pm.createLocalPlaylist(title = "Мне нравится", sourceKey = "likes")
+            pm.localPlaylists[0] = created.copy(
+                trackPaths = listOf(versionedFile.absolutePath, legacyFile.absolutePath, manualFile.absolutePath)
+            )
+
+            val track = FullTrackInfo(
+                id = "888",
+                title = "Sadeness",
+                version = "Part I",
+                artists = listOf(FullArtistInfo(2L, "Enigma"))
+            )
+
+            pm.downloadTrackListToLocal(
+                title = "Мне нравится",
+                trackIds = listOf("888"),
+                knownTracks = listOf(track),
+                sourceKey = "likes"
+            )
+            waitForDownloadFinish(pm)
+
+            assertEquals(
+                listOf(versionedFile.absolutePath, manualFile.absolutePath),
+                pm.localPlaylists.first().trackPaths
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
