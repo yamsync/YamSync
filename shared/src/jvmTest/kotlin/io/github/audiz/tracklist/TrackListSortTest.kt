@@ -52,7 +52,48 @@ class TrackListSortTest {
         assertEquals("Исполнитель ↑", asc.shortBadge())
 
         val desc = asc.selectField(TrackListSortField.ARTIST)
-        assertEquals(listOf("1", "2", "3"), desc.applyTo(tracks).map { it.id })
+        // Артисты идут Я → А (Beta, затем Alpha), но треки внутри одного артиста остаются А → Я (Alpha Song, затем Beta Song)
+        assertEquals(listOf("1", "3", "2"), desc.applyTo(tracks).map { it.id })
         assertEquals("Исполнитель ↓", desc.shortBadge())
+    }
+
+    @Test
+    fun cyrillicYoSortsNearYeNotAfterYa() {
+        val tracks = listOf(
+            FullTrackInfo(id = "ya", title = "Яблоко", artists = listOf(FullArtistInfo(1, "Яна"))),
+            FullTrackInfo(id = "yo", title = "Ёлка", artists = listOf(FullArtistInfo(2, "Ёлка"))),
+            FullTrackInfo(id = "d", title = "Дом", artists = listOf(FullArtistInfo(3, "ДДТ"))),
+            FullTrackInfo(id = "zh", title = "Жизнь", artists = listOf(FullArtistInfo(4, "Жуки")))
+        )
+        val asc = TrackListSort().selectField(TrackListSortField.TITLE)
+        assertEquals(listOf("d", "yo", "zh", "ya"), asc.applyTo(tracks).map { it.id })
+
+        val desc = asc.selectField(TrackListSortField.TITLE)
+        assertEquals(listOf("ya", "zh", "yo", "d"), desc.applyTo(tracks).map { it.id })
+    }
+
+    @Test
+    fun diacriticsLeadingPunctuationAndNaturalNumbersSortProperly() {
+        val tracks = listOf(
+            FullTrackInfo(id = "paren", title = "(Don't Fear) the Reaper", artists = listOf(FullArtistInfo(1, "_Of The Wand & The Moon_"))),
+            FullTrackInfo(id = "num10", title = "Track 10", artists = listOf(FullArtistInfo(2, "Röyksopp"))),
+            FullTrackInfo(id = "num2", title = "Track 2", artists = listOf(FullArtistInfo(3, "Rammstein"))),
+            FullTrackInfo(id = "mylene", title = "California", artists = listOf(FullArtistInfo(4, "Mylène Farmer"))),
+            FullTrackInfo(id = "nfd", title = "Just Be", artists = listOf(FullArtistInfo(5, "Tie\u0308sto"))),
+            FullTrackInfo(id = "rz", title = "Zeta", artists = listOf(FullArtistInfo(6, "Rz Band")))
+        )
+
+        val byTitle = TrackListSort().selectField(TrackListSortField.TITLE)
+        assertEquals(
+            listOf("mylene", "paren", "nfd", "num2", "num10", "rz"),
+            byTitle.applyTo(tracks).map { it.id }
+        )
+
+        val byArtist = TrackListSort().selectField(TrackListSortField.ARTIST)
+        // Mylène (mylene) -> _Of The Wand... (of...) -> Rammstein -> Röyksopp (royksopp) -> Rz Band -> Tiësto (tiesto)
+        assertEquals(
+            listOf("mylene", "paren", "num2", "num10", "rz", "nfd"),
+            byArtist.applyTo(tracks).map { it.id }
+        )
     }
 }

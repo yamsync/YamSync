@@ -323,6 +323,7 @@ actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
 
     val supportedExtensions = setOf("m4a", "flac", "mp3", "aac", "opus", "wav", "ogg")
     val foundTracks = mutableListOf<FullTrackInfo>()
+    val fileModifiedTimes = mutableMapOf<String, Double>()
     val delimiters = listOf(" — ", " – ", " - ", "_—_", "_-_", "-")
 
     try {
@@ -332,6 +333,8 @@ actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
             if (ext !in supportedExtensions) continue
 
             val fullPath = "$basePath/$relPath"
+            val modDate = fileManager.attributesOfItemAtPath(fullPath, error = null)?.get(NSFileModificationDate) as? NSDate
+            fileModifiedTimes[fullPath] = modDate?.timeIntervalSince1970 ?: 0.0
             val fileName = relPath.substringAfterLast('/')
             val rawName = fileName.substringBeforeLast('.')
 
@@ -410,10 +413,9 @@ actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
     }
 
     return deduplicated.sortedWith(
-        compareBy(
-            { it.artists.firstOrNull()?.name?.lowercase() ?: "" },
-            { it.title.lowercase() }
-        )
+        compareByDescending<FullTrackInfo> { fileModifiedTimes[it.realId ?: ""] ?: 0.0 }
+            .thenBy { it.artists.firstOrNull()?.name?.trim()?.lowercase() ?: "" }
+            .thenBy { it.title.trim().lowercase() }
     )
 }
 
