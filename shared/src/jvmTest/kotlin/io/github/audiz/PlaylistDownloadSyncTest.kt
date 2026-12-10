@@ -213,4 +213,55 @@ class PlaylistDownloadSyncTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun preservesExactSourceOrderOnResyncAndKeepsManualTracksAtEnd() = runBlocking {
+        val (tempDir, dm, pm) = createFixture()
+        try {
+            val hqDir = File(tempDir, "HQ/Band").apply { mkdirs() }
+            val fileA = File(hqDir, "Band — Track A.m4a").apply { writeText("a") }
+            val fileB = File(hqDir, "Band — Track B.m4a").apply { writeText("b") }
+            val fileC = File(hqDir, "Band — Track C.m4a").apply { writeText("c") }
+            val manualFile = File(hqDir, "Band — Manual Extra.m4a").apply { writeText("m") }
+            dm.localTrackResolver.invalidateCache()
+
+            val trackA = FullTrackInfo(id = "1", title = "Track A", artists = listOf(FullArtistInfo(1L, "Band")))
+            val trackB = FullTrackInfo(id = "2", title = "Track B", artists = listOf(FullArtistInfo(1L, "Band")))
+            val trackC = FullTrackInfo(id = "3", title = "Track C", artists = listOf(FullArtistInfo(1L, "Band")))
+
+            // 1. Первичное скачивание [B, C]
+            pm.downloadTrackListToLocal(
+                title = "Мне нравится",
+                trackIds = listOf("2", "3"),
+                knownTracks = listOf(trackB, trackC),
+                sourceKey = "likes"
+            )
+            waitForDownloadFinish(pm)
+
+            // 2. Пользователь вручную добавил локальный трек в плейлист
+            val existing = pm.localPlaylists.first()
+            pm.localPlaylists[0] = existing.copy(trackPaths = existing.trackPaths + manualFile.absolutePath)
+
+            // 3. В Яндексе появился новый лайк A в начале и поменялся порядок: [A, C, B]
+            pm.downloadTrackListToLocal(
+                title = "Мне нравится",
+                trackIds = listOf("1", "3", "2"),
+                knownTracks = listOf(trackA, trackC, trackB),
+                sourceKey = "likes"
+            )
+            waitForDownloadFinish(pm)
+
+            assertEquals(
+                listOf(
+                    fileA.absolutePath,
+                    fileC.absolutePath,
+                    fileB.absolutePath,
+                    manualFile.absolutePath
+                ),
+                pm.localPlaylists.first().trackPaths
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
