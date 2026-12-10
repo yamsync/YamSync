@@ -12,14 +12,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.*
@@ -540,13 +538,7 @@ fun ArtistTracksList(
     if (showSortDialog && onSelectSortField != null) {
         TrackListSortDialog(
             currentSort = sortOrder,
-            onSelectField = { field ->
-                val closesImmediately = field == TrackListSortField.DEFAULT || field == TrackListSortField.REVERSE
-                onSelectSortField(field)
-                if (closesImmediately) {
-                    showSortDialog = false
-                }
-            },
+            onSelectField = { field -> onSelectSortField(field) },
             onDismiss = { showSortDialog = false }
         )
     }
@@ -561,8 +553,7 @@ private fun TrackListSortDialog(
     val options = listOf(
         TrackListSortField.DEFAULT to "По умолчанию",
         TrackListSortField.TITLE to "По названию",
-        TrackListSortField.ARTIST to "По исполнителю",
-        TrackListSortField.REVERSE to "Обратный порядок"
+        TrackListSortField.ARTIST to "По исполнителю"
     )
 
     AlertDialog(
@@ -593,11 +584,18 @@ private fun TrackListSortDialog(
             ) {
                 options.forEach { (field, label) ->
                     val isSelected = currentSort.field == field
-                    val supportsDirection = field == TrackListSortField.TITLE || field == TrackListSortField.ARTIST
                     val subtitle = when {
-                        isSelected && supportsDirection -> if (currentSort.ascending) "А → Я (нажмите ещё раз для Я → А)" else "Я → А (нажмите ещё раз для А → Я)"
+                        isSelected && field == TrackListSortField.DEFAULT -> if (currentSort.ascending) {
+                            "Исходный порядок (нажмите ещё раз для обратного)"
+                        } else {
+                            "Обратный порядок (нажмите ещё раз для исходного)"
+                        }
+                        isSelected -> if (currentSort.ascending) {
+                            "А → Я (нажмите ещё раз для Я → А)"
+                        } else {
+                            "Я → А (нажмите ещё раз для А → Я)"
+                        }
                         field == TrackListSortField.DEFAULT -> "Исходный порядок"
-                        field == TrackListSortField.REVERSE -> "В обратном порядке"
                         else -> null
                     }
                     Surface(
@@ -647,23 +645,11 @@ private fun TrackListSortDialog(
                                     )
                                 }
                             }
-                            when {
-                                isSelected && supportsDirection -> Icon(
+                            if (isSelected) {
+                                Icon(
                                     imageVector = if (currentSort.ascending) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                isSelected -> Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                field == TrackListSortField.REVERSE -> Icon(
-                                    imageVector = Icons.Filled.SwapVert,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }

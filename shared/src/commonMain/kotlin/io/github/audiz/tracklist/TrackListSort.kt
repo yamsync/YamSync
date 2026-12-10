@@ -5,8 +5,7 @@ import io.github.audiz.models.FullTrackInfo
 enum class TrackListSortField {
     DEFAULT,
     TITLE,
-    ARTIST,
-    REVERSE
+    ARTIST
 }
 
 data class TrackListSort(
@@ -14,45 +13,36 @@ data class TrackListSort(
     val ascending: Boolean = true
 ) {
     val isDefault: Boolean
-        get() = this.field == TrackListSortField.DEFAULT
+        get() = this.field == TrackListSortField.DEFAULT && ascending
 
     fun label(): String = when (field) {
-        TrackListSortField.DEFAULT -> "По умолчанию"
+        TrackListSortField.DEFAULT -> if (ascending) "По умолчанию" else "По умолчанию (обратный)"
         TrackListSortField.TITLE -> if (ascending) "По названию (А → Я)" else "По названию (Я → А)"
         TrackListSortField.ARTIST -> if (ascending) "По исполнителю (А → Я)" else "По исполнителю (Я → А)"
-        TrackListSortField.REVERSE -> "Обратный порядок"
     }
 
     fun shortBadge(): String? = when (field) {
-        TrackListSortField.DEFAULT -> null
+        TrackListSortField.DEFAULT -> if (ascending) null else "Обратный"
         TrackListSortField.TITLE -> if (ascending) "Название ↑" else "Название ↓"
         TrackListSortField.ARTIST -> if (ascending) "Исполнитель ↑" else "Исполнитель ↓"
-        TrackListSortField.REVERSE -> "Обратный"
     }
 
     /**
      * Переключает выбранный критерий сортировки:
-     * повторный выбор TITLE или ARTIST инвертирует направление (А → Я / Я → А).
+     * повторный выбор любого активного режима инвертирует направление (прямой / обратный).
      */
     fun selectField(target: TrackListSortField): TrackListSort {
-        return when (target) {
-            TrackListSortField.DEFAULT -> TrackListSort(TrackListSortField.DEFAULT, ascending = true)
-            TrackListSortField.REVERSE -> TrackListSort(TrackListSortField.REVERSE, ascending = true)
-            TrackListSortField.TITLE, TrackListSortField.ARTIST -> {
-                if (field == target) {
-                    copy(ascending = !ascending)
-                } else {
-                    TrackListSort(target, ascending = true)
-                }
-            }
+        return if (field == target) {
+            copy(ascending = !ascending)
+        } else {
+            TrackListSort(target, ascending = true)
         }
     }
 
     fun applyTo(originalTracks: List<FullTrackInfo>): List<FullTrackInfo> {
         if (originalTracks.size <= 1) return originalTracks
         return when (field) {
-            TrackListSortField.DEFAULT -> originalTracks
-            TrackListSortField.REVERSE -> originalTracks.asReversed()
+            TrackListSortField.DEFAULT -> if (ascending) originalTracks else originalTracks.asReversed()
             TrackListSortField.TITLE -> {
                 val primaryCmp = Comparator<FullTrackInfo> { a, b ->
                     compareTrackSortKeys(a.title, b.title)
