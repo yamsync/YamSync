@@ -493,11 +493,21 @@ internal fun MobileFullPlayerSheet(
                 if (swipeInProgress) {
                     val plan = swipePlan
                     swipeInProgress = false
-                    if (plan != null && kotlin.math.abs(distance) >= swipeThreshold && commitSwipe(plan)) {
+                    if (plan != null && kotlin.math.abs(distance) >= swipeThreshold) {
+                        // Сначала плавно доезжаем слайдом, и только потом запускаем тяжёлую
+                        // подготовку трека, чтобы она не съедала кадры анимации.
                         outgoingState = currentState
                         confirmedCover = if (plan.previous) currentPreviousCover.value else currentNextCover.value
                         val destination = if (plan.previous) 1f else -1f
-                        animateSwipe(destination) { slideFinished = true }
+                        animateSwipe(destination) {
+                            if (commitSwipe(plan)) {
+                                slideFinished = true
+                            } else {
+                                outgoingState = null
+                                confirmedCover = null
+                                animateSwipe(0f) { swipePlan = null }
+                            }
+                        }
                     } else {
                         cancelSwipe()
                     }

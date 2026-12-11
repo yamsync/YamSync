@@ -760,7 +760,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             recentPlaybackHistory.awaitLoaded()
         },
         onTrackLiked = { trackId -> playlistManager.likedTrackIds.add(trackId.removePrefix("local:").substringBefore(":")) },
-        onError = { errorMessage = it },
+        onError = { playbackErrorEvents.trySend(it) },
         getMusicStoragePath = { settingsManager.musicStoragePath }
     )
 

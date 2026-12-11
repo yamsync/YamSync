@@ -1,5 +1,7 @@
 package io.github.audiz.wave
 
+import io.github.audiz.player.NETWORK_ERROR_MESSAGE
+import io.github.audiz.player.looksLikeNetworkError
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -532,7 +534,7 @@ class WaveManager(
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 AppLogger.e("WaveManager", "Ошибка инициализации Волны: ${e.message}", e)
-                onError?.invoke("Ошибка инициализации Волны: ${e.message}")
+                onError?.invoke(if (looksLikeNetworkError(e)) NETWORK_ERROR_MESSAGE else "Ошибка инициализации Волны: ${e.message}")
                 if (autoPlay) {
                     playbackManager?.resetLoadingFlags()
                 }
@@ -1097,7 +1099,7 @@ class WaveManager(
                 throw e
             } catch (e: Throwable) {
                 AppLogger.e("WaveManager", "Ошибка при skip в Волне: ${e.message}", e)
-                onError?.invoke("Ошибка при skip в Волне: ${e.message}")
+                onError?.invoke(if (looksLikeNetworkError(e)) NETWORK_ERROR_MESSAGE else "Ошибка при skip в Волне: ${e.message}")
                 playbackManager?.resetLoadingFlags()
             } finally {
                 isWaveLoading = false
@@ -1324,7 +1326,7 @@ class WaveManager(
                 throw e
             } catch (e: Throwable) {
                 AppLogger.e("WaveManager", "Ошибка при загрузке следующей пачки Волны: ${e.message}", e)
-                onError?.invoke("Ошибка при загрузке следующей пачки Волны: ${e.message}")
+                onError?.invoke(if (looksLikeNetworkError(e)) NETWORK_ERROR_MESSAGE else "Ошибка при загрузке следующей пачки Волны: ${e.message}")
                 playbackManager?.resetLoadingFlags()
             } finally {
                 isWaveLoading = false
