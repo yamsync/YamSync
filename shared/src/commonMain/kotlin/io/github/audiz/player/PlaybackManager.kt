@@ -1470,7 +1470,7 @@ class PlaybackManager(
     }
 }
 
-private const val NETWORK_ERROR_MESSAGE = "Нет соединения с интернетом — не удалось загрузить трек"
+internal const val NETWORK_ERROR_MESSAGE = "Нет соединения с интернетом — не удалось загрузить трек"
 
 private val networkErrorMarkers = listOf(
     "unresolvedaddress", "unknownhost", "connectexception", "sockettimeout", "timeout", "timed out",
@@ -1483,7 +1483,7 @@ private fun looksLikeNetworkText(text: String?): Boolean {
     return networkErrorMarkers.any { it in t }
 }
 
-private fun looksLikeNetworkError(e: Throwable): Boolean {
+internal fun looksLikeNetworkError(e: Throwable): Boolean {
     var cur: Throwable? = e
     var depth = 0
     while (cur != null && depth < 5) {
