@@ -290,6 +290,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         messageEvents.trySend(message)
     }
 
+    private val playbackErrorEvents = Channel<String>(Channel.CONFLATED)
+    /** Ошибки воспроизведения/загрузки трека: показываются поверх плеера закрываемым уведомлением. */
+    val playbackErrors = playbackErrorEvents.receiveAsFlow()
+
     var storageStatusMessage: String?
         get() = settingsManager.storageStatusMessage
         set(value) { settingsManager.storageStatusMessage = value }
@@ -860,7 +864,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 )
             }
         },
-        onError = { errorMessage = it },
+        onError = { playbackErrorEvents.trySend(it) },
         onTrackMetadataChanged = { track ->
             if (playbackManager.upNextQueue.state.current?.inserted != true) {
                 playbackSessionManager.updateTrackMetadata(track)
