@@ -2,6 +2,10 @@ package io.github.audiz
 
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -156,7 +160,20 @@ fun main(args: Array<String>) {
                 exitProcess(0)
             },
             title = "YamSync",
-            icon = painterResource("icon.png")
+            icon = painterResource("icon.png"),
+            onKeyEvent = { event ->
+                // F7/F8/F9 и системные Media-клавиши, пока окно в фокусе
+                val action = when (event.key) {
+                    Key.F7, Key.MediaPrevious -> DesktopMediaKeys.onPrev
+                    Key.F8, Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> DesktopMediaKeys.onTogglePlayPause
+                    Key.F9, Key.MediaNext -> DesktopMediaKeys.onNext
+                    else -> null
+                }
+                if (action != null) {
+                    if (event.type == KeyEventType.KeyDown) action()
+                    true
+                } else false
+            }
         ) {
             DisposableEffect(window) {
                 window.minimumSize = java.awt.Dimension(minWidth.value.toInt(), minHeight.value.toInt())

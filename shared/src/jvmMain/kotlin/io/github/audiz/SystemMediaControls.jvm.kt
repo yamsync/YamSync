@@ -73,6 +73,9 @@ actual class SystemMediaControls {
         onPrev: () -> Unit,
         onSeek: (Long) -> Unit
     ) {
+        DesktopMediaKeys.onTogglePlayPause = onTogglePlayPause
+        DesktopMediaKeys.onNext = onNext
+        DesktopMediaKeys.onPrev = onPrev
         if (isLinux) {
             try {
                 mprisServer = MprisServer(
