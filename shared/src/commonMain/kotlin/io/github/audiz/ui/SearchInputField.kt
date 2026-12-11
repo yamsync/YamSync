@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.key.Key
@@ -51,6 +52,7 @@ fun SearchInputField(
     isLoading: Boolean,
     onClear: (() -> Unit)? = null,
     onSettingsClick: (() -> Unit)? = null,
+    frostedBackdrop: Boolean = false,
     modifier: Modifier = Modifier,
     loadSuggestions: (String) -> Flow<List<SearchSuggestion>> = { emptyFlow() },
     onSuggestionClick: (SearchSuggestion) -> Unit = {}
@@ -94,15 +96,29 @@ fun SearchInputField(
     }
 
     var isCompactState by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val isDarkTheme = colors.surface.luminance() < 0.5f
+    val frostedFill = if (frostedBackdrop) {
+        colors.surfaceContainerLow.copy(alpha = if (isDarkTheme) 0.52f else 0.72f)
+    } else {
+        androidx.compose.ui.graphics.Color.Transparent
+    }
+    val idleBorderColor = if (frostedBackdrop) {
+        colors.onSurface.copy(alpha = if (isDarkTheme) 0.22f else 0.16f)
+    } else {
+        colors.outlineVariant
+    }
 
     val inputField: @Composable RowScope.() -> Unit = {
         Row(
             modifier = Modifier
                 .weight(1f)
                 .height(42.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(frostedFill)
                 .border(
                     width = if (isFocused || isLink) 1.5.dp else 1.dp,
-                    color = if (isLink) MaterialTheme.colorScheme.primary else if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    color = if (isLink) colors.primary else if (isFocused) colors.primary else idleBorderColor,
                     shape = RoundedCornerShape(12.dp)
                 )
                 .padding(horizontal = 12.dp),
@@ -111,7 +127,7 @@ fun SearchInputField(
             Icon(
                 imageVector = if (isLink) Icons.Filled.Link else Icons.Filled.Search,
                 contentDescription = if (isLink) "Ссылка на трек" else "Поиск",
-                tint = if (isLink || isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                tint = if (isLink || isFocused) colors.primary else colors.onSurfaceVariant.copy(alpha = if (frostedBackdrop) 0.85f else 0.7f),
                 modifier = Modifier.size(18.dp)
             )
 
@@ -128,7 +144,7 @@ fun SearchInputField(
                         overflow = TextOverflow.Ellipsis,
                         softWrap = false,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        color = colors.onSurfaceVariant.copy(alpha = if (frostedBackdrop) 0.85f else 0.7f)
                     )
                 }
 
@@ -288,7 +304,8 @@ fun SearchInputField(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    .background(frostedFill)
+                    .border(1.dp, idleBorderColor, RoundedCornerShape(12.dp))
                     .clickable(role = Role.Button) {
                         keyboardController?.hide()
                         focusManager.clearFocus()
@@ -300,7 +317,7 @@ fun SearchInputField(
                 Icon(
                     imageVector = Icons.Filled.Settings,
                     contentDescription = "Настройки",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (frostedBackdrop) colors.onSurface.copy(alpha = 0.9f) else colors.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )
             }
