@@ -99,12 +99,13 @@ fun SearchInputField(
     val colors = MaterialTheme.colorScheme
     val isDarkTheme = colors.surface.luminance() < 0.5f
     val frostedFill = if (frostedBackdrop) {
-        colors.surfaceContainerLow.copy(alpha = if (isDarkTheme) 0.52f else 0.72f)
+        if (isDarkTheme) colors.surfaceContainerLow.copy(alpha = 0.52f)
+        else colors.surface.copy(alpha = 0.84f)
     } else {
         androidx.compose.ui.graphics.Color.Transparent
     }
     val idleBorderColor = if (frostedBackdrop) {
-        colors.onSurface.copy(alpha = if (isDarkTheme) 0.22f else 0.16f)
+        colors.onSurface.copy(alpha = if (isDarkTheme) 0.22f else 0.14f)
     } else {
         colors.outlineVariant
     }
