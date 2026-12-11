@@ -16,11 +16,13 @@ private const val MAX_CACHED_COVERS = 20
 actual class SystemMediaControls {
     private var mprisServer: MprisServer? = null
     private var windowsControls: WindowsMediaControls? = null
+    private var macControls: MacMediaControls? = null
 
     // Отключение интеграции с системой (используется в тестах, чтобы не трогать сессию пользователя)
     private val isDisabled = System.getProperty("yamsync.systemMediaControls.disabled") == "true"
     private val isLinux = !isDisabled && System.getProperty("os.name")?.lowercase()?.contains("linux") == true
     private val isWindows = !isDisabled && System.getProperty("os.name")?.lowercase()?.contains("windows") == true
+    private val isMac = !isDisabled && System.getProperty("os.name")?.lowercase()?.contains("mac") == true
 
     private data class Metadata(
         val title: String, val artist: String, val album: String, val durationMs: Long, val trackId: String?
@@ -101,6 +103,21 @@ actual class SystemMediaControls {
             } catch (e: Exception) {
                 AppLogger.e("SystemMediaControls", "Не удалось запустить Windows SMTC: ${e.message}", e)
             }
+        } else if (isMac) {
+            try {
+                macControls = MacMediaControls(
+                    onPlay = onPlay,
+                    onPause = onPause,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onNext = onNext,
+                    onPrev = onPrev,
+                    onSeek = onSeek
+                ).apply {
+                    start()
+                }
+            } catch (e: Throwable) {
+                AppLogger.e("SystemMediaControls", "Не удалось запустить macOS Now Playing: ${e.message}", e)
+            }
         }
     }
 
@@ -129,6 +146,8 @@ actual class SystemMediaControls {
             }
         } else if (isWindows) {
             windowsControls?.updateMetadata(title, artist, album)
+        } else if (isMac) {
+            macControls?.updateMetadata(title, artist, album, durationMs)
         }
     }
 
@@ -145,6 +164,8 @@ actual class SystemMediaControls {
             mprisServer?.updatePlaybackState(isPlaying, isPaused, positionMs)
         } else if (isWindows) {
             windowsControls?.updatePlaybackState(isPlaying, isPaused)
+        } else if (isMac) {
+            macControls?.updatePlaybackState(isPlaying, isPaused, positionMs)
         }
     }
 
@@ -157,6 +178,8 @@ actual class SystemMediaControls {
             }
         } else if (isWindows) {
             windowsControls?.clear()
+        } else if (isMac) {
+            macControls?.clear()
         }
     }
 
@@ -170,6 +193,9 @@ actual class SystemMediaControls {
             } else if (isWindows) {
                 windowsControls?.stop()
                 windowsControls = null
+            } else if (isMac) {
+                macControls?.stop()
+                macControls = null
             }
             scope.cancel()
         }
