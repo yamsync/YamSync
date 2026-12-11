@@ -51,6 +51,8 @@ import io.github.audiz.ui.SearchInputField
 import io.github.audiz.ui.SearchResultsList
 import io.github.audiz.ui.ArtistTracksList
 import io.github.audiz.ui.HomeHub
+import io.github.audiz.ui.HomeHeroCoverBackdrop
+import io.github.audiz.ui.rememberCoverBitmap
 import io.github.audiz.ui.CollectionsShowcaseScreen
 import io.github.audiz.ui.PlaylistsDialog
 import io.github.audiz.ui.UpNextDialog
@@ -303,12 +305,43 @@ fun App() {
             )
 
             val mainContent: @Composable () -> Unit = {
+                val heroCoverBitmap = rememberCoverBitmap(playerState.coverUri, size = 600)
+                val showHeroCoverBackdrop = !showTracksScreen && !isSearchVisible && !nav.showCollections && heroCoverBitmap != null
+                var mainContentTopInRoot by remember { mutableStateOf(0f) }
+                var quickAccessTopInRoot by remember { mutableStateOf<Float?>(null) }
+                val density = LocalDensity.current
+
                 Box(
-                    modifier = Modifier.fillMaxSize()
-                        .padding(horizontal = if (showTracksScreen) 8.dp else 16.dp)
-                        .padding(top = if (showTracksScreen) 6.dp else 16.dp)
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { mainContentTopInRoot = it.positionInRoot().y }
                 ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    if (showHeroCoverBackdrop) {
+                        val quickTop = quickAccessTopInRoot
+                        val visibleHeightPx = if (quickTop != null) {
+                            (quickTop - mainContentTopInRoot).coerceAtLeast(0f)
+                        } else {
+                            with(density) { 184.dp.toPx() }
+                        }
+                        val unscrolledHeightPx = if (quickTop != null) {
+                            (quickTop - mainContentTopInRoot + homeScrollState.value).coerceAtLeast(visibleHeightPx)
+                        } else {
+                            visibleHeightPx
+                        }
+                        HomeHeroCoverBackdrop(
+                            coverBitmap = heroCoverBitmap,
+                            heightDp = with(density) { visibleHeightPx.toDp() },
+                            unscrolledHeightDp = with(density) { unscrolledHeightPx.toDp() },
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = if (showTracksScreen) 8.dp else 16.dp)
+                            .padding(top = if (showTracksScreen) 6.dp else 16.dp)
+                    ) {
                         if (!showTracksScreen) {
                             BackHandler(enabled = isSearchVisible || nav.showCollections) {
                                 if (isSearchVisible) searchViewModel.clearSearch() else nav.showCollections = false
@@ -333,6 +366,7 @@ fun App() {
                                             onClear = { searchViewModel.clearSearch() },
                                             isLoading = searchViewModel.activeSearchQuery == searchViewModel.searchQuery.trim(),
                                             onSettingsClick = { nav.settingsExpanded = true },
+                                            frostedBackdrop = showHeroCoverBackdrop,
                                             loadSuggestions = searchViewModel::getSearchSuggestions,
                                             onSuggestionClick = searchViewModel::selectSearchSuggestion
                                         )
@@ -393,6 +427,8 @@ fun App() {
                                         HomeHub(
                                             viewModel = searchViewModel,
                                             scrollState = homeScrollState,
+                                            hasHeroCover = showHeroCoverBackdrop,
+                                            onQuickAccessTopInRoot = { quickAccessTopInRoot = it },
                                             onOpenMediaLibrary = {
                                                 searchViewModel.resetBrowsedFolder()
                                                 dialog = AppDialog.MediaLibrary

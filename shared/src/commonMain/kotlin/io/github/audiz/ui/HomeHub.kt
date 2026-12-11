@@ -2,6 +2,8 @@
 
 package io.github.audiz.ui
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
@@ -26,17 +28,28 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.audiz.SearchViewModel
 import io.github.audiz.TracksListOrigin
 import io.github.audiz.isPlatformPickerSupported
@@ -53,12 +66,86 @@ import io.github.audiz.sync.YamSyncConnectionState
 import io.github.audiz.ui.playlists.formatTrackPlural
 
 @Composable
+internal fun HomeHeroCoverBackdrop(
+    coverBitmap: ImageBitmap?,
+    heightDp: Dp,
+    unscrolledHeightDp: Dp,
+    modifier: Modifier = Modifier,
+) {
+    if (coverBitmap == null || heightDp <= 1.dp) return
+    val colors = MaterialTheme.colorScheme
+    val isDark = colors.surface.luminance() < 0.5f
+    val imageHeight = maxOf(unscrolledHeightDp, heightDp)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(heightDp)
+            .clipToBounds()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to Color.Black,
+                        0.56f to Color.Black.copy(alpha = 0.94f),
+                        0.82f to Color.Black.copy(alpha = 0.45f),
+                        1.0f to Color.Transparent,
+                    ),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+    ) {
+        Crossfade(
+            targetState = coverBitmap,
+            animationSpec = tween(durationMillis = 420),
+            modifier = Modifier
+                .fillMaxWidth()
+                .requiredHeight(imageHeight)
+                .align(Alignment.TopCenter),
+            label = "HomeHeroCoverCrossfade",
+        ) { bitmap ->
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        if (isDark) {
+                            listOf(
+                                Color.Black.copy(alpha = 0.34f),
+                                Color.Black.copy(alpha = 0.44f),
+                                Color.Black.copy(alpha = 0.64f),
+                            )
+                        } else {
+                            listOf(
+                                colors.background.copy(alpha = 0.52f),
+                                colors.background.copy(alpha = 0.64f),
+                                colors.background.copy(alpha = 0.80f),
+                            )
+                        }
+                    )
+                )
+        )
+    }
+}
+
+@Composable
 internal fun HomeHub(
     viewModel: SearchViewModel,
     scrollState: ScrollState,
     onOpenMediaLibrary: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenCollections: () -> Unit,
+    hasHeroCover: Boolean = false,
+    onQuickAccessTopInRoot: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -67,8 +154,15 @@ internal fun HomeHub(
                 .padding(bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            HomeWaveSection(viewModel)
-            QuickAccessSection(viewModel, onOpenMediaLibrary, onOpenDevices)
+            HomeWaveSection(viewModel, hasHeroCover = hasHeroCover)
+            QuickAccessSection(
+                viewModel = viewModel,
+                onOpenMediaLibrary = onOpenMediaLibrary,
+                onOpenDevices = onOpenDevices,
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    onQuickAccessTopInRoot(coords.positionInRoot().y)
+                },
+            )
 
             val lastSession = viewModel.playbackSessionManager.currentSession
             if (lastSession != null && lastSession.type != LastPlaybackType.WAVE && !viewModel.playerIsPlaying) {
@@ -99,9 +193,13 @@ internal fun HomeHub(
 }
 
 @Composable
-private fun HomeWaveSection(viewModel: SearchViewModel) {
+private fun HomeWaveSection(
+    viewModel: SearchViewModel,
+    hasHeroCover: Boolean,
+) {
     var showThemes by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+    val isDark = colors.surface.luminance() < 0.5f
     val accent = lerp(colors.primary, colors.onSurfaceVariant, 0.24f)
     val isCurrentTrackFromWave = viewModel.isWaveMode && !viewModel.playbackManager.isPlayingUpNextTrack &&
         viewModel.currentWaveTrack?.let { PlaybackQueueManager.isSameTrack(it, viewModel.playerTrackId) } == true
@@ -114,93 +212,155 @@ private fun HomeWaveSection(viewModel: SearchViewModel) {
         ?: viewModel.currentWaveTitle?.takeIf { hasThematicWave && it.isNotBlank() }
         ?: personalWaveTitle
     val activeTags = activeWaveDisplay?.tags.orEmpty()
-    val status = when {
-        isWavePlaying -> "Сейчас играет"
-        isWavePaused -> "На паузе"
-        viewModel.isWaveLoading -> "Загрузка…"
-        else -> "Тема волны"
+    val eyebrowText = when {
+        viewModel.isWaveLoading -> "МОЯ ВОЛНА · ЗАГРУЗКА…"
+        isWavePaused -> "МОЯ ВОЛНА · НА ПАУЗЕ"
+        else -> "МОЯ ВОЛНА"
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.Waves, contentDescription = null, tint = accent, modifier = Modifier.size(21.dp))
-            Spacer(Modifier.width(9.dp))
-            Text(
-                "Моя волна",
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                Modifier.clip(RoundedCornerShape(10.dp))
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isWide = maxWidth >= 520.dp
+        val topBreath = when {
+            !hasHeroCover -> 4.dp
+            isWide -> 44.dp
+            else -> 32.dp
+        }
+        val bottomBreath = if (hasHeroCover) 10.dp else 4.dp
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = topBreath, bottom = bottomBreath),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
                     .clickable(role = Role.Button) { showThemes = true }
                     .pointerHoverIcon(PointerIcon.Hand)
-                    .heightIn(min = 40.dp)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text("Настроить", color = accent, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-            }
-        }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Waves,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = eyebrowText,
+                        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.8.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface.copy(alpha = if (hasHeroCover) 0.80f else 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
-        HomeListSurface {
-            Box {
-                if (isWavePlaying || isWavePaused) {
-                    Box(Modifier.matchParentSize()) {
-                        Box(Modifier.fillMaxHeight().width(4.dp).background(accent.copy(alpha = if (isWavePlaying) 1f else 0.5f)))
+                if (activeTags.size > 1) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        activeTags.forEach { tag ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (hasHeroCover) {
+                                    colors.surfaceContainerLow.copy(alpha = if (isDark) 0.56f else 0.76f)
+                                } else {
+                                    lerp(colors.surfaceContainerLow, accent, 0.14f)
+                                },
+                                border = BorderStroke(1.dp, accent.copy(alpha = if (hasHeroCover) 0.45f else 0.35f))
+                            ) {
+                                Text(
+                                    text = tag,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = "Настроить волну",
+                            tint = colors.onSurface.copy(alpha = 0.72f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = themeTitle,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = "Настроить волну",
+                            tint = colors.onSurface.copy(alpha = 0.72f),
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .clickable(role = Role.Button) { showThemes = true }
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .padding(horizontal = 13.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(status, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1)
-                        if (activeTags.size > 1) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                activeTags.forEach { tag ->
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = lerp(colors.surfaceContainerLow, accent, 0.14f),
-                                        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
-                                    ) {
-                                        Text(
-                                            text = tag,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = accent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            Text(
-                                themeTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+            }
+
+            Surface(
+                onClick = { viewModel.togglePlayPauseWave() },
+                modifier = Modifier
+                    .size(48.dp)
+                    .pointerHoverIcon(PointerIcon.Hand),
+                shape = CircleShape,
+                color = if (hasHeroCover) {
+                    colors.surfaceContainerLow.copy(alpha = if (isDark) 0.54f else 0.76f)
+                } else {
+                    wallpaperPanelColor(colors.surfaceContainerLow)
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = when {
+                        isWavePlaying -> accent.copy(alpha = 0.55f)
+                        hasHeroCover -> colors.onSurface.copy(alpha = 0.22f)
+                        else -> colors.outlineVariant.copy(alpha = 0.5f)
                     }
-                    if (isWavePlaying) {
-                        Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
-                    } else if (viewModel.isWaveLoading) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = accent)
+                ),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    when {
+                        viewModel.isWaveLoading -> CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = accent,
+                        )
+                        isWavePlaying -> Icon(
+                            imageVector = Icons.Filled.GraphicEq,
+                            contentDescription = "Пауза Моей волны",
+                            tint = accent,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Включить Мою волну",
+                            tint = accent,
+                            modifier = Modifier.size(24.dp),
+                        )
                     }
                 }
             }
@@ -215,6 +375,7 @@ private fun QuickAccessSection(
     viewModel: SearchViewModel,
     onOpenMediaLibrary: () -> Unit,
     onOpenDevices: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val deviceStateColor = when (viewModel.yamSyncManager.connectionState) {
@@ -222,7 +383,7 @@ private fun QuickAccessSection(
         is YamSyncConnectionState.Hosting, is YamSyncConnectionState.Connecting -> colors.tertiary
         is YamSyncConnectionState.Disconnected -> colors.onSurfaceVariant.copy(alpha = 0.4f)
     }
-    Column {
+    Column(modifier = modifier) {
         HomeSectionHeading("Быстрый доступ")
         HomeListSurface {
             HomeNavigationRow(
