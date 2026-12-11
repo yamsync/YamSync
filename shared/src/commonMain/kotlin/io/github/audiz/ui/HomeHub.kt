@@ -3,6 +3,8 @@
 package io.github.audiz.ui
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -78,7 +80,12 @@ internal fun HomeHeroCoverBackdrop(
     unscrolledHeightDp: Dp,
     modifier: Modifier = Modifier,
 ) {
-    if (coverBitmap == null || heightDp <= 1.dp) return
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (coverBitmap != null) 1f else 0f,
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        label = "HomeHeroScrimAlpha",
+    )
+    if ((coverBitmap == null && scrimAlpha <= 0.001f) || heightDp <= 1.dp) return
     val colors = MaterialTheme.colorScheme
     val isDark = colors.surface.luminance() < 0.5f
     val imageHeight = maxOf(unscrolledHeightDp, heightDp)
@@ -104,42 +111,47 @@ internal fun HomeHeroCoverBackdrop(
     ) {
         Crossfade(
             targetState = coverBitmap,
-            animationSpec = tween(durationMillis = 420),
+            animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
             modifier = Modifier
                 .fillMaxWidth()
                 .requiredHeight(imageHeight)
                 .align(Alignment.TopCenter),
             label = "HomeHeroCoverCrossfade",
         ) { bitmap ->
-            Image(
-                bitmap = bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize(),
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        if (scrimAlpha > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = scrimAlpha }
+                    .background(
+                        Brush.verticalGradient(
+                            if (isDark) {
+                                listOf(
+                                    Color.Black.copy(alpha = 0.34f),
+                                    Color.Black.copy(alpha = 0.44f),
+                                    Color.Black.copy(alpha = 0.64f),
+                                )
+                            } else {
+                                listOf(
+                                    colors.background.copy(alpha = 0.52f),
+                                    colors.background.copy(alpha = 0.64f),
+                                    colors.background.copy(alpha = 0.80f),
+                                )
+                            }
+                        )
+                    )
             )
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        if (isDark) {
-                            listOf(
-                                Color.Black.copy(alpha = 0.34f),
-                                Color.Black.copy(alpha = 0.44f),
-                                Color.Black.copy(alpha = 0.64f),
-                            )
-                        } else {
-                            listOf(
-                                colors.background.copy(alpha = 0.52f),
-                                colors.background.copy(alpha = 0.64f),
-                                colors.background.copy(alpha = 0.80f),
-                            )
-                        }
-                    )
-                )
-        )
     }
 }
 

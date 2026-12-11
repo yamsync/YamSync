@@ -305,8 +305,17 @@ fun App() {
             )
 
             val mainContent: @Composable () -> Unit = {
-                val heroCoverBitmap = rememberCoverBitmap(playerState.coverUri, size = 600)
-                val showHeroCoverBackdrop = !showTracksScreen && !isSearchVisible && !nav.showCollections && heroCoverBitmap != null
+                val loadedHeroCover = rememberCoverBitmap(playerState.coverUri, size = 600)
+                var displayedHeroCover by remember { mutableStateOf(loadedHeroCover) }
+                LaunchedEffect(loadedHeroCover, playerState.coverUri) {
+                    if (loadedHeroCover != null) {
+                        displayedHeroCover = loadedHeroCover
+                    } else if (playerState.coverUri.isNullOrBlank()) {
+                        displayedHeroCover = null
+                    }
+                }
+                val isHomeHeroVisible = !showTracksScreen && !isSearchVisible && !nav.showCollections
+                val showHeroCoverBackdrop = isHomeHeroVisible && displayedHeroCover != null
                 var mainContentTopInRoot by remember { mutableStateOf(0f) }
                 var quickAccessTopInRoot by remember { mutableStateOf<Float?>(null) }
                 val density = LocalDensity.current
@@ -316,7 +325,7 @@ fun App() {
                         .fillMaxSize()
                         .onGloballyPositioned { mainContentTopInRoot = it.positionInRoot().y }
                 ) {
-                    if (showHeroCoverBackdrop) {
+                    if (isHomeHeroVisible) {
                         val quickTop = quickAccessTopInRoot
                         val visibleHeightPx = if (quickTop != null) {
                             (quickTop - mainContentTopInRoot).coerceAtLeast(0f)
@@ -329,7 +338,7 @@ fun App() {
                             visibleHeightPx
                         }
                         HomeHeroCoverBackdrop(
-                            coverBitmap = heroCoverBitmap,
+                            coverBitmap = displayedHeroCover,
                             heightDp = with(density) { visibleHeightPx.toDp() },
                             unscrolledHeightDp = with(density) { unscrolledHeightPx.toDp() },
                             modifier = Modifier.align(Alignment.TopCenter),
