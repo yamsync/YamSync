@@ -5,6 +5,7 @@ package io.github.audiz.ui
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -32,6 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -237,11 +241,9 @@ private fun HomeWaveSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Waves,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(16.dp),
+                WaveEqualizerIcon(
+                    color = accent,
+                    modifier = Modifier.size(17.dp),
                 )
                 Text(
                     text = eyebrowText,
@@ -332,6 +334,34 @@ private fun HomeWaveSection(
     }
 
     if (showThemes) WaveThemesDialog(viewModel, onDismiss = { showThemes = false })
+}
+
+@Composable
+private fun WaveEqualizerIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val barFractions = floatArrayOf(0.34f, 0.64f, 1.0f, 0.72f, 0.36f)
+        val bottomOffsets = floatArrayOf(0.14f, 0.06f, 0.0f, 0.04f, 0.12f)
+        val count = barFractions.size
+        val gap = size.width * 0.085f
+        val barWidth = (size.width - gap * (count - 1)) / count
+        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+
+        for (i in 0 until count) {
+            val barHeight = (size.height * barFractions[i]).coerceAtLeast(barWidth)
+            val left = i * (barWidth + gap)
+            val bottom = size.height * (1f - bottomOffsets[i])
+            val top = (bottom - barHeight).coerceAtLeast(0f)
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(left, top),
+                size = Size(barWidth, barHeight),
+                cornerRadius = radius,
+            )
+        }
+    }
 }
 
 @Composable
