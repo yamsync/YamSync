@@ -485,12 +485,37 @@ private fun SecondaryAccessSection(
     onOpenDevices: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val storagePath = viewModel.musicStoragePath
+    val currentTrackId = viewModel.playerTrackId
     val deviceStateColor = when (viewModel.yamSyncManager.connectionState) {
         is YamSyncConnectionState.Connected, is YamSyncConnectionState.Syncing -> colors.primary
         is YamSyncConnectionState.Hosting, is YamSyncConnectionState.Connecting -> colors.tertiary
         is YamSyncConnectionState.Disconnected -> colors.onSurfaceVariant.copy(alpha = 0.4f)
     }
-    HomeListSurface {
+
+    val cachedHistoryCoverUri by produceState<String?>(
+        initialValue = null,
+        key1 = storagePath,
+        key2 = currentTrackId,
+    ) {
+        if (storagePath.isBlank()) {
+            value = null
+            return@produceState
+        }
+        value = withContext(DispatcherIO) {
+            try {
+                loadPlaylistTracksCache(storagePath, "history")
+                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+    val historyCoverUri = cachedHistoryCoverUri ?: viewModel.playerCoverUri?.takeIf(String::isNotBlank)
+
+    HomeListSurface(coverUri = historyCoverUri) {
         HomeNavigationRow(
             "Медиатека", Icons.Filled.LibraryMusic, iconTint = homeIconTint(Color(0xFFAEB5E1)),
             onClick = onOpenMediaLibrary,
@@ -589,8 +614,13 @@ private fun HomeSectionHeading(title: String) {
 }
 
 @Composable
-private fun HomeListSurface(content: @Composable ColumnScope.() -> Unit) {
+private fun HomeListSurface(
+    coverUri: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
+    val isDark = colors.surface.luminance() < 0.5f
+    val coverBitmap = if (!coverUri.isNullOrBlank()) rememberCoverBitmap(coverUri, size = 400) else null
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -598,7 +628,39 @@ private fun HomeListSurface(content: @Composable ColumnScope.() -> Unit) {
         contentColor = colors.onSurface,
         border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
     ) {
-        Column(content = content)
+        Box(modifier = Modifier.fillMaxWidth().clipToBounds()) {
+            if (coverBitmap != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.0f to Color.Transparent,
+                                    (if (isDark) 0.34f else 0.40f) to Color.Transparent,
+                                    0.68f to Color.Black.copy(alpha = if (isDark) 0.52f else 0.56f),
+                                    1.0f to Color.Black.copy(alpha = if (isDark) 0.80f else 0.86f),
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                ) {
+                    Image(
+                        bitmap = coverBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth(0.68f)
+                            .fillMaxHeight()
+                            .align(Alignment.CenterEnd),
+                    )
+                }
+            }
+            Column(content = content)
+        }
     }
 }
 
