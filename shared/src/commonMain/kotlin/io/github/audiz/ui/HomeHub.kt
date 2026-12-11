@@ -180,11 +180,25 @@ internal fun HomeHub(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             HomeWaveSection(viewModel, hasHeroCover = hasHeroCover)
+            val hasNewReleasesShelf = viewModel.editorialNewReleases.any { !it.coverUri.isNullOrBlank() }
+            if (hasNewReleasesShelf) {
+                HomeNewReleasesShelf(
+                    viewModel = viewModel,
+                    onOpenAll = onOpenCollections,
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        onQuickAccessTopInRoot(coords.positionInRoot().y)
+                    },
+                )
+            }
             QuickAccessSection(
                 viewModel = viewModel,
                 onOpenCollections = onOpenCollections,
-                modifier = Modifier.onGloballyPositioned { coords ->
-                    onQuickAccessTopInRoot(coords.positionInRoot().y)
+                modifier = if (!hasNewReleasesShelf) {
+                    Modifier.onGloballyPositioned { coords ->
+                        onQuickAccessTopInRoot(coords.positionInRoot().y)
+                    }
+                } else {
+                    Modifier
                 },
             )
             SecondaryAccessSection(
@@ -376,6 +390,177 @@ private fun WaveEqualizerIcon(
                 size = Size(barWidth, barHeight),
                 cornerRadius = radius,
             )
+        }
+    }
+}
+
+@Composable
+private fun HomeNewReleasesShelf(
+    viewModel: SearchViewModel,
+    onOpenAll: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    var shuffleSeed by remember { mutableIntStateOf(0) }
+
+    val candidates = remember(viewModel.editorialNewReleases.size) {
+        val withCovers = viewModel.editorialNewReleases.filter { !it.coverUri.isNullOrBlank() }
+        val topPool = withCovers.take(15)
+        if (topPool.size >= 3) topPool else withCovers
+    }
+    val visibleReleases = remember(candidates, shuffleSeed) {
+        candidates.shuffled().take(3)
+    }
+    if (visibleReleases.isEmpty()) return
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "Новые релизы",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (candidates.size > 3) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { shuffleSeed++ }
+                        .pointerHoverIcon(PointerIcon.Hand),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Другие релизы",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button, onClick = onOpenAll)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Все",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                Icon(
+                    imageVector = Icons.Filled.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isWide = maxWidth >= 460.dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                visibleReleases.forEach { release ->
+                    key(release.id) {
+                        HomeReleaseMiniCard(
+                            release = release,
+                            compactCoverHeight = isWide,
+                            onClick = {
+                                viewModel.loadAlbumTracks(
+                                    release.id,
+                                    release.title,
+                                    origin = TracksListOrigin.HOME,
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeReleaseMiniCard(
+    release: NewReleaseAlbum,
+    compactCoverHeight: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val cover = rememberCoverBitmap(release.coverUri, size = 200)
+    val artistLine = release.artists.joinToString(", ").takeIf { it.isNotBlank() }
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .pointerHoverIcon(PointerIcon.Hand),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Surface(
+            modifier = if (compactCoverHeight) {
+                Modifier.fillMaxWidth().height(112.dp)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(1f)
+            },
+            shape = RoundedCornerShape(11.dp),
+            color = colors.surfaceContainerHigh,
+            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (cover != null) {
+                    Image(
+                        bitmap = cover,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Album,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+        }
+        Column(
+            modifier = Modifier.padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = release.title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (artistLine != null) {
+                Text(
+                    text = artistLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
