@@ -17,6 +17,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -200,10 +202,9 @@ private fun HomeWaveSection(
     var showThemes by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val isDark = colors.surface.luminance() < 0.5f
-    val accent = lerp(colors.primary, colors.onSurfaceVariant, 0.24f)
+    val accent = lerp(colors.primary, colors.onSurfaceVariant, 0.20f)
     val isCurrentTrackFromWave = viewModel.isWaveMode && !viewModel.playbackManager.isPlayingUpNextTrack &&
         viewModel.currentWaveTrack?.let { PlaybackQueueManager.isSameTrack(it, viewModel.playerTrackId) } == true
-    val isWavePlaying = isCurrentTrackFromWave && viewModel.playerIsPlaying && !viewModel.playerIsPaused
     val isWavePaused = isCurrentTrackFromWave && viewModel.playerIsPaused
     val personalWaveTitle = "Персональная"
     val hasThematicWave = viewModel.currentWaveSeeds.isNotEmpty()
@@ -219,150 +220,113 @@ private fun HomeWaveSection(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val isWide = maxWidth >= 520.dp
-        val topBreath = when {
-            !hasHeroCover -> 4.dp
-            isWide -> 44.dp
-            else -> 32.dp
-        }
-        val bottomBreath = if (hasHeroCover) 10.dp else 4.dp
+        val topBreath = if (hasHeroCover) 4.dp else 0.dp
+        val bottomBreath = if (hasHeroCover) 2.dp else 0.dp
 
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = topBreath, bottom = bottomBreath),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(top = topBreath, bottom = bottomBreath)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button) { showThemes = true }
+                .pointerHoverIcon(PointerIcon.Hand)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(role = Role.Button) { showThemes = true }
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Waves,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = eyebrowText,
-                        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.8.sp),
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface.copy(alpha = if (hasHeroCover) 0.80f else 0.72f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Filled.Waves,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = eyebrowText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 0.9.sp,
+                        fontSize = 11.sp,
+                    ),
+                    fontWeight = FontWeight.Bold,
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 if (activeTags.size > 1) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    val tagsScrollState = rememberScrollState()
+                    val fadeRight = tagsScrollState.canScrollForward
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                if (fadeRight) {
+                                    val fadeWidthPx = 28.dp.toPx().coerceAtMost(size.width * 0.35f)
+                                    val startX = (size.width - fadeWidthPx).coerceAtLeast(0f)
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(Color.Black, Color.Transparent),
+                                            startX = startX,
+                                            endX = size.width,
+                                        ),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
+                            }
+                            .horizontalScroll(tagsScrollState),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         activeTags.forEach { tag ->
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(7.dp),
                                 color = if (hasHeroCover) {
                                     colors.surfaceContainerLow.copy(alpha = if (isDark) 0.56f else 0.76f)
                                 } else {
                                     lerp(colors.surfaceContainerLow, accent, 0.14f)
                                 },
-                                border = BorderStroke(1.dp, accent.copy(alpha = if (hasHeroCover) 0.45f else 0.35f))
+                                border = BorderStroke(1.dp, accent.copy(alpha = if (hasHeroCover) 0.42f else 0.35f)),
                             ) {
                                 Text(
                                     text = tag,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = accent,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                        Icon(
-                            imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = "Настроить волну",
-                            tint = colors.onSurface.copy(alpha = 0.72f),
-                            modifier = Modifier.size(18.dp),
-                        )
                     }
                 } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = themeTitle,
-                            modifier = Modifier.weight(1f, fill = false),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = "Настроить волну",
-                            tint = colors.onSurface.copy(alpha = 0.72f),
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                    Text(
+                        text = themeTitle,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-            }
 
-            Surface(
-                onClick = { viewModel.togglePlayPauseWave() },
-                modifier = Modifier
-                    .size(48.dp)
-                    .pointerHoverIcon(PointerIcon.Hand),
-                shape = CircleShape,
-                color = if (hasHeroCover) {
-                    colors.surfaceContainerLow.copy(alpha = if (isDark) 0.54f else 0.76f)
-                } else {
-                    wallpaperPanelColor(colors.surfaceContainerLow)
-                },
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = when {
-                        isWavePlaying -> accent.copy(alpha = 0.55f)
-                        hasHeroCover -> colors.onSurface.copy(alpha = 0.22f)
-                        else -> colors.outlineVariant.copy(alpha = 0.5f)
-                    }
-                ),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    when {
-                        viewModel.isWaveLoading -> CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = accent,
-                        )
-                        isWavePlaying -> Icon(
-                            imageVector = Icons.Filled.GraphicEq,
-                            contentDescription = "Пауза Моей волны",
-                            tint = accent,
-                            modifier = Modifier.size(24.dp),
-                        )
-                        else -> Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = "Включить Мою волну",
-                            tint = accent,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Filled.ChevronRight,
+                    contentDescription = "Настроить волну",
+                    tint = colors.onSurface.copy(alpha = 0.72f),
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }

@@ -321,7 +321,7 @@ fun App() {
                         val visibleHeightPx = if (quickTop != null) {
                             (quickTop - mainContentTopInRoot).coerceAtLeast(0f)
                         } else {
-                            with(density) { 184.dp.toPx() }
+                            with(density) { 136.dp.toPx() }
                         }
                         val unscrolledHeightPx = if (quickTop != null) {
                             (quickTop - mainContentTopInRoot + homeScrollState.value).coerceAtLeast(visibleHeightPx)
