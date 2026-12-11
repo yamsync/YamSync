@@ -486,7 +486,6 @@ private fun SecondaryAccessSection(
 ) {
     val colors = MaterialTheme.colorScheme
     val storagePath = viewModel.musicStoragePath
-    val currentTrackId = viewModel.playerTrackId
     val deviceStateColor = when (viewModel.yamSyncManager.connectionState) {
         is YamSyncConnectionState.Connected, is YamSyncConnectionState.Syncing -> colors.primary
         is YamSyncConnectionState.Hosting, is YamSyncConnectionState.Connecting -> colors.tertiary
@@ -496,7 +495,6 @@ private fun SecondaryAccessSection(
     val cachedHistoryCoverUri by produceState<String?>(
         initialValue = null,
         key1 = storagePath,
-        key2 = currentTrackId,
     ) {
         if (storagePath.isBlank()) {
             value = null
@@ -513,7 +511,8 @@ private fun SecondaryAccessSection(
             }
         }
     }
-    val historyCoverUri = cachedHistoryCoverUri ?: viewModel.playerCoverUri?.takeIf(String::isNotBlank)
+    val historyCoverUri = viewModel.latestHistoryCoverUri?.takeIf(String::isNotBlank)
+        ?: cachedHistoryCoverUri
 
     HomeListSurface(coverUri = historyCoverUri) {
         HomeNavigationRow(

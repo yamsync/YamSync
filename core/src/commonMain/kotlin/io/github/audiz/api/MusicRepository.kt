@@ -108,6 +108,15 @@ class MusicRepository(
     suspend fun getHistoryTrackIds(): List<String> =
         playlistsClient.getHistoryTrackIds()
 
+    suspend fun getLatestHistoryCoverUri(): String? {
+        val (inlineCover, firstTrackId) = playlistsClient.getLatestHistoryPreview()
+        if (!inlineCover.isNullOrBlank()) return inlineCover
+        if (firstTrackId.isNullOrBlank()) return null
+        val details = getTracksDetails(listOf(firstTrackId))
+        val track = details.result?.firstOrNull() ?: return null
+        return track.coverUri?.takeIf { it.isNotBlank() }
+    }
+
     suspend fun downloadTrackAudio(
         trackId: String,
         quality: String = "1",
