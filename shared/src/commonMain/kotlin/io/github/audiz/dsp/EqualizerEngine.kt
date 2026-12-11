@@ -263,6 +263,14 @@ object EqualizerEngine {
         setLpfCutoff(20000f)
     }
 
+    fun resetState() {
+        synchronized(filterLock) {
+            hpfFilter.reset()
+            for (f in bandFilters) f.reset()
+            lpfFilter.reset()
+        }
+    }
+
     fun recalculateFilters() {
         synchronized(filterLock) {
             recalculateFiltersLocked()

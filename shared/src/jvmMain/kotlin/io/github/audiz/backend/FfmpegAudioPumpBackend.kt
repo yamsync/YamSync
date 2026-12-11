@@ -66,6 +66,8 @@ class FfmpegAudioPumpBackend(
 
     @Volatile private var javaSoundLine: SourceDataLine? = null
     @Volatile private var isPumpRunning: Boolean = false
+    @Volatile private var pendingLineFlush: Boolean = false
+    @Volatile private var pendingLineClose: Boolean = false
     private val pumpLock = Any()
 
     @Volatile private var isPlayingState: Boolean = false
@@ -116,7 +118,8 @@ class FfmpegAudioPumpBackend(
             fadingSession = null
             outgoingSession?.close()
             outgoingFading?.close()
-            try { javaSoundLine?.flush() } catch (_: Exception) {}
+            EqualizerEngine.resetState()
+            pendingLineFlush = true
         }
 
         isPlayingState = true
@@ -244,9 +247,46 @@ class FfmpegAudioPumpBackend(
         }
     }
 
+    private fun closeSharedLineOnPumpThread() {
+        val line = javaSoundLine ?: return
+        javaSoundLine = null
+        try { line.stop() } catch (_: Exception) {}
+        try { line.flush() } catch (_: Exception) {}
+        try { line.close() } catch (_: Exception) {}
+    }
+
+    private fun suspendSharedLineOnPumpThread() {
+        val line = javaSoundLine ?: return
+        if (line.isOpen && line.isActive) {
+            try { line.stop() } catch (_: Exception) {}
+            try { line.flush() } catch (_: Exception) {}
+        }
+    }
+
+    private fun writeAlignedChunk(line: SourceDataLine, chunk: ByteArray, runEqualizerAndViz: Boolean) {
+        val alignedSize = chunk.size - (chunk.size % 4)
+        if (alignedSize <= 0) return
+        if (runEqualizerAndViz) {
+            if (EqualizerEngine.isEnabled) {
+                EqualizerEngine.processPcm(chunk, alignedSize)
+            }
+            line.analyzePcmChunk(chunk, alignedSize)
+        }
+        PcmGainProcessor.applyGain(chunk, alignedSize, currentVolume)
+        line.write(chunk, 0, alignedSize)
+    }
+
     private fun audioPumpLoop() {
+        var idleSinceNano = 0L
         while (isPumpRunning) {
+            if (pendingLineClose) {
+                pendingLineClose = false
+                pendingLineFlush = false
+                closeSharedLineOnPumpThread()
+            }
+
             if (isPausedState) {
+                suspendSharedLineOnPumpThread()
                 try { Thread.sleep(20) } catch (_: Exception) {}
                 continue
             }
@@ -255,9 +295,17 @@ class FfmpegAudioPumpBackend(
             val fading = fadingSession
 
             if (active == null && fading == null) {
+                suspendSharedLineOnPumpThread()
+                val now = System.nanoTime()
+                if (idleSinceNano == 0L) {
+                    idleSinceNano = now
+                } else if (now - idleSinceNano > 1_500_000_000L) {
+                    closeSharedLineOnPumpThread()
+                }
                 try { Thread.sleep(20) } catch (_: Exception) {}
                 continue
             }
+            idleSinceNano = 0L
 
             val line = ensureSharedLine()
             if (line == null || !line.isOpen) {
@@ -265,16 +313,16 @@ class FfmpegAudioPumpBackend(
                 continue
             }
 
+            if (pendingLineFlush) {
+                pendingLineFlush = false
+                try { line.flush() } catch (_: Exception) {}
+            }
+
             if (active != null && fading != null && !fading.isClosed &&
                 active.lineStartMicrosecondPosition == 0L && active.pcmQueue.size < 6 && !active.isEofReached) {
                 val fadingChunk = fading.pcmQueue.poll(20, TimeUnit.MILLISECONDS)
                 if (fadingChunk != null) {
-                    if (EqualizerEngine.isEnabled) {
-                        EqualizerEngine.processPcm(fadingChunk, fadingChunk.size)
-                    }
-                    line.analyzePcmChunk(fadingChunk, fadingChunk.size)
-                    PcmGainProcessor.applyGain(fadingChunk, fadingChunk.size, currentVolume)
-                    line.write(fadingChunk, 0, fadingChunk.size)
+                    writeAlignedChunk(line, fadingChunk, runEqualizerAndViz = true)
                 } else if (fading.isEofReached && fading.pcmQueue.isEmpty()) {
                     fading.close()
                     fadingSession = null
@@ -330,15 +378,7 @@ class FfmpegAudioPumpBackend(
                     fadingSession = null
                 }
 
-                if (active.id == currentSessionId) {
-                    if (EqualizerEngine.isEnabled) {
-                        EqualizerEngine.processPcm(activeChunk, activeChunk.size)
-                    }
-                    line.analyzePcmChunk(activeChunk, activeChunk.size)
-                }
-
-                PcmGainProcessor.applyGain(activeChunk, activeChunk.size, currentVolume)
-                line.write(activeChunk, 0, activeChunk.size)
+                writeAlignedChunk(line, activeChunk, runEqualizerAndViz = active.id == currentSessionId)
 
                 if (active.id == currentSessionId) {
                     val elapsedMs = (line.microsecondPosition - active.lineStartMicrosecondPosition) / 1000L
@@ -372,21 +412,19 @@ class FfmpegAudioPumpBackend(
             } else if (fading != null && !fading.isClosed) {
                 val fadingChunk = fading.pcmQueue.poll(20, TimeUnit.MILLISECONDS)
                 if (fadingChunk != null) {
-                    if (fading.fadeDurationNano > 0L) {
+                    val durNano = fading.fadeDurationNano
+                    if (durNano > 0L) {
                         val elapsedNano = System.nanoTime() - fading.fadeStartTimeNano
-                        val durNano = fading.fadeDurationNano
-                        if (durNano > 0L && elapsedNano < durNano) {
-                            val p = (elapsedNano.toDouble() / durNano.toDouble()).coerceIn(0.0, 1.0)
-                            val gainFading = kotlin.math.cos(p * (kotlin.math.PI / 2)).toFloat().coerceIn(0f, 1f)
-                            PcmGainProcessor.applyGainDirect(fadingChunk, fadingChunk.size, gainFading)
+                        if (elapsedNano >= durNano) {
+                            fading.close()
+                            fadingSession = null
+                            continue
                         }
+                        val p = (elapsedNano.toDouble() / durNano.toDouble()).coerceIn(0.0, 1.0)
+                        val gainFading = kotlin.math.cos(p * (kotlin.math.PI / 2)).toFloat().coerceIn(0f, 1f)
+                        PcmGainProcessor.applyGainDirect(fadingChunk, fadingChunk.size, gainFading)
                     }
-                    if (EqualizerEngine.isEnabled) {
-                        EqualizerEngine.processPcm(fadingChunk, fadingChunk.size)
-                    }
-                    line.analyzePcmChunk(fadingChunk, fadingChunk.size)
-                    PcmGainProcessor.applyGain(fadingChunk, fadingChunk.size, currentVolume)
-                    line.write(fadingChunk, 0, fadingChunk.size)
+                    writeAlignedChunk(line, fadingChunk, runEqualizerAndViz = true)
                 } else if (fading.isEofReached && fading.pcmQueue.isEmpty()) {
                     fading.close()
                     fadingSession = null
@@ -395,6 +433,7 @@ class FfmpegAudioPumpBackend(
                 try { Thread.sleep(10) } catch (_: Exception) {}
             }
         }
+        closeSharedLineOnPumpThread()
     }
 
     override fun pause() {
@@ -421,11 +460,8 @@ class FfmpegAudioPumpBackend(
         activeSession?.close()
         activeSession = null
         AudioVisualizer.reset()
-
-        try {
-            javaSoundLine?.stop()
-            javaSoundLine?.flush()
-        } catch (_: Exception) {}
+        EqualizerEngine.resetState()
+        pendingLineClose = true
 
         isPlayingState = false
         isPausedState = false

@@ -139,16 +139,30 @@ class BiquadFilter {
     fun processLeft(input: Float): Float {
         if (type == Type.BYPASS) return input
         val output = b0 * input + d1L
-        d1L = b1 * input - a1 * output + d2L
-        d2L = b2 * input - a2 * output
+        val nextD1 = b1 * input - a1 * output + d2L
+        val nextD2 = b2 * input - a2 * output
+        if (!output.isFinite() || !nextD1.isFinite() || !nextD2.isFinite()) {
+            d1L = 0f
+            d2L = 0f
+            return input
+        }
+        d1L = if (abs(nextD1) < 1e-20f) 0f else nextD1
+        d2L = if (abs(nextD2) < 1e-20f) 0f else nextD2
         return output
     }
 
     fun processRight(input: Float): Float {
         if (type == Type.BYPASS) return input
         val output = b0 * input + d1R
-        d1R = b1 * input - a1 * output + d2R
-        d2R = b2 * input - a2 * output
+        val nextD1 = b1 * input - a1 * output + d2R
+        val nextD2 = b2 * input - a2 * output
+        if (!output.isFinite() || !nextD1.isFinite() || !nextD2.isFinite()) {
+            d1R = 0f
+            d2R = 0f
+            return input
+        }
+        d1R = if (abs(nextD1) < 1e-20f) 0f else nextD1
+        d2R = if (abs(nextD2) < 1e-20f) 0f else nextD2
         return output
     }
 }
