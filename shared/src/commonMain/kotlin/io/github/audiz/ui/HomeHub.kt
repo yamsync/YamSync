@@ -149,9 +149,9 @@ internal fun HomeHeroCoverBackdrop(
                                 )
                             } else {
                                 listOf(
-                                    colors.background.copy(alpha = 0.52f),
-                                    colors.background.copy(alpha = 0.64f),
-                                    colors.background.copy(alpha = 0.80f),
+                                    colors.background.copy(alpha = 0.14f),
+                                    colors.background.copy(alpha = 0.28f),
+                                    colors.background.copy(alpha = 0.72f),
                                 )
                             }
                         )
@@ -495,7 +495,7 @@ private fun SecondaryAccessSection(
 @Composable
 private fun homeIconTint(color: Color): Color {
     val colors = MaterialTheme.colorScheme
-    val neutralWeight = if (colors.surface.luminance() < 0.5f) 0.22f else 0.68f
+    val neutralWeight = if (colors.surface.luminance() < 0.5f) 0.22f else 0.34f
     return lerp(color, colors.onSurfaceVariant, neutralWeight)
 }
 
@@ -627,9 +627,9 @@ private fun HomeNavigationRow(
                         drawRect(
                             brush = Brush.horizontalGradient(
                                 0.0f to Color.Transparent,
-                                0.34f to Color.Transparent,
-                                0.66f to Color.Black.copy(alpha = if (isDark) 0.52f else 0.34f),
-                                1.0f to Color.Black.copy(alpha = if (isDark) 0.80f else 0.54f),
+                                (if (isDark) 0.34f else 0.40f) to Color.Transparent,
+                                0.68f to Color.Black.copy(alpha = if (isDark) 0.52f else 0.56f),
+                                1.0f to Color.Black.copy(alpha = if (isDark) 0.80f else 0.86f),
                             ),
                             blendMode = BlendMode.DstIn,
                         )
