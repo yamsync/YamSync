@@ -7,6 +7,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
@@ -35,7 +37,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -359,47 +367,61 @@ internal fun WaveThemesDialog(viewModel: SearchViewModel, onDismiss: () -> Unit)
 
                     AnimatedVisibility(visible = combinedSeeds.isNotEmpty()) {
                         Surface(
-                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            BoxWithConstraints(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
                             ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text(
-                                        text = "Выбранная комбинация",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
-                                    FlowRow(
-                                        modifier = Modifier.fillMaxWidth(),
+                                val isWideBar = maxWidth >= 460.dp
+                                val chipsRow: @Composable (Modifier) -> Unit = { rowModifier ->
+                                    val chipsScrollState = rememberScrollState()
+                                    val fadeRight = chipsScrollState.canScrollForward
+                                    Row(
+                                        modifier = rowModifier
+                                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                            .drawWithContent {
+                                                drawContent()
+                                                if (fadeRight) {
+                                                    val fadeWidthPx = 24.dp.toPx().coerceAtMost(size.width * 0.35f)
+                                                    val startX = (size.width - fadeWidthPx).coerceAtLeast(0f)
+                                                    drawRect(
+                                                        brush = Brush.horizontalGradient(
+                                                            colors = listOf(Color.Black, Color.Transparent),
+                                                            startX = startX,
+                                                            endX = size.width,
+                                                        ),
+                                                        blendMode = BlendMode.DstIn,
+                                                    )
+                                                }
+                                            }
+                                            .horizontalScroll(chipsScrollState),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         selectedOptions.forEach { option ->
                                             Surface(
-                                                onClick = {
-                                                    val mapKey = selectedByCategory.entries
-                                                        .firstOrNull { it.value.id == option.id }
-                                                        ?.key
-                                                        ?: option.categoryId
-                                                    selectedByCategory.remove(mapKey)
-                                                },
                                                 shape = RoundedCornerShape(8.dp),
                                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                                 border = BorderStroke(
                                                     1.dp,
                                                     MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                                                 ),
-                                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable(role = Role.Button) {
+                                                        val mapKey = selectedByCategory.entries
+                                                            .firstOrNull { it.value.id == option.id }
+                                                            ?.key
+                                                            ?: option.categoryId
+                                                        selectedByCategory.remove(mapKey)
+                                                    }
+                                                    .pointerHoverIcon(PointerIcon.Hand)
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                 ) {
@@ -422,24 +444,70 @@ internal fun WaveThemesDialog(viewModel: SearchViewModel, onDismiss: () -> Unit)
                                         }
                                     }
                                 }
-                                IconButton(
-                                    onClick = { selectedByCategory.clear() },
-                                    modifier = Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand)
-                                ) {
-                                    Icon(Icons.Filled.Clear, contentDescription = "Сбросить", modifier = Modifier.size(18.dp))
+
+                                val clearButton: @Composable () -> Unit = {
+                                    TextButton(
+                                        onClick = { selectedByCategory.clear() },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Clear,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            "Сбросить",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
-                                Button(
-                                    onClick = {
-                                        viewModel.startThematicWave(combinedTitle, combinedSeeds)
-                                        onDismiss()
-                                    },
-                                    enabled = !viewModel.isWaveLoading,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(36.dp).pointerHoverIcon(PointerIcon.Hand)
-                                ) {
-                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Запустить", maxLines = 1)
+
+                                val startButton: @Composable () -> Unit = {
+                                    Button(
+                                        onClick = {
+                                            viewModel.startThematicWave(combinedTitle, combinedSeeds)
+                                            onDismiss()
+                                        },
+                                        enabled = !viewModel.isWaveLoading,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand)
+                                    ) {
+                                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Запустить", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                                    }
+                                }
+
+                                if (isWideBar) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        chipsRow(Modifier.weight(1f))
+                                        clearButton()
+                                        startButton()
+                                    }
+                                } else {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        chipsRow(Modifier.fillMaxWidth())
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            clearButton()
+                                            startButton()
+                                        }
+                                    }
                                 }
                             }
                         }
