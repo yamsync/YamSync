@@ -11,6 +11,7 @@ import io.ktor.client.plugins.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.isSuccess
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
 
@@ -175,9 +176,20 @@ class MediaStreamClient(
     }
 
     suspend fun fetchEncryptedRange(directUrl: String, startByte: Long, endByte: Long): ByteArray {
-        return client.get(directUrl) {
+        val response = client.get(directUrl) {
             header("Range", "bytes=$startByte-$endByte")
-        }.bodyAsBytes()
+        }
+        if (!response.status.isSuccess()) {
+            CoreLogger.w("MediaStreamClient", "Range request failed with HTTP ${response.status.value} for bytes=$startByte-$endByte")
+            return ByteArray(0)
+        }
+        val bytes = response.bodyAsBytes()
+        if (response.status == HttpStatusCode.OK && startByte > 0L) {
+            val from = startByte.toInt().coerceAtMost(bytes.size)
+            val to = (endByte + 1L).toInt().coerceIn(from, bytes.size)
+            return if (from < to) bytes.copyOfRange(from, to) else ByteArray(0)
+        }
+        return bytes
     }
 
     suspend fun fetchImageBytes(url: String): ByteArray? {
