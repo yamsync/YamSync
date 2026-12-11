@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import io.github.audiz.DispatcherIO
 import io.github.audiz.SearchViewModel
 import io.github.audiz.TracksListOrigin
+import io.github.audiz.fileLastModifiedMs
 import io.github.audiz.isPlatformPickerSupported
 import io.github.audiz.launchDirectoryPicker
 import io.github.audiz.loadLocalCoverBytes
@@ -396,7 +397,8 @@ private fun QuickAccessSection(
         value = withContext(DispatcherIO) {
             try {
                 val paths = scanDownloadedTrackPaths(storagePath)
-                paths.take(12).firstNotNullOfOrNull { path ->
+                    .sortedByDescending { fileLastModifiedMs(it) ?: 0L }
+                paths.take(20).firstNotNullOfOrNull { path ->
                     val uri = "local:$path"
                     if (loadLocalCoverBytes(uri) != null) uri else null
                 }
