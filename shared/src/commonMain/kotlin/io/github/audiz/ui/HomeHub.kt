@@ -427,10 +427,24 @@ private fun QuickAccessSection(
     val likesCoverUri = cachedLikesCoverUri
         ?: viewModel.playerCoverUri?.takeIf { it.isNotBlank() && viewModel.isCurrentTrackLiked }
 
-    val collectionsCoverUri = viewModel.editorialCharts.firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-        ?: viewModel.personalPlaylists.firstNotNullOfOrNull { it.playlist?.cover?.uri?.takeIf(String::isNotBlank) }
-        ?: viewModel.editorialPlaylists.firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-        ?: viewModel.editorialNewReleases.firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+    val collectionsCoverCandidates = remember(
+        viewModel.editorialNewReleases.size,
+        viewModel.editorialPlaylists.size,
+        viewModel.personalPlaylists.size,
+        viewModel.editorialCharts.size,
+    ) {
+        viewModel.editorialNewReleases.mapNotNull { it.coverUri?.takeIf(String::isNotBlank) }
+            .ifEmpty { viewModel.editorialPlaylists.mapNotNull { it.coverUri?.takeIf(String::isNotBlank) } }
+            .ifEmpty { viewModel.personalPlaylists.mapNotNull { it.playlist?.cover?.uri?.takeIf(String::isNotBlank) } }
+            .ifEmpty {
+                viewModel.editorialCharts.flatMap { it.tracks }
+                    .mapNotNull { it.track.coverUri?.takeIf(String::isNotBlank) }
+            }
+            .ifEmpty { viewModel.editorialCharts.mapNotNull { it.coverUri?.takeIf(String::isNotBlank) } }
+    }
+    val collectionsCoverUri = remember(collectionsCoverCandidates) {
+        collectionsCoverCandidates.randomOrNull()
+    }
 
     Column(modifier = modifier) {
         HomeSectionHeading("Быстрый доступ")
