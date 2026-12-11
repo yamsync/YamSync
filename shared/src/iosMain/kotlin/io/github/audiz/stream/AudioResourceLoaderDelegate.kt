@@ -71,6 +71,7 @@ class AudioResourceLoaderDelegate(
         val job = scope.launch {
             try {
                 val meta = getOrFetchMeta() ?: run {
+                    if (isActive) onStreamReadFailed()
                     shouldWaitForLoadingOfRequestedResource.finishLoadingWithError(
                         NSError.errorWithDomain("io.github.audiz.stream", -1, null)
                     )
