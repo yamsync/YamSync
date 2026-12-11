@@ -832,4 +832,40 @@ class PlaylistsClient(
         }
         return trackIds
     }
+
+    /**
+     * Возвращает пару (coverUri из inline fullModel если есть, firstTrackId для fallback-дозагрузки).
+     */
+    suspend fun getLatestHistoryPreview(): Pair<String?, String?> {
+        val rawText: String = client.get(ApiUrls.HISTORY_URL) {
+            applyAuthHeaders()
+            parameter("fullModelsCount", 3)
+        }.bodyAsText()
+
+        val json = Json { ignoreUnknownKeys = true }
+        val root = json.parseToJsonElement(rawText).jsonObject
+        val result = root["result"]?.jsonObject ?: return null to null
+        val historyTabs = result["historyTabs"]?.jsonArray ?: return null to null
+
+        var firstTrackId: String? = null
+        for (tab in historyTabs) {
+            val items = tab.jsonObject["items"]?.jsonArray ?: continue
+            for (item in items) {
+                val tracks = item.jsonObject["tracks"]?.jsonArray ?: continue
+                for (track in tracks) {
+                    val data = track.jsonObject["data"]?.jsonObject ?: continue
+                    val fullModel = data["fullModel"]?.jsonObject
+                    val cover = fullModel?.get("coverUri")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: fullModel?.get("ogImage")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: data["coverUri"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    if (cover != null) return cover to firstTrackId
+                    if (firstTrackId == null) {
+                        firstTrackId = data["itemId"]?.jsonObject?.get("trackId")?.jsonPrimitive?.contentOrNull
+                            ?.takeIf { it.isNotBlank() }
+                    }
+                }
+            }
+        }
+        return null to firstTrackId
+    }
 }

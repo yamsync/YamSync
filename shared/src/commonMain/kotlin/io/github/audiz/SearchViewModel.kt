@@ -641,6 +641,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             playlistManager.loadPersonalPlaylists()
             playlistManager.loadEditorialShowcase(forceRefresh = true)
             playlistManager.loadUserPlaylists()
+            refreshLatestHistoryCover()
             waveManager.loadWaveCatalog(forceRefresh = true)
             loadInitialWave(autoPlay = false)
             refreshPlusSubscription()
@@ -1182,6 +1183,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             loadPersonalPlaylists()
             loadEditorialShowcase()
             loadUserPlaylists()
+            refreshLatestHistoryCover()
             loadWaveCatalog()
             launchSafe { settingsManager.checkPlusSubscription() }
         } else {
@@ -1835,6 +1837,27 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun loadHistory(restoreTrackId: String? = null) = browseOrRestore(
         LastPlaybackSession(type = LastPlaybackType.YANDEX_HISTORY, title = "История прослушиваний"), restoreTrackId
     ) { it.loadHistory(restoreTrackId) }
+
+    var latestHistoryCoverUri by mutableStateOf<String?>(null)
+        private set
+
+    fun refreshLatestHistoryCover() {
+        if (currentAccessToken.isBlank()) return
+        launchSafe {
+            val cover = withContext(DispatcherIO) {
+                try {
+                    repository.getLatestHistoryCoverUri()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (!cover.isNullOrBlank()) {
+                latestHistoryCoverUri = cover
+            }
+        }
+    }
 
     fun loadPersonalPlaylists() {
         playlistManager.loadPersonalPlaylists()
