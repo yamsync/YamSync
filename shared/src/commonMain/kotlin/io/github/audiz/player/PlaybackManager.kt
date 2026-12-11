@@ -828,7 +828,7 @@ class PlaybackManager(
                 isPlayLoading = false
                 val errorMsg = e.message?.takeIf { it.isNotBlank() } ?: e::class.simpleName ?: "Неизвестная ошибка"
                 io.github.audiz.util.AppLogger.e("PlaybackManager", "Ошибка воспроизведения '$cleanTitle': $errorMsg", e)
-                onError("Ошибка воспроизведения: $errorMsg")
+                onError(if (looksLikeNetworkError(e)) NETWORK_ERROR_MESSAGE else "Ошибка воспроизведения: $errorMsg")
                 skipFailedUpNext(targetTrackId)
             } finally {
                 if (!isStreamingStarted) {
@@ -1206,7 +1206,7 @@ class PlaybackManager(
         isPlaying = false
         isPaused = false
         releasePlaybackWakeLock()
-        val fullError = "Ошибка воспроизведения: $errorMsg"
+        val fullError = if (looksLikeNetworkText(errorMsg)) NETWORK_ERROR_MESSAGE else "Ошибка воспроизведения: $errorMsg"
         io.github.audiz.util.AppLogger.e("PlaybackManager", fullError)
         onError(fullError)
         trackId?.let { skipFailedUpNext(it) }
@@ -1468,4 +1468,28 @@ class PlaybackManager(
         systemMediaControls.release()
         LocalStreamProxy.stop()
     }
+}
+
+private const val NETWORK_ERROR_MESSAGE = "Нет соединения с интернетом — не удалось загрузить трек"
+
+private val networkErrorMarkers = listOf(
+    "unresolvedaddress", "unknownhost", "connectexception", "sockettimeout", "timeout", "timed out",
+    "nsurlerror", "offline", "network", "internet", "connection", "connect to", "unreachable",
+    "ioexception", "could not connect", "failed to connect", "no route"
+)
+
+private fun looksLikeNetworkText(text: String?): Boolean {
+    val t = text?.lowercase() ?: return false
+    return networkErrorMarkers.any { it in t }
+}
+
+private fun looksLikeNetworkError(e: Throwable): Boolean {
+    var cur: Throwable? = e
+    var depth = 0
+    while (cur != null && depth < 5) {
+        if (looksLikeNetworkText(cur::class.simpleName) || looksLikeNetworkText(cur.message)) return true
+        cur = cur.cause
+        depth++
+    }
+    return false
 }

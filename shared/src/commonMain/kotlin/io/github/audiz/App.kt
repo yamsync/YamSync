@@ -109,6 +109,13 @@ fun App() {
         }
     }
 
+    LaunchedEffect(searchViewModel) {
+        searchViewModel.playbackErrors.collectLatest { message ->
+            streamWarningHost.currentSnackbarData?.dismiss()
+            streamWarningHost.showSnackbar(message, duration = SnackbarDuration.Long)
+        }
+    }
+
     val supportScope = rememberCoroutineScope()
     val starPromptManager = remember { io.github.audiz.support.StarPromptManager() }
 
@@ -814,7 +821,7 @@ fun App() {
                         }
                     },
                 ) {
-                    Text(warning.visuals.message, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(warning.visuals.message, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
 
