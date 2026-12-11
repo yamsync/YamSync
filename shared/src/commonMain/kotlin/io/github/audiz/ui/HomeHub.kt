@@ -108,8 +108,8 @@ internal fun HomeHeroCoverBackdrop(
                 drawRect(
                     brush = Brush.verticalGradient(
                         0.0f to Color.Black,
-                        0.56f to Color.Black.copy(alpha = 0.94f),
-                        0.82f to Color.Black.copy(alpha = 0.45f),
+                        0.60f to Color.Black.copy(alpha = 0.96f),
+                        0.85f to Color.Black.copy(alpha = 0.52f),
                         1.0f to Color.Transparent,
                     ),
                     blendMode = BlendMode.DstIn,
@@ -144,15 +144,15 @@ internal fun HomeHeroCoverBackdrop(
                         Brush.verticalGradient(
                             if (isDark) {
                                 listOf(
-                                    Color.Black.copy(alpha = 0.34f),
-                                    Color.Black.copy(alpha = 0.44f),
-                                    Color.Black.copy(alpha = 0.64f),
+                                    Color.Black.copy(alpha = 0.22f),
+                                    Color.Black.copy(alpha = 0.32f),
+                                    Color.Black.copy(alpha = 0.52f),
                                 )
                             } else {
                                 listOf(
-                                    colors.background.copy(alpha = 0.14f),
-                                    colors.background.copy(alpha = 0.28f),
-                                    colors.background.copy(alpha = 0.72f),
+                                    colors.background.copy(alpha = 0.06f),
+                                    colors.background.copy(alpha = 0.18f),
+                                    colors.background.copy(alpha = 0.60f),
                                 )
                             }
                         )
@@ -640,8 +640,8 @@ private fun HomeListSurface(
                                 brush = Brush.horizontalGradient(
                                     0.0f to Color.Transparent,
                                     (if (isDark) 0.34f else 0.40f) to Color.Transparent,
-                                    0.68f to Color.Black.copy(alpha = if (isDark) 0.52f else 0.56f),
-                                    1.0f to Color.Black.copy(alpha = if (isDark) 0.80f else 0.86f),
+                                    0.66f to Color.Black.copy(alpha = if (isDark) 0.66f else 0.70f),
+                                    1.0f to Color.Black.copy(alpha = if (isDark) 0.94f else 0.96f),
                                 ),
                                 blendMode = BlendMode.DstIn,
                             )
@@ -706,8 +706,8 @@ private fun HomeNavigationRow(
                             brush = Brush.horizontalGradient(
                                 0.0f to Color.Transparent,
                                 (if (isDark) 0.34f else 0.40f) to Color.Transparent,
-                                0.68f to Color.Black.copy(alpha = if (isDark) 0.52f else 0.56f),
-                                1.0f to Color.Black.copy(alpha = if (isDark) 0.80f else 0.86f),
+                                0.66f to Color.Black.copy(alpha = if (isDark) 0.66f else 0.70f),
+                                1.0f to Color.Black.copy(alpha = if (isDark) 0.94f else 0.96f),
                             ),
                             blendMode = BlendMode.DstIn,
                         )
