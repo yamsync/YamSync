@@ -35,12 +35,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
 
       - name: Build Windows Packages
-        run: .\gradlew.bat :desktopApp:packageDistributionForCurrentOS --stacktrace
+        run: .\gradlew.bat :desktopApp:packageReleaseDistributionForCurrentOS --stacktrace
 
       - name: Collect Windows Artifacts
         run: |
           mkdir release-windows
-          Get-ChildItem -Path desktopApp\build\compose\binaries\main -Include *.msi,*.exe -Recurse | ForEach-Object {
+          Get-ChildItem -Path desktopApp\build\compose\binaries\main-release -Include *.msi,*.exe -Recurse | ForEach-Object {
               Copy-Item $_.FullName -Destination release-windows\
           }
 
@@ -167,12 +167,12 @@ jobs:
       - name: Build macOS Package
         run: |
           chmod +x gradlew
-          ./gradlew :desktopApp:packageDmg --stacktrace
+          ./gradlew :desktopApp:packageReleaseDmg --stacktrace
 
       - name: Collect macOS Artifacts
         run: |
           mkdir -p release-macos
-          find desktopApp/build/compose/binaries/main -name "*.dmg" -exec cp {} release-macos/ \;
+          find desktopApp/build/compose/binaries/main-release -name "*.dmg" -exec cp {} release-macos/ \;
 
       - name: Upload macOS Artifacts
         uses: actions/upload-artifact@v4
