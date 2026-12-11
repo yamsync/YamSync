@@ -243,7 +243,7 @@ private fun HomeWaveSection(
             ) {
                 WaveEqualizerIcon(
                     color = accent,
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(18.dp),
                 )
                 Text(
                     text = eyebrowText,
@@ -342,18 +342,20 @@ private fun WaveEqualizerIcon(
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
-        val barFractions = floatArrayOf(0.34f, 0.64f, 1.0f, 0.72f, 0.36f)
-        val bottomOffsets = floatArrayOf(0.14f, 0.06f, 0.0f, 0.04f, 0.12f)
-        val count = barFractions.size
-        val gap = size.width * 0.085f
-        val barWidth = (size.width - gap * (count - 1)) / count
+        val tops = floatArrayOf(0.52f, 0.28f, 0.02f, 0.24f, 0.52f)
+        val bottoms = floatArrayOf(0.82f, 0.82f, 0.92f, 1.00f, 0.82f)
+        val count = tops.size
+        val barWidth = size.width * 0.1075f
+        val gap = size.width * 0.0975f
+        val totalWidth = barWidth * count + gap * (count - 1)
+        val startX = (size.width - totalWidth) / 2f
         val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
 
         for (i in 0 until count) {
-            val barHeight = (size.height * barFractions[i]).coerceAtLeast(barWidth)
-            val left = i * (barWidth + gap)
-            val bottom = size.height * (1f - bottomOffsets[i])
-            val top = (bottom - barHeight).coerceAtLeast(0f)
+            val top = size.height * tops[i]
+            val bottom = size.height * bottoms[i]
+            val barHeight = (bottom - top).coerceAtLeast(barWidth)
+            val left = startX + i * (barWidth + gap)
             drawRoundRect(
                 color = color,
                 topLeft = Offset(left, top),
