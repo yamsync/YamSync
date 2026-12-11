@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Waves
+import androidx.compose.ui.draw.shadow
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.ui.text.font.FontWeight
 import io.github.audiz.ui.AppDialog
 import io.github.audiz.ui.rememberAppNavigationState
@@ -813,17 +815,42 @@ fun App() {
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .widthIn(max = 400.dp),
             ) { warning ->
+                val errorColors = MaterialTheme.colorScheme
                 Snackbar(
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = errorColors.errorContainer,
+                    contentColor = errorColors.onErrorContainer,
+                    modifier = Modifier.shadow(8.dp, RoundedCornerShape(16.dp)),
                     dismissAction = {
                         IconButton(
                             onClick = warning::dismiss,
                             modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Закрыть уведомление")
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Закрыть уведомление",
+                                tint = errorColors.onErrorContainer,
+                            )
                         }
                     },
                 ) {
-                    Text(warning.visuals.message, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    androidx.compose.foundation.layout.Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = errorColors.error,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            warning.visuals.message,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
             }
 
