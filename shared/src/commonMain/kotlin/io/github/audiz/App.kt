@@ -100,12 +100,14 @@ fun App() {
     }
 
     val streamWarningHost = remember { SnackbarHostState() }
-    val activeTrackId = searchViewModel.playerTrackId
-    LaunchedEffect(searchViewModel, activeTrackId) {
-        searchViewModel.playbackManager.streamReadFailures.collectLatest { failedTrackId ->
-            if (failedTrackId == activeTrackId) {
-                streamWarningHost.showSnackbar("Сбой связи с аудиосервером", duration = SnackbarDuration.Short)
-            }
+    LaunchedEffect(searchViewModel) {
+        // Фильтрация по текущему треку уже выполняется в PlaybackManager.
+        searchViewModel.playbackManager.streamReadFailures.collectLatest {
+            streamWarningHost.currentSnackbarData?.dismiss()
+            streamWarningHost.showSnackbar(
+                "Нет связи с аудиосервером — трек не загружается",
+                duration = SnackbarDuration.Long
+            )
         }
     }
 
