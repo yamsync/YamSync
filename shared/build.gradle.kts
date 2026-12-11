@@ -63,6 +63,8 @@ kotlin {
         jvmMain {
             dependencies {
                 implementation(libs.kotlinx.coroutinesSwing)
+                // Вызовы Objective-C (MediaPlayer.framework) для медиаклавиш macOS
+                implementation("net.java.dev.jna:jna:5.16.0")
                 // MP3 playback fallback
                 implementation("javazoom:jlayer:1.0.1")
                 // FLAC playback fallback
