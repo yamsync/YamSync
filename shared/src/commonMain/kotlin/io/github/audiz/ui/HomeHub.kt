@@ -58,10 +58,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.audiz.DispatcherIO
 import io.github.audiz.SearchViewModel
 import io.github.audiz.TracksListOrigin
 import io.github.audiz.isPlatformPickerSupported
 import io.github.audiz.launchDirectoryPicker
+import io.github.audiz.loadLocalCoverBytes
+import io.github.audiz.loadPlaylistTracksCache
+import io.github.audiz.scanDownloadedTrackPaths
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import io.github.audiz.models.ChartCollection
 import io.github.audiz.models.LastPlaybackType
 import io.github.audiz.models.LocalSourceType
@@ -175,11 +181,15 @@ internal fun HomeHub(
             HomeWaveSection(viewModel, hasHeroCover = hasHeroCover)
             QuickAccessSection(
                 viewModel = viewModel,
-                onOpenMediaLibrary = onOpenMediaLibrary,
-                onOpenDevices = onOpenDevices,
+                onOpenCollections = onOpenCollections,
                 modifier = Modifier.onGloballyPositioned { coords ->
                     onQuickAccessTopInRoot(coords.positionInRoot().y)
                 },
+            )
+            SecondaryAccessSection(
+                viewModel = viewModel,
+                onOpenMediaLibrary = onOpenMediaLibrary,
+                onOpenDevices = onOpenDevices,
             )
 
             val lastSession = viewModel.playbackSessionManager.currentSession
@@ -192,15 +202,6 @@ internal fun HomeHub(
                         onClick = { viewModel.resumeLastSession(lastSession) },
                     )
                 }
-            }
-
-            HomeListSurface {
-                HomeNavigationRow(
-                    "Подборки и чарты",
-                    Icons.Filled.Layers,
-                    iconTint = homeIconTint(Color(0xFFC3AEDB)),
-                    onClick = onOpenCollections,
-                )
             }
 
             if (viewModel.localPlaylists.isNotEmpty() || viewModel.customMediaSources.isNotEmpty() || isPlatformPickerSupported) {
@@ -381,9 +382,91 @@ private fun WaveEqualizerIcon(
 @Composable
 private fun QuickAccessSection(
     viewModel: SearchViewModel,
+    onOpenCollections: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val storagePath = viewModel.musicStoragePath
+    val likedCount = viewModel.likedTrackIds.size
+
+    val downloadedCoverUri by produceState<String?>(initialValue = null, key1 = storagePath) {
+        if (storagePath.isBlank()) {
+            value = null
+            return@produceState
+        }
+        value = withContext(DispatcherIO) {
+            try {
+                val paths = scanDownloadedTrackPaths(storagePath)
+                paths.take(12).firstNotNullOfOrNull { path ->
+                    val uri = "local:$path"
+                    if (loadLocalCoverBytes(uri) != null) uri else null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    val cachedLikesCoverUri by produceState<String?>(initialValue = null, key1 = storagePath, key2 = likedCount) {
+        if (storagePath.isBlank()) {
+            value = null
+            return@produceState
+        }
+        value = withContext(DispatcherIO) {
+            try {
+                loadPlaylistTracksCache(storagePath, "likes")
+                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+    val likesCoverUri = cachedLikesCoverUri
+        ?: viewModel.playerCoverUri?.takeIf { it.isNotBlank() && viewModel.isCurrentTrackLiked }
+
+    val collectionsCoverUri = viewModel.editorialCharts.firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+        ?: viewModel.personalPlaylists.firstNotNullOfOrNull { it.playlist?.cover?.uri?.takeIf(String::isNotBlank) }
+        ?: viewModel.editorialPlaylists.firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+        ?: viewModel.editorialNewReleases.firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+
+    Column(modifier = modifier) {
+        HomeSectionHeading("Быстрый доступ")
+        HomeListSurface {
+            HomeNavigationRow(
+                title = "Скачанное",
+                icon = Icons.Filled.Download,
+                iconTint = homeIconTint(Color(0xFF8AC8AB)),
+                coverUri = downloadedCoverUri,
+                onClick = { viewModel.loadDownloadedTracksPlaylist() },
+            )
+            HomeListDivider()
+            HomeNavigationRow(
+                title = "Любимые",
+                icon = Icons.Filled.Favorite,
+                iconTint = homeIconTint(Color(0xFFE0A4B9)),
+                coverUri = likesCoverUri,
+                onClick = { viewModel.loadLikesPlaylist() },
+            )
+            HomeListDivider()
+            HomeNavigationRow(
+                title = "Подборки и чарты",
+                icon = Icons.Filled.Layers,
+                iconTint = homeIconTint(Color(0xFFC3AEDB)),
+                coverUri = collectionsCoverUri,
+                onClick = onOpenCollections,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SecondaryAccessSection(
+    viewModel: SearchViewModel,
     onOpenMediaLibrary: () -> Unit,
     onOpenDevices: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val deviceStateColor = when (viewModel.yamSyncManager.connectionState) {
@@ -391,34 +474,21 @@ private fun QuickAccessSection(
         is YamSyncConnectionState.Hosting, is YamSyncConnectionState.Connecting -> colors.tertiary
         is YamSyncConnectionState.Disconnected -> colors.onSurfaceVariant.copy(alpha = 0.4f)
     }
-    Column(modifier = modifier) {
-        HomeSectionHeading("Быстрый доступ")
-        HomeListSurface {
-            HomeNavigationRow(
-                "Скачанное", Icons.Filled.Download, iconTint = homeIconTint(Color(0xFF8AC8AB)),
-                onClick = { viewModel.loadDownloadedTracksPlaylist() },
-            )
-            HomeListDivider()
-            HomeNavigationRow(
-                "Любимые", Icons.Filled.Favorite, iconTint = homeIconTint(Color(0xFFE0A4B9)),
-                onClick = { viewModel.loadLikesPlaylist() },
-            )
-            HomeListDivider()
-            HomeNavigationRow(
-                "Медиатека", Icons.Filled.LibraryMusic, iconTint = homeIconTint(Color(0xFFAEB5E1)),
-                onClick = onOpenMediaLibrary,
-            )
-            HomeListDivider()
-            HomeNavigationRow(
-                "История", Icons.Filled.History, iconTint = homeIconTint(Color(0xFFD3B88C)),
-                onClick = { viewModel.loadHistory() },
-            )
-            HomeListDivider()
-            HomeNavigationRow(
-                "Устройства", Icons.Filled.Devices, iconTint = homeIconTint(Color(0xFF8CC5CA)),
-                statusColor = deviceStateColor, onClick = onOpenDevices,
-            )
-        }
+    HomeListSurface {
+        HomeNavigationRow(
+            "Медиатека", Icons.Filled.LibraryMusic, iconTint = homeIconTint(Color(0xFFAEB5E1)),
+            onClick = onOpenMediaLibrary,
+        )
+        HomeListDivider()
+        HomeNavigationRow(
+            "История", Icons.Filled.History, iconTint = homeIconTint(Color(0xFFD3B88C)),
+            onClick = { viewModel.loadHistory() },
+        )
+        HomeListDivider()
+        HomeNavigationRow(
+            "Устройства", Icons.Filled.Devices, iconTint = homeIconTint(Color(0xFF8CC5CA)),
+            statusColor = deviceStateColor, onClick = onOpenDevices,
+        )
     }
 }
 
@@ -533,35 +603,79 @@ private fun HomeNavigationRow(
     statusColor: Color? = null,
     iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     background: Color = Color.Transparent,
+    coverUri: String? = null,
     onClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().background(background)
+    val coverBitmap = if (!coverUri.isNullOrBlank()) rememberCoverBitmap(coverUri, size = 200) else null
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(background)
+            .clipToBounds()
             .clickable(role = Role.Button, onClick = onClick)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .heightIn(min = 39.dp)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+            .pointerHoverIcon(PointerIcon.Hand),
     ) {
-        Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(19.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            subtitle?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (coverBitmap != null) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0.0f to Color.Transparent,
+                                0.34f to Color.Transparent,
+                                0.66f to Color.Black.copy(alpha = if (isDark) 0.52f else 0.34f),
+                                1.0f to Color.Black.copy(alpha = if (isDark) 0.80f else 0.54f),
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+            ) {
+                Image(
+                    bitmap = coverBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth(0.68f)
+                        .fillMaxHeight()
+                        .align(Alignment.CenterEnd),
+                )
             }
         }
-        count?.let { Text(it.toString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        statusColor?.let { Box(Modifier.size(6.dp).background(it, CircleShape)) }
-        Icon(Icons.Filled.ChevronRight, contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = if (coverBitmap != null) 42.dp else 39.dp)
+                .padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(19.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                subtitle?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            count?.let { Text(it.toString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            statusColor?.let { Box(Modifier.size(6.dp).background(it, CircleShape)) }
+            Icon(Icons.Filled.ChevronRight, contentDescription = null,
+                tint = if (coverBitmap != null) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp))
+        }
     }
 }
 
