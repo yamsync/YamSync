@@ -9,9 +9,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -32,9 +35,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -112,8 +118,11 @@ internal fun HomeHeroCoverBackdrop(
                 drawRect(
                     brush = Brush.verticalGradient(
                         0.0f to Color.Black,
-                        0.60f to Color.Black.copy(alpha = 0.96f),
-                        0.85f to Color.Black.copy(alpha = 0.52f),
+                        0.38f to Color.Black.copy(alpha = 0.98f),
+                        0.56f to Color.Black.copy(alpha = 0.84f),
+                        0.72f to Color.Black.copy(alpha = 0.56f),
+                        0.86f to Color.Black.copy(alpha = 0.24f),
+                        0.95f to Color.Black.copy(alpha = 0.06f),
                         1.0f to Color.Transparent,
                     ),
                     blendMode = BlendMode.DstIn,
@@ -214,15 +223,15 @@ internal fun HomeHub(
         } else {
             val p = heroBackdropProtection.coerceIn(0f, 1f)
             val shadowColor = if (isDark) {
-                Color.Black.copy(alpha = 0.80f * p)
+                Color.Black.copy(alpha = 0.72f * p)
             } else {
-                colors.background.copy(alpha = 0.82f * p)
+                colors.background.copy(alpha = 0.76f * p)
             }
             with(density) {
                 Shadow(
                     color = shadowColor,
-                    offset = Offset(0f, 1.dp.toPx()),
-                    blurRadius = (4.dp + 5.dp * p).toPx(),
+                    offset = Offset(0f, 0.5.dp.toPx()),
+                    blurRadius = (9.dp + 11.dp * p).toPx(),
                 )
             }
         }
@@ -410,114 +419,131 @@ private fun HomeWaveSection(
         val bottomBreath = if (hasHeroCover) 2.dp else 0.dp
 
         val textShadow = LocalHeroTextShadow.current
-        Column(
+        val interactionSource = remember { MutableInteractionSource() }
+        // Отделяем слой клика с clip от Column, чтобы внешнее размытие теней букв не обрезалось по краям карточки.
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = topBreath, bottom = bottomBreath)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(role = Role.Button) { showThemes = true }
-                .pointerHoverIcon(PointerIcon.Hand)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .indication(interactionSource, LocalIndication.current)
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = { showThemes = true },
+                    )
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                WaveEqualizerIcon(
-                    color = accent,
-                    shadowColor = textShadow?.color?.let { it.copy(alpha = it.alpha * 0.7f) },
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = eyebrowText,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        letterSpacing = 0.9.sp,
-                        fontSize = 11.sp,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    WaveEqualizerIcon(
+                        color = accent,
                         shadow = textShadow,
-                    ),
-                    fontWeight = FontWeight.Bold,
-                    color = accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (activeTags.size > 1) {
-                    val tagsScrollState = rememberScrollState()
-                    val fadeRight = tagsScrollState.canScrollForward
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                            .drawWithContent {
-                                drawContent()
-                                if (fadeRight) {
-                                    val fadeWidthPx = 28.dp.toPx().coerceAtMost(size.width * 0.35f)
-                                    val startX = (size.width - fadeWidthPx).coerceAtLeast(0f)
-                                    drawRect(
-                                        brush = Brush.horizontalGradient(
-                                            colors = listOf(Color.Black, Color.Transparent),
-                                            startX = startX,
-                                            endX = size.width,
-                                        ),
-                                        blendMode = BlendMode.DstIn,
-                                    )
-                                }
-                            }
-                            .horizontalScroll(tagsScrollState),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        activeTags.forEach { tag ->
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = if (hasHeroCover) {
-                                    colors.surfaceContainerLow.copy(alpha = if (isDark) 0.56f else 0.76f)
-                                } else {
-                                    lerp(colors.surfaceContainerLow, accent, 0.14f)
-                                },
-                                border = BorderStroke(1.dp, accent.copy(alpha = if (hasHeroCover) 0.42f else 0.35f)),
-                            ) {
-                                Text(
-                                    text = tag,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = accent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                } else {
+                        modifier = Modifier.size(18.dp),
+                    )
                     Text(
-                        text = themeTitle,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 17.sp,
+                        text = eyebrowText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 0.9.sp,
+                            fontSize = 11.sp,
                             shadow = textShadow,
                         ),
                         fontWeight = FontWeight.Bold,
-                        color = colors.onSurface,
+                        color = accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                ShadowedIcon(
-                    imageVector = Icons.Filled.ChevronRight,
-                    contentDescription = "Настроить волну",
-                    tint = colors.onSurface.copy(alpha = 0.72f),
-                    shadow = textShadow,
-                    modifier = Modifier.size(18.dp),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (activeTags.size > 1) {
+                        val tagsScrollState = rememberScrollState()
+                        val fadeRight = tagsScrollState.canScrollForward
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    if (fadeRight) {
+                                        val fadeWidthPx = 28.dp.toPx().coerceAtMost(size.width * 0.35f)
+                                        val startX = (size.width - fadeWidthPx).coerceAtLeast(0f)
+                                        drawRect(
+                                            brush = Brush.horizontalGradient(
+                                                colors = listOf(Color.Black, Color.Transparent),
+                                                startX = startX,
+                                                endX = size.width,
+                                            ),
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                                }
+                                .horizontalScroll(tagsScrollState),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            activeTags.forEach { tag ->
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = if (hasHeroCover) {
+                                        colors.surfaceContainerLow.copy(alpha = if (isDark) 0.56f else 0.76f)
+                                    } else {
+                                        lerp(colors.surfaceContainerLow, accent, 0.14f)
+                                    },
+                                    border = BorderStroke(1.dp, accent.copy(alpha = if (hasHeroCover) 0.42f else 0.35f)),
+                                ) {
+                                    Text(
+                                        text = tag,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = themeTitle,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 17.sp,
+                                shadow = textShadow,
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    ShadowedIcon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = "Настроить волну",
+                        tint = colors.onSurface.copy(alpha = 0.72f),
+                        shadow = textShadow,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
@@ -536,54 +562,66 @@ private fun ShadowedIcon(
     if (shadow == null) {
         Icon(imageVector = imageVector, contentDescription = contentDescription, tint = tint, modifier = modifier)
     } else {
+        val blurDp = with(LocalDensity.current) { (shadow.blurRadius * 0.45f).toDp() }.coerceAtLeast(3.dp)
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = imageVector,
                 contentDescription = null,
-                tint = shadow.color.copy(alpha = shadow.color.alpha * 0.7f),
-                modifier = modifier.offset(y = 1.dp),
+                tint = shadow.color.copy(alpha = shadow.color.alpha * 0.85f),
+                modifier = modifier
+                    .offset(y = 0.5.dp)
+                    .blur(radius = blurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded),
             )
             Icon(imageVector = imageVector, contentDescription = contentDescription, tint = tint, modifier = modifier)
         }
     }
 }
 
+private fun DrawScope.drawEqualizerBars(color: Color) {
+    val tops = floatArrayOf(0.52f, 0.28f, 0.02f, 0.24f, 0.52f)
+    val bottoms = floatArrayOf(0.82f, 0.82f, 0.92f, 1.00f, 0.82f)
+    val count = tops.size
+    val barWidth = size.width * 0.1075f
+    val gap = size.width * 0.0975f
+    val totalWidth = barWidth * count + gap * (count - 1)
+    val startX = (size.width - totalWidth) / 2f
+    val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+
+    for (i in 0 until count) {
+        val top = size.height * tops[i]
+        val bottom = size.height * bottoms[i]
+        val barHeight = (bottom - top).coerceAtLeast(barWidth)
+        val left = startX + i * (barWidth + gap)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(left, top),
+            size = Size(barWidth, barHeight),
+            cornerRadius = radius,
+        )
+    }
+}
+
 @Composable
 private fun WaveEqualizerIcon(
     color: Color,
-    shadowColor: Color? = null,
+    shadow: Shadow? = null,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
-        val tops = floatArrayOf(0.52f, 0.28f, 0.02f, 0.24f, 0.52f)
-        val bottoms = floatArrayOf(0.82f, 0.82f, 0.92f, 1.00f, 0.82f)
-        val count = tops.size
-        val barWidth = size.width * 0.1075f
-        val gap = size.width * 0.0975f
-        val totalWidth = barWidth * count + gap * (count - 1)
-        val startX = (size.width - totalWidth) / 2f
-        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
-        val shadowOffsetY = 1.dp.toPx()
-
-        for (i in 0 until count) {
-            val top = size.height * tops[i]
-            val bottom = size.height * bottoms[i]
-            val barHeight = (bottom - top).coerceAtLeast(barWidth)
-            val left = startX + i * (barWidth + gap)
-            if (shadowColor != null) {
-                drawRoundRect(
-                    color = shadowColor,
-                    topLeft = Offset(left, top + shadowOffsetY),
-                    size = Size(barWidth, barHeight),
-                    cornerRadius = radius,
-                )
+    if (shadow == null) {
+        Canvas(modifier = modifier) { drawEqualizerBars(color) }
+    } else {
+        val blurDp = with(LocalDensity.current) { (shadow.blurRadius * 0.45f).toDp() }.coerceAtLeast(3.dp)
+        val shadowColor = shadow.color.copy(alpha = shadow.color.alpha * 0.85f)
+        Box(modifier = modifier) {
+            Canvas(
+                modifier = Modifier
+                    .matchParentSize()
+                    .offset(y = 0.5.dp)
+                    .blur(radius = blurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+            ) {
+                drawEqualizerBars(shadowColor)
             }
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(left, top),
-                size = Size(barWidth, barHeight),
-                cornerRadius = radius,
-            )
+            Canvas(modifier = Modifier.matchParentSize()) { drawEqualizerBars(color) }
         }
     }
 }
