@@ -1,23 +1,36 @@
 package io.github.audiz.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 
 @Composable
 private fun HomeSwitchRow(
@@ -125,48 +138,197 @@ internal fun HomeBackgroundsSettings(state: SettingsState, actions: SettingsActi
 internal fun HomeSectionsSettings(state: SettingsState, actions: SettingsActions) {
     Text("Блоки на главной", style = MaterialTheme.typography.labelLarge)
     Text(
-        "Включайте, отключайте и меняйте порядок блоков стрелками",
+        "Включайте, отключайте и перетаскивайте блоки за ≡, удержанием или стрелками",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Spacer(Modifier.height(4.dp))
     val layout = state.homeLayout
-    layout.entries.forEachIndexed { index, entry ->
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Switch(
-                checked = entry.visible,
-                onCheckedChange = { actions.onSaveHomeLayout(layout.withVisible(entry.section, it)) },
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-            )
-            Column(modifier = Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                Text(
-                    entry.section.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    entry.section.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+    val latestLayout by rememberUpdatedState(layout)
+    val latestOnSave by rememberUpdatedState(actions.onSaveHomeLayout)
+    val reorderState = remember {
+        HomeSectionReorderState(
+            onMove = { section, delta ->
+                latestOnSave(latestLayout.moved(section, delta))
             }
-            IconButton(
-                onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, -1)) },
-                enabled = index > 0,
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-            ) { Icon(Icons.Filled.ArrowUpward, contentDescription = "Выше") }
-            IconButton(
-                onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, 1)) },
-                enabled = index < layout.entries.lastIndex,
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-            ) { Icon(Icons.Filled.ArrowDownward, contentDescription = "Ниже") }
+        )
+    }
+    val density = LocalDensity.current
+    val elevationPx = with(density) { 6.dp.toPx() }
+    val colors = MaterialTheme.colorScheme
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        layout.entries.forEachIndexed { index, entry ->
+            key(entry.section) {
+                val isDragging = reorderState.draggedSection == entry.section
+                val dragModifier = Modifier.pointerInput(entry.section) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { reorderState.startDrag(entry.section) },
+                        onDragEnd = { reorderState.finishDrag() },
+                        onDragCancel = { reorderState.finishDrag() },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            reorderState.dragBy(dragAmount.y, latestLayout.entries)
+                        },
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .onGloballyPositioned { coords ->
+                            reorderState.updateBounds(
+                                section = entry.section,
+                                topY = coords.positionInParent().y,
+                                height = coords.size.height.toFloat(),
+                            )
+                        }
+                        .zIndex(if (isDragging) 1f else 0f)
+                        .graphicsLayer {
+                            if (isDragging) {
+                                translationY = reorderState.dragOffsetY
+                                scaleX = 1.015f
+                                scaleY = 1.015f
+                                shadowElevation = elevationPx
+                            }
+                        }
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (isDragging) colors.surfaceContainerHigh else Color.Transparent
+                        )
+                        .then(dragModifier),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 36.dp, height = 48.dp)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .pointerInput(entry.section) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { reorderState.startDrag(entry.section) },
+                                    onDragEnd = { reorderState.finishDrag() },
+                                    onDragCancel = { reorderState.finishDrag() },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        reorderState.dragBy(dragAmount, latestLayout.entries)
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DragHandle,
+                            contentDescription = "Перетащить блок",
+                            tint = if (isDragging) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Switch(
+                        checked = entry.visible,
+                        onCheckedChange = { actions.onSaveHomeLayout(layout.withVisible(entry.section, it)) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        Text(
+                            entry.section.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            entry.section.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(
+                        onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, -1)) },
+                        enabled = index > 0,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) { Icon(Icons.Filled.ArrowUpward, contentDescription = "Выше") }
+                    IconButton(
+                        onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, 1)) },
+                        enabled = index < layout.entries.lastIndex,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) { Icon(Icons.Filled.ArrowDownward, contentDescription = "Ниже") }
+                }
+            }
+        }
+    }
+}
+
+private class HomeSectionReorderState(
+    private val onMove: (HomeSection, Int) -> Unit,
+) {
+    var draggedSection by mutableStateOf<HomeSection?>(null)
+        private set
+    var dragOffsetY by mutableFloatStateOf(0f)
+        private set
+
+    private val tops = HashMap<HomeSection, Float>()
+    private val heights = HashMap<HomeSection, Float>()
+
+    fun updateBounds(section: HomeSection, topY: Float, height: Float) {
+        if (draggedSection != section) {
+            tops[section] = topY
+        }
+        heights[section] = height
+    }
+
+    fun startDrag(section: HomeSection) {
+        draggedSection = section
+        dragOffsetY = 0f
+    }
+
+    fun finishDrag() {
+        draggedSection = null
+        dragOffsetY = 0f
+    }
+
+    fun dragBy(deltaY: Float, entries: List<HomeSectionEntry>) {
+        val current = draggedSection ?: return
+        dragOffsetY += deltaY
+        val working = entries.toMutableList()
+        var index = working.indexOfFirst { it.section == current }
+        if (index < 0) return
+
+        while (true) {
+            val curTop = tops[current] ?: break
+            val curHeight = heights[current] ?: break
+            val curCenter = curTop + curHeight / 2f + dragOffsetY
+
+            if (index < working.lastIndex) {
+                val next = working[index + 1].section
+                val nextHeight = heights[next]
+                val nextTop = tops[next]
+                if (nextTop != null && nextHeight != null && curCenter > nextTop + nextHeight / 2f) {
+                    tops[next] = curTop
+                    tops[current] = curTop + nextHeight
+                    dragOffsetY -= nextHeight
+                    working.add(index + 1, working.removeAt(index))
+                    onMove(current, 1)
+                    index++
+                    continue
+                }
+            }
+            if (index > 0) {
+                val prev = working[index - 1].section
+                val prevHeight = heights[prev]
+                val prevTop = tops[prev]
+                if (prevTop != null && prevHeight != null && curCenter < prevTop + prevHeight / 2f) {
+                    tops[current] = prevTop
+                    tops[prev] = prevTop + curHeight
+                    dragOffsetY += prevHeight
+                    working.add(index - 1, working.removeAt(index))
+                    onMove(current, -1)
+                    index--
+                    continue
+                }
+            }
+            break
         }
     }
 }
