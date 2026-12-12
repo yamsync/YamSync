@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -52,6 +53,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,11 +80,15 @@ import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.sync.YamSyncConnectionState
 import io.github.audiz.ui.playlists.formatTrackPlural
 
+private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
+    start + (stop - start) * fraction
+
 @Composable
 internal fun HomeHeroCoverBackdrop(
     coverBitmap: ImageBitmap?,
     heightDp: Dp,
     unscrolledHeightDp: Dp,
+    backdropProtection: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val scrimAlpha by animateFloatAsState(
@@ -134,33 +140,34 @@ internal fun HomeHeroCoverBackdrop(
             }
         }
         if (scrimAlpha > 0.001f) {
+            val protection = backdropProtection.coerceIn(0f, 1f)
+            val scrimBrush = if (isDark) {
+                Brush.verticalGradient(
+                    0.0f to Color.Black.copy(alpha = lerpFloat(0.14f, 0.24f, protection)),
+                    0.35f to Color.Black.copy(alpha = lerpFloat(0.18f, 0.40f, protection)),
+                    0.68f to Color.Black.copy(alpha = lerpFloat(0.26f, 0.56f, protection)),
+                    1.0f to Color.Black.copy(alpha = lerpFloat(0.42f, 0.68f, protection)),
+                )
+            } else {
+                Brush.verticalGradient(
+                    0.0f to colors.background.copy(alpha = lerpFloat(0.04f, 0.14f, protection)),
+                    0.40f to colors.background.copy(alpha = lerpFloat(0.10f, 0.36f, protection)),
+                    0.72f to colors.background.copy(alpha = lerpFloat(0.26f, 0.54f, protection)),
+                    1.0f to colors.background.copy(alpha = lerpFloat(0.54f, 0.72f, protection)),
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = scrimAlpha }
-                    .background(
-                        Brush.verticalGradient(
-                            if (isDark) {
-                                listOf(
-                                    Color.Black.copy(alpha = 0.22f),
-                                    Color.Black.copy(alpha = 0.32f),
-                                    Color.Black.copy(alpha = 0.52f),
-                                )
-                            } else {
-                                listOf(
-                                    colors.background.copy(alpha = 0.06f),
-                                    colors.background.copy(alpha = 0.18f),
-                                    colors.background.copy(alpha = 0.60f),
-                                )
-                            }
-                        )
-                    )
+                    .background(scrimBrush)
             )
         }
     }
 }
 
 internal val LocalHomeRowCoversEnabled = compositionLocalOf { true }
+internal val LocalHeroTextShadow = compositionLocalOf<Shadow?> { null }
 
 @Composable
 internal fun HomeHub(
@@ -171,6 +178,7 @@ internal fun HomeHub(
     onOpenCollections: () -> Unit,
     onAddToPlaylist: ((FullTrackInfo) -> Unit)? = null,
     hasHeroCover: Boolean = false,
+    heroBackdropProtection: Float = 0f,
     onQuickAccessTopInRoot: (Float?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -197,6 +205,29 @@ internal fun HomeHub(
         if (sectionAfterWave == null) onQuickAccessTopInRoot(null)
     }
 
+    val density = LocalDensity.current
+    val colors = MaterialTheme.colorScheme
+    val isDark = colors.surface.luminance() < 0.5f
+    val heroTextShadow = remember(hasHeroCover, heroBackdropProtection, isDark, colors.background, density) {
+        if (!hasHeroCover || heroBackdropProtection <= 0.02f) {
+            null
+        } else {
+            val p = heroBackdropProtection.coerceIn(0f, 1f)
+            val shadowColor = if (isDark) {
+                Color.Black.copy(alpha = 0.80f * p)
+            } else {
+                colors.background.copy(alpha = 0.82f * p)
+            }
+            with(density) {
+                Shadow(
+                    color = shadowColor,
+                    offset = Offset(0f, 1.dp.toPx()),
+                    blurRadius = (4.dp + 5.dp * p).toPx(),
+                )
+            }
+        }
+    }
+
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         CompositionLocalProvider(LocalHomeRowCoversEnabled provides viewModel.isHomeRowCoversEnabled) {
             Column(
@@ -204,7 +235,7 @@ internal fun HomeHub(
                     .padding(bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                sections.forEach { section ->
+                sections.forEachIndexed { index, section ->
                     key(section) {
                         val positionModifier = if (section == sectionAfterWave) {
                             Modifier.onGloballyPositioned { coords ->
@@ -213,41 +244,45 @@ internal fun HomeHub(
                         } else {
                             Modifier
                         }
-                        when (section) {
-                            HomeSection.WAVE -> HomeWaveSection(viewModel, hasHeroCover = hasHeroCover, modifier = positionModifier)
-                            HomeSection.NEW_RELEASES -> HomeNewReleasesShelf(
-                                viewModel = viewModel,
-                                onOpenAll = onOpenCollections,
-                                modifier = positionModifier,
-                            )
-                            HomeSection.QUICK_ACCESS -> QuickAccessSection(
-                                viewModel = viewModel,
-                                onOpenCollections = onOpenCollections,
-                                modifier = positionModifier,
-                            )
-                            HomeSection.FRESH_TRACKS -> freshTracks?.let {
-                                HomeFreshTracksSection(viewModel, it, onAddToPlaylist, modifier = positionModifier)
-                            }
-                            HomeSection.LIBRARY -> Box(positionModifier) {
-                                SecondaryAccessSection(
+                        CompositionLocalProvider(
+                            LocalHeroTextShadow provides if (index <= 1) heroTextShadow else null
+                        ) {
+                            when (section) {
+                                HomeSection.WAVE -> HomeWaveSection(viewModel, hasHeroCover = hasHeroCover, modifier = positionModifier)
+                                HomeSection.NEW_RELEASES -> HomeNewReleasesShelf(
                                     viewModel = viewModel,
-                                    onOpenMediaLibrary = onOpenMediaLibrary,
-                                    onOpenDevices = onOpenDevices,
+                                    onOpenAll = onOpenCollections,
+                                    modifier = positionModifier,
                                 )
-                            }
-                            HomeSection.CONTINUE -> if (lastSession != null) {
-                                Box(positionModifier) {
-                                    HomeListSurface {
-                                        HomeNavigationRow(
-                                            title = "Продолжить: ${lastSession.title ?: "Последний плейлист"}",
-                                            subtitle = lastSession.lastTrackTitle?.takeIf { it.isNotBlank() },
-                                            icon = Icons.Filled.History,
-                                            onClick = { viewModel.resumeLastSession(lastSession) },
-                                        )
+                                HomeSection.QUICK_ACCESS -> QuickAccessSection(
+                                    viewModel = viewModel,
+                                    onOpenCollections = onOpenCollections,
+                                    modifier = positionModifier,
+                                )
+                                HomeSection.FRESH_TRACKS -> freshTracks?.let {
+                                    HomeFreshTracksSection(viewModel, it, onAddToPlaylist, modifier = positionModifier)
+                                }
+                                HomeSection.LIBRARY -> Box(positionModifier) {
+                                    SecondaryAccessSection(
+                                        viewModel = viewModel,
+                                        onOpenMediaLibrary = onOpenMediaLibrary,
+                                        onOpenDevices = onOpenDevices,
+                                    )
+                                }
+                                HomeSection.CONTINUE -> if (lastSession != null) {
+                                    Box(positionModifier) {
+                                        HomeListSurface {
+                                            HomeNavigationRow(
+                                                title = "Продолжить: ${lastSession.title ?: "Последний плейлист"}",
+                                                subtitle = lastSession.lastTrackTitle?.takeIf { it.isNotBlank() },
+                                                icon = Icons.Filled.History,
+                                                onClick = { viewModel.resumeLastSession(lastSession) },
+                                            )
+                                        }
                                     }
                                 }
+                                HomeSection.LOCAL_LIBRARY -> Box(positionModifier) { LocalLibrarySection(viewModel) }
                             }
-                            HomeSection.LOCAL_LIBRARY -> Box(positionModifier) { LocalLibrarySection(viewModel) }
                         }
                     }
                 }
@@ -374,6 +409,7 @@ private fun HomeWaveSection(
         val topBreath = if (hasHeroCover) 4.dp else 0.dp
         val bottomBreath = if (hasHeroCover) 2.dp else 0.dp
 
+        val textShadow = LocalHeroTextShadow.current
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -390,6 +426,7 @@ private fun HomeWaveSection(
             ) {
                 WaveEqualizerIcon(
                     color = accent,
+                    shadowColor = textShadow?.color?.let { it.copy(alpha = it.alpha * 0.7f) },
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
@@ -397,6 +434,7 @@ private fun HomeWaveSection(
                     style = MaterialTheme.typography.labelSmall.copy(
                         letterSpacing = 0.9.sp,
                         fontSize = 11.sp,
+                        shadow = textShadow,
                     ),
                     fontWeight = FontWeight.Bold,
                     color = accent,
@@ -462,7 +500,10 @@ private fun HomeWaveSection(
                     Text(
                         text = themeTitle,
                         modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 17.sp,
+                            shadow = textShadow,
+                        ),
                         fontWeight = FontWeight.Bold,
                         color = colors.onSurface,
                         maxLines = 1,
@@ -470,10 +511,11 @@ private fun HomeWaveSection(
                     )
                 }
 
-                Icon(
+                ShadowedIcon(
                     imageVector = Icons.Filled.ChevronRight,
                     contentDescription = "Настроить волну",
                     tint = colors.onSurface.copy(alpha = 0.72f),
+                    shadow = textShadow,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -484,8 +526,32 @@ private fun HomeWaveSection(
 }
 
 @Composable
+private fun ShadowedIcon(
+    imageVector: ImageVector,
+    contentDescription: String?,
+    tint: Color,
+    shadow: Shadow?,
+    modifier: Modifier = Modifier,
+) {
+    if (shadow == null) {
+        Icon(imageVector = imageVector, contentDescription = contentDescription, tint = tint, modifier = modifier)
+    } else {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = imageVector,
+                contentDescription = null,
+                tint = shadow.color.copy(alpha = shadow.color.alpha * 0.7f),
+                modifier = modifier.offset(y = 1.dp),
+            )
+            Icon(imageVector = imageVector, contentDescription = contentDescription, tint = tint, modifier = modifier)
+        }
+    }
+}
+
+@Composable
 private fun WaveEqualizerIcon(
     color: Color,
+    shadowColor: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
@@ -497,12 +563,21 @@ private fun WaveEqualizerIcon(
         val totalWidth = barWidth * count + gap * (count - 1)
         val startX = (size.width - totalWidth) / 2f
         val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+        val shadowOffsetY = 1.dp.toPx()
 
         for (i in 0 until count) {
             val top = size.height * tops[i]
             val bottom = size.height * bottoms[i]
             val barHeight = (bottom - top).coerceAtLeast(barWidth)
             val left = startX + i * (barWidth + gap)
+            if (shadowColor != null) {
+                drawRoundRect(
+                    color = shadowColor,
+                    topLeft = Offset(left, top + shadowOffsetY),
+                    size = Size(barWidth, barHeight),
+                    cornerRadius = radius,
+                )
+            }
             drawRoundRect(
                 color = color,
                 topLeft = Offset(left, top),
@@ -532,6 +607,7 @@ private fun HomeNewReleasesShelf(
     }
     if (visibleReleases.isEmpty()) return
 
+    val textShadow = LocalHeroTextShadow.current
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 6.dp),
@@ -541,7 +617,7 @@ private fun HomeNewReleasesShelf(
             Text(
                 text = "Новые релизы",
                 modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmall.copy(shadow = textShadow),
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -555,10 +631,11 @@ private fun HomeNewReleasesShelf(
                         .pointerHoverIcon(PointerIcon.Hand),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
+                    ShadowedIcon(
                         imageVector = Icons.Filled.Refresh,
                         contentDescription = "Другие релизы",
                         tint = colors.onSurfaceVariant,
+                        shadow = textShadow,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -573,14 +650,15 @@ private fun HomeNewReleasesShelf(
             ) {
                 Text(
                     text = "Все",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(shadow = textShadow),
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
                 )
-                Icon(
+                ShadowedIcon(
                     imageVector = Icons.Filled.ChevronRight,
                     contentDescription = null,
                     tint = colors.onSurfaceVariant,
+                    shadow = textShadow,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -875,7 +953,7 @@ private fun HomeSectionHeading(title: String) {
     Text(
         title,
         modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
-        style = MaterialTheme.typography.titleSmall,
+        style = MaterialTheme.typography.titleSmall.copy(shadow = LocalHeroTextShadow.current),
         fontWeight = FontWeight.Bold,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,

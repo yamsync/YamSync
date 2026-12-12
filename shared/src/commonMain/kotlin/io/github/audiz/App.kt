@@ -55,6 +55,7 @@ import io.github.audiz.ui.SearchResultsList
 import io.github.audiz.ui.ArtistTracksList
 import io.github.audiz.ui.HomeHub
 import io.github.audiz.ui.HomeHeroCoverBackdrop
+import io.github.audiz.ui.rememberHeroBackdropProtection
 import io.github.audiz.ui.rememberSystemInDarkTheme
 import io.github.audiz.ui.rememberCoverBitmap
 import io.github.audiz.ui.CollectionsShowcaseScreen
@@ -338,30 +339,45 @@ fun App() {
                 val showHeroCoverBackdrop = isHomeHeroVisible && displayedHeroCover != null &&
                     searchViewModel.isHomeHeroBackdropEnabled
                 var mainContentTopInRoot by remember { mutableStateOf(0f) }
+                var mainContentWidthPx by remember { mutableIntStateOf(0) }
                 var quickAccessTopInRoot by remember { mutableStateOf<Float?>(null) }
                 val density = LocalDensity.current
+                val defaultHeightPx = with(density) { DEFAULT_HOME_HERO_BACKDROP_HEIGHT.toPx() }
+                val quickTop = quickAccessTopInRoot
+                val measuredUnscrolledPx = if (quickTop != null) {
+                    quickTop - mainContentTopInRoot + homeScrollState.value
+                } else {
+                    defaultHeightPx
+                }
+                val unscrolledHeightPx = maxOf(measuredUnscrolledPx, defaultHeightPx)
+                val visibleHeightPx = (unscrolledHeightPx - homeScrollState.value).coerceAtLeast(0f)
+                val heroAspect = if (mainContentWidthPx > 0 && unscrolledHeightPx > 1f) {
+                    mainContentWidthPx / unscrolledHeightPx
+                } else {
+                    1.53f
+                }
+                val heroBackdropProtection = rememberHeroBackdropProtection(
+                    bitmap = displayedHeroCover.takeIf { showHeroCoverBackdrop },
+                    containerAspect = heroAspect,
+                    isDarkTheme = isDarkTheme,
+                )
 
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .onGloballyPositioned { mainContentTopInRoot = it.positionInRoot().y }
+                        .onGloballyPositioned {
+                            mainContentTopInRoot = it.positionInRoot().y
+                            mainContentWidthPx = it.size.width
+                        }
                 ) {
                     if (isHomeHeroVisible) {
-                        val defaultHeightPx = with(density) { DEFAULT_HOME_HERO_BACKDROP_HEIGHT.toPx() }
-                        val quickTop = quickAccessTopInRoot
-                        val measuredUnscrolledPx = if (quickTop != null) {
-                            quickTop - mainContentTopInRoot + homeScrollState.value
-                        } else {
-                            defaultHeightPx
-                        }
-                        val unscrolledHeightPx = maxOf(measuredUnscrolledPx, defaultHeightPx)
-                        val visibleHeightPx = (unscrolledHeightPx - homeScrollState.value).coerceAtLeast(0f)
                         // key: при переключении настройки состояние анимации фона создаётся заново.
                         key(searchViewModel.isHomeHeroBackdropEnabled) {
                             HomeHeroCoverBackdrop(
                                 coverBitmap = displayedHeroCover.takeIf { showHeroCoverBackdrop },
                                 heightDp = with(density) { visibleHeightPx.toDp() },
                                 unscrolledHeightDp = with(density) { unscrolledHeightPx.toDp() },
+                                backdropProtection = heroBackdropProtection,
                                 modifier = Modifier.align(Alignment.TopCenter),
                             )
                         }
@@ -459,6 +475,7 @@ fun App() {
                                             viewModel = searchViewModel,
                                             scrollState = homeScrollState,
                                             hasHeroCover = showHeroCoverBackdrop,
+                                            heroBackdropProtection = heroBackdropProtection,
                                             onAddToPlaylist = { track -> dialog = AppDialog.AddToPlaylist(track) },
                                             onQuickAccessTopInRoot = { quickAccessTopInRoot = it },
                                             onOpenMediaLibrary = {
