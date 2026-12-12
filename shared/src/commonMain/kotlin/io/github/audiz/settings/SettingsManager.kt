@@ -9,6 +9,7 @@ import io.github.audiz.api.MusicRepository
 import io.github.audiz.dsp.AudioVisualizer
 import io.github.audiz.ui.HomeLayout
 import io.github.audiz.ui.TrackTitleMarqueeMode
+import io.github.audiz.ui.defaultAppTheme
 import io.github.audiz.getDefaultMusicDir
 import io.github.audiz.getPlatform
 import io.github.audiz.loadAppConfig
@@ -56,8 +57,8 @@ class SettingsManager(
     var selectedQuality by mutableStateOf(loadAppConfig(AppConfigKeys.DOWNLOAD_QUALITY) ?: "1")
         private set
 
-    // 🎨 Тема (System, Dark, Light)
-    var appTheme by mutableStateOf(loadAppConfig(AppConfigKeys.APP_THEME) ?: "System")
+    // 🎨 Тема (System на macOS, Dark на остальных платформах)
+    var appTheme by mutableStateOf(loadAppConfig(AppConfigKeys.APP_THEME) ?: defaultAppTheme())
         private set
 
     var accentColor by mutableStateOf(loadAppConfig(AppConfigKeys.ACCENT_COLOR) ?: "purple")

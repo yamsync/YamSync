@@ -22,6 +22,9 @@ import java.awt.event.WindowEvent
 @Composable
 actual fun rememberSystemInDarkTheme(): Boolean = SystemThemeMonitor.isDark.collectAsState().value
 
+actual fun defaultAppTheme(): String =
+    if (System.getProperty("os.name")?.lowercase()?.contains("mac") == true) "System" else "Dark"
+
 /**
  * Отслеживает системную тему на Desktop без polling:
  * — на macOS подписывается на NSDistributedNotificationCenter (AppleInterfaceThemeChangedNotification)

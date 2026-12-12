@@ -38,7 +38,7 @@ import androidx.compose.ui.unit.dp
 data class SettingsState(
     val isRecordToDiskActive: Boolean = false,
     val selectedQuality: String = "1",
-    val appTheme: String = "System",
+    val appTheme: String = defaultAppTheme(),
     val accentColor: String = "purple",
     val musicStoragePath: String = "",
     val currentAccessToken: String = "",
