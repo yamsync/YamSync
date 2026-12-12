@@ -22,7 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -150,13 +149,10 @@ internal fun HomeSectionsSettings(state: SettingsState, actions: SettingsActions
     val layout = state.homeLayout
     val latestLayout by rememberUpdatedState(layout)
     val latestOnSave by rememberUpdatedState(actions.onSaveHomeLayout)
-    val reorderState = remember {
-        HomeSectionReorderState(
-            onMove = { section, delta ->
-                latestOnSave(latestLayout.moved(section, delta))
-            }
-        )
-    }
+    val reorderState = remember { HomeSectionReorderState() }
+    // Как только сохранённый порядок пришёл из настроек — локальный порядок перетаскивания больше не нужен.
+    LaunchedEffect(layout) { reorderState.onLayoutChanged() }
+    val entries = reorderState.displayEntries(layout)
     var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val density = LocalDensity.current
     val elevationPx = with(density) { 6.dp.toPx() }
@@ -169,24 +165,32 @@ internal fun HomeSectionsSettings(state: SettingsState, actions: SettingsActions
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val section = reorderState.findSectionAtTitle(down.position) ?: return@awaitEachGesture
+                    val section = reorderState.findSectionAt(down.position) ?: return@awaitEachGesture
                     val drag = awaitVerticalPointerSlopOrCancellation(down.id, down.type) { change, _ ->
                         change.consume()
                     } ?: return@awaitEachGesture
-                    reorderState.startDrag(section, down.position.y)
+                    val current = latestLayout
+                    if (!reorderState.startDrag(section, down.position.y, current.entries)) return@awaitEachGesture
+                    var completed = false
                     try {
-                        reorderState.dragTo(drag.position.y, latestLayout.entries)
-                        verticalDrag(drag.id) { change ->
+                        reorderState.dragTo(drag.position.y)
+                        completed = verticalDrag(drag.id) { change ->
                             change.consume()
-                            reorderState.dragTo(change.position.y, latestLayout.entries)
+                            reorderState.dragTo(change.position.y)
                         }
                     } finally {
-                        reorderState.finishDrag()
+                        val order = reorderState.finishDrag()
+                        val base = latestLayout
+                        if (completed && order != null && order != base.entries.map { it.section }) {
+                            latestOnSave(base.reordered(order))
+                        } else {
+                            reorderState.clearOrder()
+                        }
                     }
                 }
             }
     ) {
-        layout.entries.forEachIndexed { index, entry ->
+        entries.forEachIndexed { index, entry ->
             key(entry.section) {
                 val isDragging = reorderState.draggedSection == entry.section
                 Box(
@@ -233,10 +237,8 @@ internal fun HomeSectionsSettings(state: SettingsState, actions: SettingsActions
                                     if (reorderState.draggedSection == null) {
                                         val outer = containerCoords ?: return@onGloballyPositioned
                                         if (outer.isAttached && coords.isAttached) {
-                                            reorderState.updateTitleBounds(
-                                                entry.section,
-                                                outer.localBoundingBoxOf(coords, clipBounds = false),
-                                            )
+                                            val rect = outer.localBoundingBoxOf(coords, clipBounds = false)
+                                            reorderState.updateTitleRange(entry.section, rect.left, rect.right)
                                         }
                                     }
                                 },
@@ -265,7 +267,7 @@ internal fun HomeSectionsSettings(state: SettingsState, actions: SettingsActions
                         CompactMoveIconButton(
                             icon = Icons.Filled.ArrowDownward,
                             contentDescription = "Ниже",
-                            enabled = index < layout.entries.lastIndex,
+                            enabled = index < entries.lastIndex,
                             onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, 1)) },
                         )
                     }
@@ -299,85 +301,121 @@ private fun CompactMoveIconButton(
     }
 }
 
-private class HomeSectionReorderState(
-    private val onMove: (HomeSection, Int) -> Unit,
-) {
+/**
+ * Состояние перетаскивания блоков главной.
+ *
+ * Во время жеста порядок хранится локально ([order]) и пересчитывается детерминированно по смещению
+ * указателя относительно снимка высот строк, сделанного в начале жеста. Сохранение выполняется один раз
+ * при отпускании — так асинхронное обновление настроек и повторные измерения layout не сбивают позицию.
+ */
+private class HomeSectionReorderState {
     var draggedSection by mutableStateOf<HomeSection?>(null)
         private set
     var dragOffsetY by mutableFloatStateOf(0f)
         private set
 
-    private val tops = HashMap<HomeSection, Float>()
-    private val heights = HashMap<HomeSection, Float>()
-    private val titleBounds = HashMap<HomeSection, Rect>()
-    private var grabOffsetY = 0f
+    /** Локальный порядок: во время жеста и до прихода сохранённого layout после отпускания. */
+    private var order by mutableStateOf<List<HomeSection>?>(null)
 
-    fun updateRowBounds(section: HomeSection, topY: Float, height: Float) {
-        tops[section] = topY
-        heights[section] = height
+    // Нетрансформированные границы строк и горизонтальный диапазон заголовков в координатах контейнера.
+    private val rowTops = HashMap<HomeSection, Float>()
+    private val rowHeights = HashMap<HomeSection, Float>()
+    private val titleRanges = HashMap<HomeSection, ClosedFloatingPointRange<Float>>()
+
+    // Снимок на момент начала жеста.
+    private var heights: Map<HomeSection, Float> = emptyMap()
+    private var baseTop = 0f
+    private var totalHeight = 0f
+    private var startTop = 0f
+    private var startPointerY = 0f
+
+    fun displayEntries(layout: HomeLayout): List<HomeSectionEntry> {
+        val local = order ?: return layout.entries
+        val bySection = layout.entries.associateBy { it.section }
+        val result = local.mapNotNull { bySection[it] }
+        return if (result.size == layout.entries.size) result else layout.entries
     }
 
-    fun updateTitleBounds(section: HomeSection, rect: Rect) {
-        titleBounds[section] = rect
+    fun onLayoutChanged() {
+        if (draggedSection == null) order = null
     }
 
-    fun findSectionAtTitle(position: Offset): HomeSection? =
-        titleBounds.entries.firstOrNull { (_, rect) -> rect.contains(position) }?.key
+    fun clearOrder() {
+        order = null
+    }
 
-    fun startDrag(section: HomeSection, pointerY: Float) {
-        val top = tops[section] ?: 0f
-        grabOffsetY = pointerY - top
+    fun updateRowBounds(section: HomeSection, top: Float, height: Float) {
+        rowTops[section] = top
+        rowHeights[section] = height
+    }
+
+    fun updateTitleRange(section: HomeSection, left: Float, right: Float) {
+        titleRanges[section] = left..right
+    }
+
+    fun findSectionAt(position: Offset): HomeSection? =
+        rowTops.entries.firstOrNull { (section, top) ->
+            val height = rowHeights[section] ?: return@firstOrNull false
+            val range = titleRanges[section] ?: return@firstOrNull false
+            position.y >= top && position.y < top + height && position.x in range
+        }?.key
+
+    fun startDrag(section: HomeSection, pointerY: Float, entries: List<HomeSectionEntry>): Boolean {
+        val sections = entries.map { it.section }
+        if (section !in sections) return false
+        val snapshot = HashMap<HomeSection, Float>(sections.size)
+        for (s in sections) snapshot[s] = rowHeights[s] ?: return false
+        heights = snapshot
+        baseTop = sections.minOf { rowTops[it] ?: return false }
+        totalHeight = snapshot.values.sum()
+        startTop = slotTop(sections, section)
+        startPointerY = pointerY
+        order = sections
         draggedSection = section
         dragOffsetY = 0f
+        return true
     }
 
-    fun finishDrag() {
+    fun dragTo(pointerY: Float) {
+        val current = draggedSection ?: return
+        val currentOrder = order ?: return
+        val height = heights[current] ?: return
+        val maxTop = (baseTop + totalHeight - height).coerceAtLeast(baseTop)
+        val desiredTop = (startTop + pointerY - startPointerY).coerceIn(baseTop, maxTop)
+
+        // Позиция вставки, при которой слот перетаскиваемого блока ближе всего к желаемой позиции.
+        val others = currentOrder.filter { it != current }
+        var acc = baseTop
+        var insertAt = 0
+        for (other in others) {
+            val otherHeight = heights[other] ?: 0f
+            if (desiredTop > acc + otherHeight / 2f) {
+                insertAt++
+                acc += otherHeight
+            } else {
+                break
+            }
+        }
+        val newOrder = others.toMutableList().apply { add(insertAt, current) }
+        if (newOrder != currentOrder) order = newOrder
+        dragOffsetY = desiredTop - slotTop(newOrder, current)
+    }
+
+    /** Завершает жест и возвращает итоговый порядок (или null, если жеста не было). */
+    fun finishDrag(): List<HomeSection>? {
+        val wasDragging = draggedSection != null
         draggedSection = null
         dragOffsetY = 0f
+        return if (wasDragging) order else null
     }
 
-    fun dragTo(pointerY: Float, entries: List<HomeSectionEntry>) {
-        val current = draggedSection ?: return
-        val targetTop = pointerY - grabOffsetY
-        val working = entries.toMutableList()
-        var index = working.indexOfFirst { it.section == current }
-        if (index < 0) return
-
-        while (true) {
-            val curTop = tops[current] ?: break
-            val curHeight = heights[current] ?: break
-            val curCenter = targetTop + curHeight / 2f
-
-            if (index < working.lastIndex) {
-                val next = working[index + 1].section
-                val nextHeight = heights[next]
-                val nextTop = tops[next]
-                if (nextTop != null && nextHeight != null && curCenter > nextTop + nextHeight / 2f) {
-                    tops[next] = curTop
-                    tops[current] = curTop + nextHeight
-                    working.add(index + 1, working.removeAt(index))
-                    onMove(current, 1)
-                    index++
-                    continue
-                }
-            }
-            if (index > 0) {
-                val prev = working[index - 1].section
-                val prevHeight = heights[prev]
-                val prevTop = tops[prev]
-                if (prevTop != null && prevHeight != null && curCenter < prevTop + prevHeight / 2f) {
-                    tops[current] = prevTop
-                    tops[prev] = prevTop + curHeight
-                    working.add(index - 1, working.removeAt(index))
-                    onMove(current, -1)
-                    index--
-                    continue
-                }
-            }
-            break
+    private fun slotTop(sections: List<HomeSection>, section: HomeSection): Float {
+        var top = baseTop
+        for (s in sections) {
+            if (s == section) break
+            top += heights[s] ?: 0f
         }
-        val finalTop = tops[current] ?: targetTop
-        dragOffsetY = targetTop - finalTop
+        return top
     }
 }
 

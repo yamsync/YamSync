@@ -39,6 +39,14 @@ data class HomeLayout(val entries: List<HomeSectionEntry> = defaultEntries()) {
         return copy(entries = mutable)
     }
 
+    /** Переставляет блоки в порядке [order]; блоки, отсутствующие в [order], сохраняются в конце. */
+    fun reordered(order: List<HomeSection>): HomeLayout {
+        val bySection = entries.associateBy { it.section }
+        val head = order.mapNotNull { bySection[it] }
+        val seen = head.mapTo(HashSet()) { it.section }
+        return copy(entries = head + entries.filter { it.section !in seen })
+    }
+
     fun serialize(): String = entries.joinToString(",") { "${it.section.key}:${if (it.visible) 1 else 0}" }
 
     companion object {
