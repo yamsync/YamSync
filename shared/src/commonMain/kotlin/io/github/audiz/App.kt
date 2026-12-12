@@ -453,6 +453,7 @@ fun App() {
                                             viewModel = searchViewModel,
                                             scrollState = homeScrollState,
                                             hasHeroCover = showHeroCoverBackdrop,
+                                            onAddToPlaylist = { track -> dialog = AppDialog.AddToPlaylist(track) },
                                             onQuickAccessTopInRoot = { quickAccessTopInRoot = it },
                                             onOpenMediaLibrary = {
                                                 searchViewModel.resetBrowsedFolder()
