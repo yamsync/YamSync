@@ -578,6 +578,9 @@ class PlaybackManager(
 
     fun sanitizeKeepSpaces(input: String): String = LocalTrackResolver.sanitizeKeepSpaces(input)
 
+    /** Трек, запущенный вне списка (например, с главной): хранит метаданные для плеера. */
+    var standaloneTrack: FullTrackInfo? = null
+
     fun findTrackInfo(targetTrackId: String): FullTrackInfo? {
         val cleanTarget = targetTrackId.removePrefix("local:")
         fun matches(it: FullTrackInfo): Boolean {
@@ -589,6 +592,7 @@ class PlaybackManager(
             ?: queueSource.getLoadedTracks().firstOrNull(::matches)
             ?: waveBridge?.waveTracks?.firstOrNull(::matches)
             ?: queueSource.getSearchTracks().firstOrNull(::matches)
+            ?: standaloneTrack?.takeIf(::matches)
     }
 
     fun playTrack(

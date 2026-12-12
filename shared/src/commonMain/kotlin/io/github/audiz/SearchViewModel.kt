@@ -2233,10 +2233,11 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         albumId: Long? = null,
         isManualSelection: Boolean = true,
         isWave: Boolean = false,
-        source: TrackPlaySource = TrackPlaySource.PLAY
+        source: TrackPlaySource = TrackPlaySource.PLAY,
+        coverUriOverride: String? = null,
     ) {
         val cleanId = trackId.removePrefix("local:")
-        val targetCoverUri = loadedTracks.firstOrNull {
+        val targetCoverUri = coverUriOverride ?: loadedTracks.firstOrNull {
             it.id == trackId || it.realId == trackId ||
             it.id.removePrefix("local:") == cleanId ||
             it.realId?.removePrefix("local:") == cleanId
@@ -2267,6 +2268,18 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             isManualSelection = isManualSelection,
             isWave = isWave,
             source = source
+        )
+    }
+
+    /** Запуск трека вне списка: передаём плееру полные метаданные (обложка, длительность). */
+    fun playStandaloneTrack(track: FullTrackInfo) {
+        playbackManager.standaloneTrack = track
+        playTrack(
+            trackId = track.id,
+            trackTitle = track.title,
+            artistName = track.artists.joinToString(", ") { it.name },
+            albumId = track.albums.firstOrNull()?.id,
+            coverUriOverride = track.coverUri,
         )
     }
 
