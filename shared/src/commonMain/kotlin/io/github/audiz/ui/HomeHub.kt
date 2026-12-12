@@ -70,6 +70,7 @@ import io.github.audiz.scanDownloadedTrackPaths
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import io.github.audiz.models.ChartCollection
+import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LastPlaybackType
 import io.github.audiz.models.LocalSourceType
 import io.github.audiz.models.NewReleaseAlbum
@@ -162,6 +163,8 @@ internal fun HomeHeroCoverBackdrop(
     }
 }
 
+internal val LocalHomeRowCoversEnabled = compositionLocalOf { true }
+
 @Composable
 internal fun HomeHub(
     viewModel: SearchViewModel,
@@ -170,57 +173,152 @@ internal fun HomeHub(
     onOpenDevices: () -> Unit,
     onOpenCollections: () -> Unit,
     hasHeroCover: Boolean = false,
-    onQuickAccessTopInRoot: (Float) -> Unit = {},
+    onQuickAccessTopInRoot: (Float?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(
-            modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(scrollState)
-                .padding(bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            HomeWaveSection(viewModel, hasHeroCover = hasHeroCover)
-            val hasNewReleasesShelf = viewModel.editorialNewReleases.any { !it.coverUri.isNullOrBlank() }
-            if (hasNewReleasesShelf) {
-                HomeNewReleasesShelf(
-                    viewModel = viewModel,
-                    onOpenAll = onOpenCollections,
-                    modifier = Modifier.onGloballyPositioned { coords ->
-                        onQuickAccessTopInRoot(coords.positionInRoot().y)
-                    },
-                )
-            }
-            QuickAccessSection(
-                viewModel = viewModel,
-                onOpenCollections = onOpenCollections,
-                modifier = if (!hasNewReleasesShelf) {
-                    Modifier.onGloballyPositioned { coords ->
-                        onQuickAccessTopInRoot(coords.positionInRoot().y)
-                    }
-                } else {
-                    Modifier
-                },
-            )
-            SecondaryAccessSection(
-                viewModel = viewModel,
-                onOpenMediaLibrary = onOpenMediaLibrary,
-                onOpenDevices = onOpenDevices,
-            )
+    val layout = viewModel.homeLayout
+    val freshTracks = rememberHomeFreshTracks(viewModel, layout.isVisible(HomeSection.FRESH_TRACKS))
+    val lastSession = viewModel.playbackSessionManager.currentSession
+    val hasContinue = lastSession != null && lastSession.type != LastPlaybackType.WAVE && !viewModel.playerIsPlaying
+    val hasNewReleases = viewModel.editorialNewReleases.any { !it.coverUri.isNullOrBlank() }
+    val hasLocalLibrary = viewModel.localPlaylists.isNotEmpty() || viewModel.customMediaSources.isNotEmpty() ||
+        isPlatformPickerSupported
 
-            val lastSession = viewModel.playbackSessionManager.currentSession
-            if (lastSession != null && lastSession.type != LastPlaybackType.WAVE && !viewModel.playerIsPlaying) {
-                HomeListSurface {
-                    HomeNavigationRow(
-                        title = "Продолжить: ${lastSession.title ?: "Последний плейлист"}",
-                        subtitle = lastSession.lastTrackTitle?.takeIf { it.isNotBlank() },
-                        icon = Icons.Filled.History,
-                        onClick = { viewModel.resumeLastSession(lastSession) },
-                    )
+    val sections = layout.visibleSections.filter {
+        when (it) {
+            HomeSection.NEW_RELEASES -> hasNewReleases
+            HomeSection.FRESH_TRACKS -> freshTracks != null
+            HomeSection.CONTINUE -> hasContinue
+            HomeSection.LOCAL_LIBRARY -> hasLocalLibrary
+            else -> true
+        }
+    }
+    // Фон волны тянется до блока, который идёт сразу после неё.
+    val sectionAfterWave = sections.getOrNull(sections.indexOf(HomeSection.WAVE) + 1)
+        ?.takeIf { sections.firstOrNull() == HomeSection.WAVE }
+    LaunchedEffect(sectionAfterWave) {
+        if (sectionAfterWave == null) onQuickAccessTopInRoot(null)
+    }
+
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        CompositionLocalProvider(LocalHomeRowCoversEnabled provides viewModel.isHomeRowCoversEnabled) {
+            Column(
+                modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(scrollState)
+                    .padding(bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                sections.forEach { section ->
+                    key(section) {
+                        val positionModifier = if (section == sectionAfterWave) {
+                            Modifier.onGloballyPositioned { coords ->
+                                onQuickAccessTopInRoot(coords.positionInRoot().y)
+                            }
+                        } else {
+                            Modifier
+                        }
+                        when (section) {
+                            HomeSection.WAVE -> HomeWaveSection(viewModel, hasHeroCover = hasHeroCover)
+                            HomeSection.NEW_RELEASES -> HomeNewReleasesShelf(
+                                viewModel = viewModel,
+                                onOpenAll = onOpenCollections,
+                                modifier = positionModifier,
+                            )
+                            HomeSection.QUICK_ACCESS -> QuickAccessSection(
+                                viewModel = viewModel,
+                                onOpenCollections = onOpenCollections,
+                                modifier = positionModifier,
+                            )
+                            HomeSection.FRESH_TRACKS -> freshTracks?.let {
+                                HomeFreshTracksSection(viewModel, it, modifier = positionModifier)
+                            }
+                            HomeSection.LIBRARY -> Box(positionModifier) {
+                                SecondaryAccessSection(
+                                    viewModel = viewModel,
+                                    onOpenMediaLibrary = onOpenMediaLibrary,
+                                    onOpenDevices = onOpenDevices,
+                                )
+                            }
+                            HomeSection.CONTINUE -> if (lastSession != null) {
+                                Box(positionModifier) {
+                                    HomeListSurface {
+                                        HomeNavigationRow(
+                                            title = "Продолжить: ${lastSession.title ?: "Последний плейлист"}",
+                                            subtitle = lastSession.lastTrackTitle?.takeIf { it.isNotBlank() },
+                                            icon = Icons.Filled.History,
+                                            onClick = { viewModel.resumeLastSession(lastSession) },
+                                        )
+                                    }
+                                }
+                            }
+                            HomeSection.LOCAL_LIBRARY -> Box(positionModifier) { LocalLibrarySection(viewModel) }
+                        }
+                    }
                 }
             }
+        }
+    }
+}
 
-            if (viewModel.localPlaylists.isNotEmpty() || viewModel.customMediaSources.isNotEmpty() || isPlatformPickerSupported) {
-                LocalLibrarySection(viewModel)
+private class HomeFreshTracks(val source: HomeFreshSource, val tracks: List<FullTrackInfo>)
+
+/** Три последних трека выбранного источника; null — блок не показывать. */
+@Composable
+private fun rememberHomeFreshTracks(viewModel: SearchViewModel, enabled: Boolean): HomeFreshTracks? {
+    val key = viewModel.homeFreshSourceKey.takeIf { enabled }
+    val sources = viewModel.homeFreshSources()
+    val source = key?.let { k -> sources.firstOrNull { it.key == k } }
+    val chart = source?.chartId?.let { id -> viewModel.editorialCharts.firstOrNull { it.chartId == id } }
+    val result by produceState<List<FullTrackInfo>?>(initialValue = null, source?.key, chart?.tracks?.size) {
+        if (source == null) {
+            value = null
+            return@produceState
+        }
+        value = try {
+            if (chart != null && chart.tracks.isNotEmpty()) {
+                // Чарт упорядочен по позициям: «свежими» считаем верх списка.
+                chart.tracks.take(3).map { it.track }
+            } else {
+                viewModel.fetchPlaylistTracksForHome(source.uuid, source.uid, source.kind).takeLast(3).asReversed()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val tracks = result
+    return if (source != null && !tracks.isNullOrEmpty()) HomeFreshTracks(source, tracks) else null
+}
+
+@Composable
+private fun HomeFreshTracksSection(
+    viewModel: SearchViewModel,
+    fresh: HomeFreshTracks,
+    modifier: Modifier = Modifier,
+) {
+    val source = fresh.source
+    fun open() {
+        val chart = source.chartId?.let { id -> viewModel.editorialCharts.firstOrNull { it.chartId == id } }
+        when {
+            chart != null -> viewModel.loadChart(chart, origin = TracksListOrigin.HOME)
+            !source.uuid.isNullOrBlank() -> viewModel.loadPlaylistByUuid(source.uuid, source.title, origin = TracksListOrigin.HOME)
+            else -> viewModel.loadPlaylistTracks(source.uid, source.kind, source.title, origin = TracksListOrigin.HOME)
+        }
+    }
+    Column(modifier = modifier) {
+        HomeSectionHeading("Свежие треки · ${source.title}")
+        HomeListSurface {
+            fresh.tracks.forEachIndexed { index, track ->
+                key(track.id) {
+                    if (index > 0) HomeListDivider()
+                    HomeNavigationRow(
+                        title = track.title,
+                        subtitle = track.artists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() },
+                        icon = Icons.Filled.MusicNote,
+                        coverUri = track.coverUri,
+                        onClick = ::open,
+                    )
+                }
             }
         }
     }
@@ -804,7 +902,7 @@ private fun HomeListSurface(
 ) {
     val colors = MaterialTheme.colorScheme
     val isDark = colors.surface.luminance() < 0.5f
-    val coverBitmap = if (!coverUri.isNullOrBlank()) rememberCoverBitmap(coverUri, size = 400) else null
+    val coverBitmap = if (LocalHomeRowCoversEnabled.current && !coverUri.isNullOrBlank()) rememberCoverBitmap(coverUri, size = 400) else null
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -868,7 +966,7 @@ private fun HomeNavigationRow(
     coverUri: String? = null,
     onClick: () -> Unit,
 ) {
-    val coverBitmap = if (!coverUri.isNullOrBlank()) rememberCoverBitmap(coverUri, size = 200) else null
+    val coverBitmap = if (LocalHomeRowCoversEnabled.current && !coverUri.isNullOrBlank()) rememberCoverBitmap(coverUri, size = 200) else null
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
     Box(

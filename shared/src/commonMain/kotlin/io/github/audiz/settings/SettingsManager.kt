@@ -7,6 +7,7 @@ import io.github.audiz.AppConfigKeys
 import io.github.audiz.YandexCookieService
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.dsp.AudioVisualizer
+import io.github.audiz.ui.HomeLayout
 import io.github.audiz.ui.TrackTitleMarqueeMode
 import io.github.audiz.getDefaultMusicDir
 import io.github.audiz.getPlatform
@@ -88,6 +89,24 @@ class SettingsManager(
 
     var trackTitleMarqueeMode by mutableStateOf(
         TrackTitleMarqueeMode.fromKey(loadAppConfig(AppConfigKeys.TRACK_TITLE_MARQUEE_MODE))
+    )
+        private set
+
+    var isHomeHeroBackdropEnabled by mutableStateOf(
+        loadAppConfig(AppConfigKeys.HOME_HERO_BACKDROP_ENABLED) != "false"
+    )
+        private set
+
+    var isHomeRowCoversEnabled by mutableStateOf(
+        loadAppConfig(AppConfigKeys.HOME_ROW_COVERS_ENABLED) != "false"
+    )
+        private set
+
+    var homeLayout by mutableStateOf(HomeLayout.parse(loadAppConfig(AppConfigKeys.HOME_LAYOUT)))
+        private set
+
+    var homeFreshSourceKey by mutableStateOf(
+        loadAppConfig(AppConfigKeys.HOME_FRESH_SOURCE)?.takeIf { it.isNotBlank() }
     )
         private set
 
@@ -183,5 +202,25 @@ class SettingsManager(
     fun saveTrackTitleMarqueeMode(mode: TrackTitleMarqueeMode) {
         trackTitleMarqueeMode = mode
         saveAppConfig(AppConfigKeys.TRACK_TITLE_MARQUEE_MODE, mode.key)
+    }
+
+    fun toggleHomeHeroBackdrop(enabled: Boolean) {
+        isHomeHeroBackdropEnabled = enabled
+        saveAppConfig(AppConfigKeys.HOME_HERO_BACKDROP_ENABLED, enabled.toString())
+    }
+
+    fun toggleHomeRowCovers(enabled: Boolean) {
+        isHomeRowCoversEnabled = enabled
+        saveAppConfig(AppConfigKeys.HOME_ROW_COVERS_ENABLED, enabled.toString())
+    }
+
+    fun saveHomeLayout(layout: HomeLayout) {
+        homeLayout = layout
+        saveAppConfig(AppConfigKeys.HOME_LAYOUT, layout.serialize())
+    }
+
+    fun saveHomeFreshSource(key: String?) {
+        homeFreshSourceKey = key
+        saveAppConfig(AppConfigKeys.HOME_FRESH_SOURCE, key.orEmpty())
     }
 }

@@ -409,6 +409,24 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun toggleLyricsTranslation(enabled: Boolean = !isLyricsTranslationEnabled) =
         settingsManager.toggleLyricsTranslation(enabled)
 
+    val isHomeHeroBackdropEnabled: Boolean get() = settingsManager.isHomeHeroBackdropEnabled
+    fun toggleHomeHeroBackdrop(enabled: Boolean) = settingsManager.toggleHomeHeroBackdrop(enabled)
+
+    val isHomeRowCoversEnabled: Boolean get() = settingsManager.isHomeRowCoversEnabled
+    fun toggleHomeRowCovers(enabled: Boolean) = settingsManager.toggleHomeRowCovers(enabled)
+
+    val homeLayout: io.github.audiz.ui.HomeLayout get() = settingsManager.homeLayout
+    fun saveHomeLayout(layout: io.github.audiz.ui.HomeLayout) = settingsManager.saveHomeLayout(layout)
+
+    val homeFreshSourceKey: String? get() = settingsManager.homeFreshSourceKey
+    fun saveHomeFreshSource(key: String?) = settingsManager.saveHomeFreshSource(key)
+
+    suspend fun fetchPlaylistTracksForHome(uuid: String?, uid: Long, kind: Long): List<io.github.audiz.models.FullTrackInfo> =
+        withContext(DispatcherIO) {
+            if (!uuid.isNullOrBlank()) repository.getPlaylistWithTracksByUuid(uuid).second
+            else repository.getPlaylistWithTracksByUidKind(uid, kind).second
+        }
+
     val trackTitleMarqueeMode: io.github.audiz.ui.TrackTitleMarqueeMode
         get() = settingsManager.trackTitleMarqueeMode
 

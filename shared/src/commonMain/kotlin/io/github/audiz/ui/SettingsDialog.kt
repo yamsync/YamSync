@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Palette
@@ -62,6 +63,11 @@ data class SettingsState(
     val isSpectrumVisualizerEnabled: Boolean = true,
     val isLyricsTranslationEnabled: Boolean = true,
     val trackTitleMarqueeMode: TrackTitleMarqueeMode = TrackTitleMarqueeMode.BOUNCE,
+    val isHomeHeroBackdropEnabled: Boolean = true,
+    val isHomeRowCoversEnabled: Boolean = true,
+    val homeLayout: HomeLayout = HomeLayout(),
+    val homeFreshSourceKey: String? = null,
+    val homeFreshSources: List<HomeFreshSource> = emptyList(),
 )
 
 data class SettingsActions(
@@ -91,6 +97,10 @@ data class SettingsActions(
     val onToggleSpectrumVisualizer: (Boolean) -> Unit = {},
     val onToggleLyricsTranslation: (Boolean) -> Unit = {},
     val onSaveTrackTitleMarqueeMode: (TrackTitleMarqueeMode) -> Unit = {},
+    val onToggleHomeHeroBackdrop: (Boolean) -> Unit = {},
+    val onToggleHomeRowCovers: (Boolean) -> Unit = {},
+    val onSaveHomeLayout: (HomeLayout) -> Unit = {},
+    val onSaveHomeFreshSource: (String?) -> Unit = {},
 )
 
 @Composable
@@ -250,6 +260,10 @@ private enum class SettingsSection(
             SettingsBlock.LyricsTranslation,
         )
     ),
+    Home(
+        "Главное", Icons.Filled.Home,
+        listOf(SettingsBlock.HomeBackgrounds, SettingsBlock.HomeSections, SettingsBlock.HomeFreshSource)
+    ),
     Account("Аккаунт Яндекса", Icons.Filled.PersonOutline, listOf(SettingsBlock.YandexAccount)),
     MyWave("Моя волна", Icons.Filled.Waves, listOf(SettingsBlock.WaveLoopProtection)),
     Addons("Дополнения", Icons.Filled.Extension, emptyList()),
@@ -267,6 +281,7 @@ private enum class SettingsSection(
             }
             "$theme · ${AppAccentColor.fromKey(state.accentColor).title}"
         }
+        Home -> "${state.homeLayout.visibleSections.size} из ${HomeSection.entries.size} блоков на главной"
         MyWave -> if (state.waveLoopProtectionEnabled) "Защита от зацикливания включена" else null
         Addons -> "Фильтр ИИ-музыки · ${state.aiFilterMode.title}"
         Account, Diagnostics, Support -> null

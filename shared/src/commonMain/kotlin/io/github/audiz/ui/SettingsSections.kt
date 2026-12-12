@@ -65,6 +65,9 @@ internal enum class SettingsBlock {
     Storage,
     Support,
     Logs,
+    HomeBackgrounds,
+    HomeSections,
+    HomeFreshSource,
     AiFilter;
 
     @Composable
@@ -95,6 +98,9 @@ internal enum class SettingsBlock {
             Support -> SupportSettings(actions)
             Logs -> LogsSettings(state, actions)
             AiFilter -> AiFilterSettings(state, actions)
+            HomeBackgrounds -> HomeBackgroundsSettings(state, actions)
+            HomeSections -> HomeSectionsSettings(state, actions)
+            HomeFreshSource -> HomeFreshSourceSettings(state, actions)
         }
     }
 }
