@@ -2,17 +2,16 @@ package io.github.audiz.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -138,7 +137,7 @@ internal fun HomeBackgroundsSettings(state: SettingsState, actions: SettingsActi
 internal fun HomeSectionsSettings(state: SettingsState, actions: SettingsActions) {
     Text("Блоки на главной", style = MaterialTheme.typography.labelLarge)
     Text(
-        "Включайте, отключайте и перетаскивайте блоки за ≡, удержанием или стрелками",
+        "Включайте, отключайте и перетаскивайте за название или стрелками",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -161,17 +160,6 @@ internal fun HomeSectionsSettings(state: SettingsState, actions: SettingsActions
         layout.entries.forEachIndexed { index, entry ->
             key(entry.section) {
                 val isDragging = reorderState.draggedSection == entry.section
-                val dragModifier = Modifier.pointerInput(entry.section) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { reorderState.startDrag(entry.section) },
-                        onDragEnd = { reorderState.finishDrag() },
-                        onDragCancel = { reorderState.finishDrag() },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            reorderState.dragBy(dragAmount.y, latestLayout.entries)
-                        },
-                    )
-                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -195,14 +183,18 @@ internal fun HomeSectionsSettings(state: SettingsState, actions: SettingsActions
                         .clip(RoundedCornerShape(10.dp))
                         .background(
                             if (isDragging) colors.surfaceContainerHigh else Color.Transparent
-                        )
-                        .then(dragModifier),
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Box(
+                    Switch(
+                        checked = entry.visible,
+                        onCheckedChange = { actions.onSaveHomeLayout(layout.withVisible(entry.section, it)) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    )
+                    Column(
                         modifier = Modifier
-                            .size(width = 36.dp, height = 48.dp)
+                            .weight(1f)
+                            .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .pointerInput(entry.section) {
                                 detectVerticalDragGestures(
@@ -215,24 +207,11 @@ internal fun HomeSectionsSettings(state: SettingsState, actions: SettingsActions
                                     },
                                 )
                             },
-                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.DragHandle,
-                            contentDescription = "Перетащить блок",
-                            tint = if (isDragging) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Switch(
-                        checked = entry.visible,
-                        onCheckedChange = { actions.onSaveHomeLayout(layout.withVisible(entry.section, it)) },
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                    )
-                    Column(modifier = Modifier.weight(1f).padding(horizontal = 10.dp)) {
                         Text(
                             entry.section.title,
                             style = MaterialTheme.typography.labelLarge,
+                            color = if (isDragging) colors.primary else colors.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -244,19 +223,45 @@ internal fun HomeSectionsSettings(state: SettingsState, actions: SettingsActions
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(
-                        onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, -1)) },
+                    CompactMoveIconButton(
+                        icon = Icons.Filled.ArrowUpward,
+                        contentDescription = "Выше",
                         enabled = index > 0,
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                    ) { Icon(Icons.Filled.ArrowUpward, contentDescription = "Выше") }
-                    IconButton(
-                        onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, 1)) },
+                        onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, -1)) },
+                    )
+                    CompactMoveIconButton(
+                        icon = Icons.Filled.ArrowDownward,
+                        contentDescription = "Ниже",
                         enabled = index < layout.entries.lastIndex,
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                    ) { Icon(Icons.Filled.ArrowDownward, contentDescription = "Ниже") }
+                        onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, 1)) },
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CompactMoveIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val tint = if (enabled) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+    }
+    Box(
+        modifier = Modifier
+            .size(width = 30.dp, height = 40.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
     }
 }
 
