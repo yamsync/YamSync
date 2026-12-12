@@ -352,12 +352,15 @@ fun App() {
                         } else {
                             visibleHeightPx
                         }
-                        HomeHeroCoverBackdrop(
-                            coverBitmap = displayedHeroCover.takeIf { showHeroCoverBackdrop },
-                            heightDp = with(density) { visibleHeightPx.toDp() },
-                            unscrolledHeightDp = with(density) { unscrolledHeightPx.toDp() },
-                            modifier = Modifier.align(Alignment.TopCenter),
-                        )
+                        // key: при переключении настройки состояние анимации фона создаётся заново.
+                        key(searchViewModel.isHomeHeroBackdropEnabled) {
+                            HomeHeroCoverBackdrop(
+                                coverBitmap = displayedHeroCover.takeIf { showHeroCoverBackdrop },
+                                heightDp = with(density) { visibleHeightPx.toDp() },
+                                unscrolledHeightDp = with(density) { unscrolledHeightPx.toDp() },
+                                modifier = Modifier.align(Alignment.TopCenter),
+                            )
+                        }
                     }
 
                     Column(

@@ -49,8 +49,8 @@ private fun HomeSwitchRow(
 @Composable
 internal fun HomeBackgroundsSettings(state: SettingsState, actions: SettingsActions) {
     HomeSwitchRow(
-        title = "Фон «Моей волны»",
-        description = "Размытая обложка текущего трека под блоком волны",
+        title = "Фон главной",
+        description = "Обложка текущего трека под поиском и заголовком главной",
         checked = state.isHomeHeroBackdropEnabled,
         onCheckedChange = actions.onToggleHomeHeroBackdrop,
     )
