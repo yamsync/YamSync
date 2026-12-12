@@ -172,6 +172,7 @@ internal fun HomeHub(
     onOpenMediaLibrary: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenCollections: () -> Unit,
+    onAddToPlaylist: ((FullTrackInfo) -> Unit)? = null,
     hasHeroCover: Boolean = false,
     onQuickAccessTopInRoot: (Float?) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -228,7 +229,7 @@ internal fun HomeHub(
                                 modifier = positionModifier,
                             )
                             HomeSection.FRESH_TRACKS -> freshTracks?.let {
-                                HomeFreshTracksSection(viewModel, it, modifier = positionModifier)
+                                HomeFreshTracksSection(viewModel, it, onAddToPlaylist, modifier = positionModifier)
                             }
                             HomeSection.LIBRARY -> Box(positionModifier) {
                                 SecondaryAccessSection(
@@ -293,6 +294,7 @@ private fun rememberHomeFreshTracks(viewModel: SearchViewModel, enabled: Boolean
 private fun HomeFreshTracksSection(
     viewModel: SearchViewModel,
     fresh: HomeFreshTracks,
+    onAddToPlaylist: ((FullTrackInfo) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val source = fresh.source
@@ -334,8 +336,8 @@ private fun HomeFreshTracksSection(
                                 if (isActive) viewModel.togglePlayPause()
                                 else viewModel.playTrack(track.id, track.title, artists)
                             },
-                            onAddToPlaylist = null,
-                            onQueue = null,
+                            onAddToPlaylist = onAddToPlaylist?.let { add -> { add(track) } },
+                            onQueue = { viewModel.addToUpNext(track) },
                             onRemove = null,
                         )
                     }
