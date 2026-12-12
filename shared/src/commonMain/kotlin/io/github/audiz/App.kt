@@ -91,6 +91,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Базовая высота фоновой обложки главной (как при открытом баннере обновления, чтобы фон не сжимался после его скрытия). */
+private val DEFAULT_HOME_HERO_BACKDROP_HEIGHT = 214.dp
+
 @Composable
 fun App() {
     val searchViewModel: SearchViewModel = viewModel { SearchViewModel() }
@@ -344,17 +347,15 @@ fun App() {
                         .onGloballyPositioned { mainContentTopInRoot = it.positionInRoot().y }
                 ) {
                     if (isHomeHeroVisible) {
+                        val defaultHeightPx = with(density) { DEFAULT_HOME_HERO_BACKDROP_HEIGHT.toPx() }
                         val quickTop = quickAccessTopInRoot
-                        val visibleHeightPx = if (quickTop != null) {
-                            (quickTop - mainContentTopInRoot).coerceAtLeast(0f)
+                        val measuredUnscrolledPx = if (quickTop != null) {
+                            quickTop - mainContentTopInRoot + homeScrollState.value
                         } else {
-                            with(density) { 136.dp.toPx() }
+                            defaultHeightPx
                         }
-                        val unscrolledHeightPx = if (quickTop != null) {
-                            (quickTop - mainContentTopInRoot + homeScrollState.value).coerceAtLeast(visibleHeightPx)
-                        } else {
-                            visibleHeightPx
-                        }
+                        val unscrolledHeightPx = maxOf(measuredUnscrolledPx, defaultHeightPx)
+                        val visibleHeightPx = (unscrolledHeightPx - homeScrollState.value).coerceAtLeast(0f)
                         // key: при переключении настройки состояние анимации фона создаётся заново.
                         key(searchViewModel.isHomeHeroBackdropEnabled) {
                             HomeHeroCoverBackdrop(
