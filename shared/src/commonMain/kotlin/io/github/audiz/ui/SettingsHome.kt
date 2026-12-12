@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
@@ -47,6 +48,41 @@ private fun HomeSwitchRow(
 }
 
 @Composable
+private fun HomePinCheckboxRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .alpha(if (enabled) 1f else 0.5f)
+            .clickable(enabled = enabled, role = Role.Checkbox) { onCheckedChange(!checked) }
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .padding(start = 4.dp, end = 4.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
 internal fun HomeBackgroundsSettings(state: SettingsState, actions: SettingsActions) {
     HomeSwitchRow(
         title = "Фон главной",
@@ -54,11 +90,34 @@ internal fun HomeBackgroundsSettings(state: SettingsState, actions: SettingsActi
         checked = state.isHomeHeroBackdropEnabled,
         onCheckedChange = actions.onToggleHomeHeroBackdrop,
     )
+    HomePinCheckboxRow(
+        title = "Сделать текущий фон основным",
+        description = when {
+            state.isHomeHeroCoverPinned -> "Обложка закреплена и не меняется при смене треков"
+            state.canPinHomeHeroCover -> "Закрепить текущую обложку, чтобы она не менялась"
+            else -> "Включите любой трек, чтобы закрепить его обложку"
+        },
+        checked = state.isHomeHeroCoverPinned,
+        enabled = state.isHomeHeroBackdropEnabled && state.canPinHomeHeroCover,
+        onCheckedChange = actions.onToggleHomeHeroCoverPinned,
+    )
+    Spacer(Modifier.height(4.dp))
     HomeSwitchRow(
         title = "Фон быстрого доступа и альбомов",
         description = "Обложки на строках меню быстрого доступа, медиатеки и альбомов",
         checked = state.isHomeRowCoversEnabled,
         onCheckedChange = actions.onToggleHomeRowCovers,
+    )
+    HomePinCheckboxRow(
+        title = "Сделать текущий фон основным",
+        description = if (state.isHomeRowCoversPinned) {
+            "Для быстрого доступа закреплён фон из «Любимых» сразу на все пункты, для медиатеки — текущий из истории"
+        } else {
+            "Применить текущую обложку из «Любимых» фоном сразу для всего быстрого доступа и закрепить фон истории"
+        },
+        checked = state.isHomeRowCoversPinned,
+        enabled = state.isHomeRowCoversEnabled,
+        onCheckedChange = actions.onToggleHomeRowCoversPinned,
     )
 }
 

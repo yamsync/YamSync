@@ -695,9 +695,11 @@ private fun QuickAccessSection(
 ) {
     val storagePath = viewModel.musicStoragePath
     val likedCount = viewModel.likedTrackIds.size
+    val isRowCoversPinned = viewModel.isHomeRowCoversPinned
+    val pinnedQuickCoverUri = viewModel.pinnedHomeQuickCoverUri?.takeIf { it.isNotBlank() }
 
-    val downloadedCoverUri by produceState<String?>(initialValue = null, key1 = storagePath) {
-        if (storagePath.isBlank()) {
+    val downloadedCoverUri by produceState<String?>(initialValue = null, key1 = storagePath, key2 = isRowCoversPinned) {
+        if (isRowCoversPinned || storagePath.isBlank()) {
             value = null
             return@produceState
         }
@@ -717,8 +719,13 @@ private fun QuickAccessSection(
         }
     }
 
-    val cachedLikesCoverUri by produceState<String?>(initialValue = null, key1 = storagePath, key2 = likedCount) {
-        if (storagePath.isBlank()) {
+    val cachedLikesCoverUri by produceState<String?>(
+        initialValue = null,
+        key1 = storagePath,
+        key2 = likedCount,
+        key3 = isRowCoversPinned,
+    ) {
+        if (isRowCoversPinned || storagePath.isBlank()) {
             value = null
             return@produceState
         }
@@ -733,8 +740,11 @@ private fun QuickAccessSection(
             }
         }
     }
-    val likesCoverUri = cachedLikesCoverUri
-        ?: viewModel.playerCoverUri?.takeIf { it.isNotBlank() && viewModel.isCurrentTrackLiked }
+    val likesCoverUri = if (isRowCoversPinned) {
+        null
+    } else {
+        cachedLikesCoverUri ?: viewModel.playerCoverUri?.takeIf { it.isNotBlank() && viewModel.isCurrentTrackLiked }
+    }
 
     val collectionsCoverCandidates = remember(
         viewModel.editorialNewReleases.size,
@@ -751,18 +761,18 @@ private fun QuickAccessSection(
             }
             .ifEmpty { viewModel.editorialCharts.mapNotNull { it.coverUri?.takeIf(String::isNotBlank) } }
     }
-    val collectionsCoverUri = remember(collectionsCoverCandidates) {
-        collectionsCoverCandidates.randomOrNull()
+    val collectionsCoverUri = remember(collectionsCoverCandidates, isRowCoversPinned) {
+        if (isRowCoversPinned) null else collectionsCoverCandidates.randomOrNull()
     }
 
     Column(modifier = modifier) {
         HomeSectionHeading("Быстрый доступ")
-        HomeListSurface {
+        HomeListSurface(coverUri = if (isRowCoversPinned) pinnedQuickCoverUri else null) {
             HomeNavigationRow(
                 title = "Скачанное",
                 icon = Icons.Filled.Download,
                 iconTint = homeIconTint(Color(0xFF8AC8AB)),
-                coverUri = downloadedCoverUri,
+                coverUri = if (isRowCoversPinned) null else downloadedCoverUri,
                 onClick = { viewModel.loadDownloadedTracksPlaylist() },
             )
             HomeListDivider()
@@ -799,11 +809,13 @@ private fun SecondaryAccessSection(
         is YamSyncConnectionState.Disconnected -> colors.onSurfaceVariant.copy(alpha = 0.4f)
     }
 
+    val isRowCoversPinned = viewModel.isHomeRowCoversPinned
     val cachedHistoryCoverUri by produceState<String?>(
         initialValue = null,
         key1 = storagePath,
+        key2 = isRowCoversPinned,
     ) {
-        if (storagePath.isBlank()) {
+        if (isRowCoversPinned || storagePath.isBlank()) {
             value = null
             return@produceState
         }
@@ -818,8 +830,11 @@ private fun SecondaryAccessSection(
             }
         }
     }
-    val historyCoverUri = viewModel.latestHistoryCoverUri?.takeIf(String::isNotBlank)
-        ?: cachedHistoryCoverUri
+    val historyCoverUri = if (isRowCoversPinned) {
+        viewModel.pinnedHomeSecondaryCoverUri?.takeIf { it.isNotBlank() }
+    } else {
+        viewModel.latestHistoryCoverUri?.takeIf(String::isNotBlank) ?: cachedHistoryCoverUri
+    }
 
     HomeListSurface(coverUri = historyCoverUri) {
         HomeNavigationRow(

@@ -412,8 +412,96 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val isHomeHeroBackdropEnabled: Boolean get() = settingsManager.isHomeHeroBackdropEnabled
     fun toggleHomeHeroBackdrop(enabled: Boolean) = settingsManager.toggleHomeHeroBackdrop(enabled)
 
+    val pinnedHomeHeroCoverUri: String? get() = settingsManager.pinnedHomeHeroCoverUri
+    val isHomeHeroCoverPinned: Boolean get() = pinnedHomeHeroCoverUri != null
+    fun toggleHomeHeroCoverPinned(pinned: Boolean, currentCoverUri: String?) {
+        if (!pinned) {
+            settingsManager.savePinnedHomeHeroCover(null)
+        } else {
+            currentCoverUri?.takeIf { it.isNotBlank() }?.let { uri ->
+                settingsManager.savePinnedHomeHeroCover(uri)
+            }
+        }
+    }
+
     val isHomeRowCoversEnabled: Boolean get() = settingsManager.isHomeRowCoversEnabled
     fun toggleHomeRowCovers(enabled: Boolean) = settingsManager.toggleHomeRowCovers(enabled)
+
+    val isHomeRowCoversPinned: Boolean get() = settingsManager.isHomeRowCoversPinned
+    val pinnedHomeQuickCoverUri: String? get() = settingsManager.pinnedHomeQuickCoverUri
+    val pinnedHomeSecondaryCoverUri: String? get() = settingsManager.pinnedHomeSecondaryCoverUri
+
+    private var pinHomeRowCoversJob: Job? = null
+
+    fun toggleHomeRowCoversPinned(pinned: Boolean) {
+        pinHomeRowCoversJob?.cancel()
+        if (!pinned) {
+            settingsManager.savePinnedHomeRowCovers(false, null, null)
+            return
+        }
+        pinHomeRowCoversJob = launchSafe {
+            val (quickCover, secondaryCover) = withContext(DispatcherIO) {
+                val likesCover = resolveCurrentLikesCoverUri()
+                val historyCover = resolveCurrentHistoryCoverUri()
+                likesCover to historyCover
+            }
+            settingsManager.savePinnedHomeRowCovers(true, quickCover, secondaryCover)
+        }
+    }
+
+    private suspend fun resolveCurrentLikesCoverUri(): String? {
+        val cached = try {
+            loadPlaylistTracksCache(musicStoragePath, "likes")
+                .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (cached != null) return cached
+        playerCoverUri?.takeIf { it.isNotBlank() && isCurrentTrackLiked }?.let { return it }
+        if (currentAccessToken.isBlank()) return null
+        val firstLikedId = likedTrackIds.firstOrNull()?.takeIf { it.isNotBlank() }
+        if (firstLikedId != null) {
+            try {
+                repository.getTracksDetails(listOf(firstLikedId)).result
+                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+                    ?.let { return it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {}
+        }
+        return try {
+            val uuid = repository.getLikesPlaylistUuid()
+            repository.getPlaylistWithTracksByUuid(uuid).second
+                .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun resolveCurrentHistoryCoverUri(): String? {
+        latestHistoryCoverUri?.takeIf(String::isNotBlank)?.let { return it }
+        val cached = try {
+            loadPlaylistTracksCache(musicStoragePath, "history")
+                .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (cached != null) return cached
+        if (currentAccessToken.isBlank()) return null
+        return try {
+            repository.getLatestHistoryCoverUri()?.takeIf(String::isNotBlank)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     val homeLayout: io.github.audiz.ui.HomeLayout get() = settingsManager.homeLayout
     fun saveHomeLayout(layout: io.github.audiz.ui.HomeLayout) = settingsManager.saveHomeLayout(layout)

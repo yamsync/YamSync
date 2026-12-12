@@ -319,12 +319,13 @@ fun App() {
             )
 
             val mainContent: @Composable () -> Unit = {
-                val loadedHeroCover = rememberCoverBitmap(playerState.coverUri, size = 600)
+                val effectiveHeroCoverUri = searchViewModel.pinnedHomeHeroCoverUri ?: playerState.coverUri
+                val loadedHeroCover = rememberCoverBitmap(effectiveHeroCoverUri, size = 600)
                 var displayedHeroCover by remember { mutableStateOf(loadedHeroCover) }
-                LaunchedEffect(loadedHeroCover, playerState.coverUri) {
+                LaunchedEffect(loadedHeroCover, effectiveHeroCoverUri) {
                     if (loadedHeroCover != null) {
                         displayedHeroCover = loadedHeroCover
-                    } else if (playerState.coverUri.isNullOrBlank()) {
+                    } else if (effectiveHeroCoverUri.isNullOrBlank()) {
                         displayedHeroCover = null
                     }
                 }
@@ -897,7 +898,10 @@ fun App() {
                     isLyricsTranslationEnabled = searchViewModel.isLyricsTranslationEnabled,
                     trackTitleMarqueeMode = searchViewModel.trackTitleMarqueeMode,
                     isHomeHeroBackdropEnabled = searchViewModel.isHomeHeroBackdropEnabled,
+                    isHomeHeroCoverPinned = searchViewModel.isHomeHeroCoverPinned,
+                    canPinHomeHeroCover = searchViewModel.isHomeHeroCoverPinned || !playerState.coverUri.isNullOrBlank(),
                     isHomeRowCoversEnabled = searchViewModel.isHomeRowCoversEnabled,
+                    isHomeRowCoversPinned = searchViewModel.isHomeRowCoversPinned,
                     homeLayout = searchViewModel.homeLayout,
                     homeFreshSourceKey = searchViewModel.homeFreshSourceKey,
                     homeFreshSources = searchViewModel.homeFreshSources(),
@@ -936,7 +940,11 @@ fun App() {
                     onToggleLyricsTranslation = searchViewModel::toggleLyricsTranslation,
                     onSaveTrackTitleMarqueeMode = searchViewModel::saveTrackTitleMarqueeMode,
                     onToggleHomeHeroBackdrop = searchViewModel::toggleHomeHeroBackdrop,
+                    onToggleHomeHeroCoverPinned = { pinned ->
+                        searchViewModel.toggleHomeHeroCoverPinned(pinned, playerState.coverUri)
+                    },
                     onToggleHomeRowCovers = searchViewModel::toggleHomeRowCovers,
+                    onToggleHomeRowCoversPinned = searchViewModel::toggleHomeRowCoversPinned,
                     onSaveHomeLayout = searchViewModel::saveHomeLayout,
                     onSaveHomeFreshSource = searchViewModel::saveHomeFreshSource,
                 )

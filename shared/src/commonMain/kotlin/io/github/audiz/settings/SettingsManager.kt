@@ -98,8 +98,28 @@ class SettingsManager(
     )
         private set
 
+    var pinnedHomeHeroCoverUri by mutableStateOf(
+        loadAppConfig(AppConfigKeys.HOME_HERO_PINNED_COVER)?.takeIf { it.isNotBlank() }
+    )
+        private set
+
     var isHomeRowCoversEnabled by mutableStateOf(
         loadAppConfig(AppConfigKeys.HOME_ROW_COVERS_ENABLED) != "false"
+    )
+        private set
+
+    var isHomeRowCoversPinned by mutableStateOf(
+        loadAppConfig(AppConfigKeys.HOME_ROW_COVERS_PINNED) == "true"
+    )
+        private set
+
+    var pinnedHomeQuickCoverUri by mutableStateOf(
+        loadAppConfig(AppConfigKeys.HOME_QUICK_PINNED_COVER)?.takeIf { it.isNotBlank() }
+    )
+        private set
+
+    var pinnedHomeSecondaryCoverUri by mutableStateOf(
+        loadAppConfig(AppConfigKeys.HOME_SECONDARY_PINNED_COVER)?.takeIf { it.isNotBlank() }
     )
         private set
 
@@ -210,9 +230,26 @@ class SettingsManager(
         saveAppConfig(AppConfigKeys.HOME_HERO_BACKDROP_ENABLED, enabled.toString())
     }
 
+    fun savePinnedHomeHeroCover(coverUri: String?) {
+        val normalized = coverUri?.takeIf { it.isNotBlank() }
+        pinnedHomeHeroCoverUri = normalized
+        saveAppConfig(AppConfigKeys.HOME_HERO_PINNED_COVER, normalized.orEmpty())
+    }
+
     fun toggleHomeRowCovers(enabled: Boolean) {
         isHomeRowCoversEnabled = enabled
         saveAppConfig(AppConfigKeys.HOME_ROW_COVERS_ENABLED, enabled.toString())
+    }
+
+    fun savePinnedHomeRowCovers(pinned: Boolean, quickCoverUri: String?, secondaryCoverUri: String?) {
+        val quick = quickCoverUri?.takeIf { pinned && it.isNotBlank() }
+        val secondary = secondaryCoverUri?.takeIf { pinned && it.isNotBlank() }
+        isHomeRowCoversPinned = pinned
+        pinnedHomeQuickCoverUri = quick
+        pinnedHomeSecondaryCoverUri = secondary
+        saveAppConfig(AppConfigKeys.HOME_ROW_COVERS_PINNED, pinned.toString())
+        saveAppConfig(AppConfigKeys.HOME_QUICK_PINNED_COVER, quick.orEmpty())
+        saveAppConfig(AppConfigKeys.HOME_SECONDARY_PINNED_COVER, secondary.orEmpty())
     }
 
     fun saveHomeLayout(layout: HomeLayout) {
