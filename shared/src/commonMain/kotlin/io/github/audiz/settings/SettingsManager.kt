@@ -56,8 +56,8 @@ class SettingsManager(
     var selectedQuality by mutableStateOf(loadAppConfig(AppConfigKeys.DOWNLOAD_QUALITY) ?: "1")
         private set
 
-    // 🎨 Тема (Dark, Light, System)
-    var appTheme by mutableStateOf(loadAppConfig(AppConfigKeys.APP_THEME) ?: "Dark")
+    // 🎨 Тема (System, Dark, Light)
+    var appTheme by mutableStateOf(loadAppConfig(AppConfigKeys.APP_THEME) ?: "System")
         private set
 
     var accentColor by mutableStateOf(loadAppConfig(AppConfigKeys.ACCENT_COLOR) ?: "purple")

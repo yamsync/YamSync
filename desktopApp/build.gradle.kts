@@ -53,6 +53,12 @@ compose.desktop {
             macOS {
                 iconFile.set(project.file("icon.png"))
                 bundleID = "io.github.audiz.yamsync"
+                infoPlist {
+                    extraKeysRawXml = """
+                        <key>NSRequiresAquaSystemAppearance</key>
+                        <false/>
+                    """.trimIndent()
+                }
             }
 
             appResourcesRootDir.set(project.file("src/jvmMain/resources"))

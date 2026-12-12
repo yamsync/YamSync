@@ -25,6 +25,11 @@ import kotlin.system.exitProcess
 private const val IPC_PORT = 48293
 
 fun main(args: Array<String>) {
+    if (System.getProperty("os.name")?.lowercase()?.contains("mac") == true &&
+        System.getProperty("apple.awt.application.appearance") == null
+    ) {
+        System.setProperty("apple.awt.application.appearance", "system")
+    }
     val initialLink = args.firstOrNull { it != "--watchdog" }
 
     if (args.contains("--watchdog") || System.getProperty("yamsync.watchdog") == "true") {
