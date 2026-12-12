@@ -203,6 +203,8 @@ jobs:
       - name: Build iOS Archive & Package IPA
         run: |
           chmod +x gradlew
+          ./gradlew :shared:compileKotlinIosArm64 --stacktrace
+          ./gradlew --stop
           mkdir -p build release-ios/Payload
           xcodebuild -project iosApp/iosApp.xcodeproj \
             -scheme iosApp \

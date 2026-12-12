@@ -18,6 +18,16 @@ kotlin {
         iosTarget.binaries.framework {
             baseName = "ComposeApp"
             isStatic = true
+            binaryOption("bundleId", "io.github.audiz.ComposeApp")
+            if (optimized) {
+                // Межпроцедурный анализ статических инициализаторов в K/N LTO строит гигантские BitSet
+                // для Compose Multiplatform и падает с Java heap OOM на 7 ГБ CI-раннерах.
+                linkTaskProvider.configure {
+                    toolOptions.freeCompilerArgs.add(
+                        "-Xdisable-phases=RemoveRedundantCallsToStaticInitializersPhase"
+                    )
+                }
+            }
         }
     }
 
