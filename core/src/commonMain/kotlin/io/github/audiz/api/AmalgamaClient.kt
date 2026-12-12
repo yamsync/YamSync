@@ -55,8 +55,8 @@ class AmalgamaClient(
         private const val BROWSER_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
 
         private val LINE_DIV_REGEX = Regex(
-            """<div\s+class="(original|translate)"[^>]*>(.*?)</div>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+            """<div\s+class="(original|translate)"[^>]*>([\s\S]*?)</div>""",
+            RegexOption.IGNORE_CASE,
         )
         private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
         private val NUMERIC_ENTITY_REGEX = Regex("""&#(\d+);""")

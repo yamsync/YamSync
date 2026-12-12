@@ -550,21 +550,23 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         if (allIds.isEmpty()) return@withContext richTracks.take(limit)
         val targetIds = allIds.take(limit)
         val byId = HashMap<String, FullTrackInfo>(richTracks.size * 2)
-        richTracks.forEach { t ->
-            byId[t.id] = t
-            byId.putIfAbsent(t.id.substringBefore(":"), t)
-        }
+        for (t in richTracks) indexTrackByFullAndRawId(byId, t)
         val missingIds = targetIds.filter { id ->
             id !in byId && id.substringBefore(":") !in byId
         }
         if (missingIds.isNotEmpty()) {
-            repository.getTracksDetails(missingIds).result.forEach { t ->
-                byId[t.id] = t
-                byId.putIfAbsent(t.id.substringBefore(":"), t)
+            for (t in repository.getTracksDetails(missingIds).result) {
+                indexTrackByFullAndRawId(byId, t)
             }
         }
         targetIds.mapNotNull { id -> byId[id] ?: byId[id.substringBefore(":")] }
             .ifEmpty { richTracks.take(limit) }
+    }
+
+    /** Индексирует трек по полному идентификатору и базовому ID до `:`, не перезаписывая первый вариант. */
+    private fun indexTrackByFullAndRawId(target: MutableMap<String, FullTrackInfo>, track: FullTrackInfo) {
+        target[track.id] = track
+        target.getOrPut(track.id.substringBefore(":")) { track }
     }
 
     val trackTitleMarqueeMode: io.github.audiz.ui.TrackTitleMarqueeMode
