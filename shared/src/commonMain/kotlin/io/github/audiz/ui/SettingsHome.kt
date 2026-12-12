@@ -104,16 +104,16 @@ internal fun HomeBackgroundsSettings(state: SettingsState, actions: SettingsActi
     Spacer(Modifier.height(4.dp))
     HomeSwitchRow(
         title = "Фон быстрого доступа и альбомов",
-        description = "Обложки на строках меню быстрого доступа, медиатеки и альбомов",
+        description = "Обложка из «Любимых» на блоке быстрого доступа и из истории на блоке медиатеки",
         checked = state.isHomeRowCoversEnabled,
         onCheckedChange = actions.onToggleHomeRowCovers,
     )
     HomePinCheckboxRow(
         title = "Сделать текущий фон основным",
         description = if (state.isHomeRowCoversPinned) {
-            "Для быстрого доступа закреплён фон из «Любимых» сразу на все пункты, для медиатеки — текущий из истории"
+            "Текущие обложки для быстрого доступа и медиатеки закреплены и не меняются"
         } else {
-            "Применить текущую обложку из «Любимых» фоном сразу для всего быстрого доступа и закрепить фон истории"
+            "Закрепить текущие обложки быстрого доступа и истории, чтобы они не менялись"
         },
         checked = state.isHomeRowCoversPinned,
         enabled = state.isHomeRowCoversEnabled,

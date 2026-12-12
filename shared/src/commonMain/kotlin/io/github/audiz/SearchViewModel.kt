@@ -449,7 +449,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
-    private suspend fun resolveCurrentLikesCoverUri(): String? {
+    internal suspend fun resolveCurrentLikesCoverUri(): String? {
         val cached = try {
             loadPlaylistTracksCache(musicStoragePath, "likes")
                 .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }

@@ -61,12 +61,9 @@ import androidx.compose.ui.unit.sp
 import io.github.audiz.DispatcherIO
 import io.github.audiz.SearchViewModel
 import io.github.audiz.TracksListOrigin
-import io.github.audiz.fileLastModifiedMs
 import io.github.audiz.isPlatformPickerSupported
 import io.github.audiz.launchDirectoryPicker
-import io.github.audiz.loadLocalCoverBytes
 import io.github.audiz.loadPlaylistTracksCache
-import io.github.audiz.scanDownloadedTrackPaths
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import io.github.audiz.models.ChartCollection
@@ -698,81 +695,34 @@ private fun QuickAccessSection(
     val isRowCoversPinned = viewModel.isHomeRowCoversPinned
     val pinnedQuickCoverUri = viewModel.pinnedHomeQuickCoverUri?.takeIf { it.isNotBlank() }
 
-    val downloadedCoverUri by produceState<String?>(initialValue = null, key1 = storagePath, key2 = isRowCoversPinned) {
-        if (isRowCoversPinned || storagePath.isBlank()) {
-            value = null
-            return@produceState
-        }
-        value = withContext(DispatcherIO) {
-            try {
-                val paths = scanDownloadedTrackPaths(storagePath)
-                    .sortedByDescending { fileLastModifiedMs(it) ?: 0L }
-                paths.take(20).firstNotNullOfOrNull { path ->
-                    val uri = "local:$path"
-                    if (loadLocalCoverBytes(uri) != null) uri else null
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }
-    }
-
-    val cachedLikesCoverUri by produceState<String?>(
+    val resolvedLikesCoverUri by produceState<String?>(
         initialValue = null,
         key1 = storagePath,
         key2 = likedCount,
         key3 = isRowCoversPinned,
     ) {
-        if (isRowCoversPinned || storagePath.isBlank()) {
+        if (isRowCoversPinned) {
             value = null
             return@produceState
         }
         value = withContext(DispatcherIO) {
-            try {
-                loadPlaylistTracksCache(storagePath, "likes")
-                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
+            viewModel.resolveCurrentLikesCoverUri()
         }
     }
-    val likesCoverUri = if (isRowCoversPinned) {
-        null
+    val quickCoverUri = if (isRowCoversPinned) {
+        pinnedQuickCoverUri
     } else {
-        cachedLikesCoverUri ?: viewModel.playerCoverUri?.takeIf { it.isNotBlank() && viewModel.isCurrentTrackLiked }
-    }
-
-    val collectionsCoverCandidates = remember(
-        viewModel.editorialNewReleases.size,
-        viewModel.editorialPlaylists.size,
-        viewModel.personalPlaylists.size,
-        viewModel.editorialCharts.size,
-    ) {
-        viewModel.editorialNewReleases.mapNotNull { it.coverUri?.takeIf(String::isNotBlank) }
-            .ifEmpty { viewModel.editorialPlaylists.mapNotNull { it.coverUri?.takeIf(String::isNotBlank) } }
-            .ifEmpty { viewModel.personalPlaylists.mapNotNull { it.playlist?.cover?.uri?.takeIf(String::isNotBlank) } }
-            .ifEmpty {
-                viewModel.editorialCharts.flatMap { it.tracks }
-                    .mapNotNull { it.track.coverUri?.takeIf(String::isNotBlank) }
-            }
-            .ifEmpty { viewModel.editorialCharts.mapNotNull { it.coverUri?.takeIf(String::isNotBlank) } }
-    }
-    val collectionsCoverUri = remember(collectionsCoverCandidates, isRowCoversPinned) {
-        if (isRowCoversPinned) null else collectionsCoverCandidates.randomOrNull()
+        resolvedLikesCoverUri
+            ?: viewModel.playerCoverUri?.takeIf { it.isNotBlank() && viewModel.isCurrentTrackLiked }
     }
 
     Column(modifier = modifier) {
         HomeSectionHeading("Быстрый доступ")
-        HomeListSurface(coverUri = if (isRowCoversPinned) pinnedQuickCoverUri else null) {
+        HomeListSurface(coverUri = quickCoverUri) {
             HomeNavigationRow(
                 title = "Скачанное",
                 icon = Icons.Filled.Download,
                 iconTint = homeIconTint(Color(0xFF8AC8AB)),
-                coverUri = if (isRowCoversPinned) null else downloadedCoverUri,
                 onClick = { viewModel.loadDownloadedTracksPlaylist() },
             )
             HomeListDivider()
@@ -780,7 +730,6 @@ private fun QuickAccessSection(
                 title = "Любимые",
                 icon = Icons.Filled.Favorite,
                 iconTint = homeIconTint(Color(0xFFE0A4B9)),
-                coverUri = likesCoverUri,
                 onClick = { viewModel.loadLikesPlaylist() },
             )
             HomeListDivider()
@@ -788,7 +737,6 @@ private fun QuickAccessSection(
                 title = "Подборки и чарты",
                 icon = Icons.Filled.Layers,
                 iconTint = homeIconTint(Color(0xFFC3AEDB)),
-                coverUri = collectionsCoverUri,
                 onClick = onOpenCollections,
             )
         }
