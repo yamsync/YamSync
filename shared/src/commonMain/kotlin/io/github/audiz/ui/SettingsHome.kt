@@ -2,7 +2,10 @@ package io.github.audiz.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalPointerSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -18,13 +21,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -152,89 +157,118 @@ internal fun HomeSectionsSettings(state: SettingsState, actions: SettingsActions
             }
         )
     }
+    var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val density = LocalDensity.current
     val elevationPx = with(density) { 6.dp.toPx() }
     val colors = MaterialTheme.colorScheme
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { containerCoords = it }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val section = reorderState.findSectionAtTitle(down.position) ?: return@awaitEachGesture
+                    val drag = awaitVerticalPointerSlopOrCancellation(down.id, down.type) { change, _ ->
+                        change.consume()
+                    } ?: return@awaitEachGesture
+                    reorderState.startDrag(section, down.position.y)
+                    try {
+                        reorderState.dragTo(drag.position.y, latestLayout.entries)
+                        verticalDrag(drag.id) { change ->
+                            change.consume()
+                            reorderState.dragTo(change.position.y, latestLayout.entries)
+                        }
+                    } finally {
+                        reorderState.finishDrag()
+                    }
+                }
+            }
+    ) {
         layout.entries.forEachIndexed { index, entry ->
             key(entry.section) {
                 val isDragging = reorderState.draggedSection == entry.section
-                Row(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .onGloballyPositioned { coords ->
-                            reorderState.updateBounds(
-                                section = entry.section,
-                                topY = coords.positionInParent().y,
-                                height = coords.size.height.toFloat(),
-                            )
-                        }
                         .zIndex(if (isDragging) 1f else 0f)
-                        .graphicsLayer {
-                            if (isDragging) {
-                                translationY = reorderState.dragOffsetY
-                                scaleX = 1.015f
-                                scaleY = 1.015f
-                                shadowElevation = elevationPx
+                        .onGloballyPositioned { coords ->
+                            val outer = containerCoords ?: return@onGloballyPositioned
+                            if (outer.isAttached && coords.isAttached) {
+                                val rect = outer.localBoundingBoxOf(coords, clipBounds = false)
+                                reorderState.updateRowBounds(entry.section, rect.top, rect.height)
                             }
                         }
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            if (isDragging) colors.surfaceContainerHigh else Color.Transparent
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Switch(
-                        checked = entry.visible,
-                        onCheckedChange = { actions.onSaveHomeLayout(layout.withVisible(entry.section, it)) },
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                    )
-                    Column(
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .pointerInput(entry.section) {
-                                detectVerticalDragGestures(
-                                    onDragStart = { reorderState.startDrag(entry.section) },
-                                    onDragEnd = { reorderState.finishDrag() },
-                                    onDragCancel = { reorderState.finishDrag() },
-                                    onVerticalDrag = { change, dragAmount ->
-                                        change.consume()
-                                        reorderState.dragBy(dragAmount, latestLayout.entries)
-                                    },
-                                )
-                            },
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationY = reorderState.dragOffsetY
+                                    scaleX = 1.015f
+                                    scaleY = 1.015f
+                                    shadowElevation = elevationPx
+                                }
+                            }
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isDragging) colors.surfaceContainerHigh else Color.Transparent
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            entry.section.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (isDragging) colors.primary else colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Switch(
+                            checked = entry.visible,
+                            onCheckedChange = { actions.onSaveHomeLayout(layout.withVisible(entry.section, it)) },
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                         )
-                        Text(
-                            entry.section.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .onGloballyPositioned { coords ->
+                                    if (reorderState.draggedSection == null) {
+                                        val outer = containerCoords ?: return@onGloballyPositioned
+                                        if (outer.isAttached && coords.isAttached) {
+                                            reorderState.updateTitleBounds(
+                                                entry.section,
+                                                outer.localBoundingBoxOf(coords, clipBounds = false),
+                                            )
+                                        }
+                                    }
+                                },
+                        ) {
+                            Text(
+                                entry.section.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isDragging) colors.primary else colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                entry.section.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        CompactMoveIconButton(
+                            icon = Icons.Filled.ArrowUpward,
+                            contentDescription = "Выше",
+                            enabled = index > 0,
+                            onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, -1)) },
+                        )
+                        CompactMoveIconButton(
+                            icon = Icons.Filled.ArrowDownward,
+                            contentDescription = "Ниже",
+                            enabled = index < layout.entries.lastIndex,
+                            onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, 1)) },
                         )
                     }
-                    CompactMoveIconButton(
-                        icon = Icons.Filled.ArrowUpward,
-                        contentDescription = "Выше",
-                        enabled = index > 0,
-                        onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, -1)) },
-                    )
-                    CompactMoveIconButton(
-                        icon = Icons.Filled.ArrowDownward,
-                        contentDescription = "Ниже",
-                        enabled = index < layout.entries.lastIndex,
-                        onClick = { actions.onSaveHomeLayout(layout.moved(entry.section, 1)) },
-                    )
                 }
             }
         }
@@ -275,15 +309,24 @@ private class HomeSectionReorderState(
 
     private val tops = HashMap<HomeSection, Float>()
     private val heights = HashMap<HomeSection, Float>()
+    private val titleBounds = HashMap<HomeSection, Rect>()
+    private var grabOffsetY = 0f
 
-    fun updateBounds(section: HomeSection, topY: Float, height: Float) {
-        if (draggedSection != section) {
-            tops[section] = topY
-        }
+    fun updateRowBounds(section: HomeSection, topY: Float, height: Float) {
+        tops[section] = topY
         heights[section] = height
     }
 
-    fun startDrag(section: HomeSection) {
+    fun updateTitleBounds(section: HomeSection, rect: Rect) {
+        titleBounds[section] = rect
+    }
+
+    fun findSectionAtTitle(position: Offset): HomeSection? =
+        titleBounds.entries.firstOrNull { (_, rect) -> rect.contains(position) }?.key
+
+    fun startDrag(section: HomeSection, pointerY: Float) {
+        val top = tops[section] ?: 0f
+        grabOffsetY = pointerY - top
         draggedSection = section
         dragOffsetY = 0f
     }
@@ -293,9 +336,9 @@ private class HomeSectionReorderState(
         dragOffsetY = 0f
     }
 
-    fun dragBy(deltaY: Float, entries: List<HomeSectionEntry>) {
+    fun dragTo(pointerY: Float, entries: List<HomeSectionEntry>) {
         val current = draggedSection ?: return
-        dragOffsetY += deltaY
+        val targetTop = pointerY - grabOffsetY
         val working = entries.toMutableList()
         var index = working.indexOfFirst { it.section == current }
         if (index < 0) return
@@ -303,7 +346,7 @@ private class HomeSectionReorderState(
         while (true) {
             val curTop = tops[current] ?: break
             val curHeight = heights[current] ?: break
-            val curCenter = curTop + curHeight / 2f + dragOffsetY
+            val curCenter = targetTop + curHeight / 2f
 
             if (index < working.lastIndex) {
                 val next = working[index + 1].section
@@ -312,7 +355,6 @@ private class HomeSectionReorderState(
                 if (nextTop != null && nextHeight != null && curCenter > nextTop + nextHeight / 2f) {
                     tops[next] = curTop
                     tops[current] = curTop + nextHeight
-                    dragOffsetY -= nextHeight
                     working.add(index + 1, working.removeAt(index))
                     onMove(current, 1)
                     index++
@@ -326,7 +368,6 @@ private class HomeSectionReorderState(
                 if (prevTop != null && prevHeight != null && curCenter < prevTop + prevHeight / 2f) {
                     tops[current] = prevTop
                     tops[prev] = prevTop + curHeight
-                    dragOffsetY += prevHeight
                     working.add(index - 1, working.removeAt(index))
                     onMove(current, -1)
                     index--
@@ -335,6 +376,8 @@ private class HomeSectionReorderState(
             }
             break
         }
+        val finalTop = tops[current] ?: targetTop
+        dragOffsetY = targetTop - finalTop
     }
 }
 
