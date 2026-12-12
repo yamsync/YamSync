@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,12 +38,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.audiz.models.ArtistYandexProfile
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.models.TrackChartEntrySummary
 import io.github.audiz.models.TrackExtendedInfo
+import io.github.audiz.models.TrackVideoSummary
 import io.github.audiz.models.TrackWikiSummary
 import io.github.audiz.player.PlayerUiState
+import io.github.audiz.ui.playlists.formatTrackPlural
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -308,30 +314,54 @@ internal fun TrackInfoDialog(
                             )
                         }
 
+                        // Описание трека/выпуска из Яндекса
+                        val trackDesc = current?.trackDescription?.takeIf { it != wiki?.extract }
+                        if (trackDesc != null) {
+                            InfoSectionCard(title = "Описание от Яндекса") {
+                                Text(
+                                    text = trackDesc,
+                                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f),
+                                )
+                            }
+                        }
+
                         // Секция релиза
                         if (current != null) {
                             val releaseItems = buildList<Pair<String, String>> {
                                 current.albumTitle?.let { title ->
-                                    val pos = current.trackPosition?.let { idx ->
-                                        val total = current.albumTrackCount?.let { "/$it" }.orEmpty()
-                                        " (#$idx$total)"
-                                    }.orEmpty()
-                                    add("Альбом" to "$title$pos")
+                                    add("Альбом" to "$title${formatTrackPosition(current)}")
                                 }
+                                formatAlbumType(current.albumType)?.let { add("Тип" to it) }
                                 val dateStr = current.releaseDate ?: current.albumYear?.toString()
                                 if (!dateStr.isNullOrBlank()) add("Релиз" to dateStr)
+                                current.albumLikesCount?.takeIf { it > 0 }?.let { likes ->
+                                    add("Лайки альбома" to formatCompactCount(likes))
+                                }
+                                current.chartPositions.forEach { entry ->
+                                    add("Чарт · ${entry.chartTitle}" to formatChartPosition(entry))
+                                }
                                 current.genre?.let { genre ->
                                     add("Жанр" to genre.replaceFirstChar { it.uppercase() })
                                 }
                                 if (current.labels.isNotEmpty()) {
                                     add("Лейбл" to current.labels.joinToString(", "))
                                 }
+                                current.lyricist?.let { add("Слова" to it) }
+                                current.composer?.let { add("Музыка" to it) }
+                                formatLyricsAvailability(current)?.let { add("Текст" to it) }
+                                if (current.trackSource.equals("OWN_REPLACED_TO_UGC", ignoreCase = true)) {
+                                    add("Источник" to "Загружен пользователем (UGC)")
+                                }
+                                if (current.disclaimers.isNotEmpty()) {
+                                    add("Пометки" to current.disclaimers.joinToString(", "))
+                                }
                                 if (current.playlists.isNotEmpty()) {
                                     add("В плейлистах" to current.playlists.joinToString(", "))
                                 }
                             }
 
-                            if (releaseItems.isNotEmpty()) {
+                            if (releaseItems.isNotEmpty() || current.otherAlbums.isNotEmpty()) {
                                 InfoSectionCard(title = "Релиз") {
                                     val albumId = current.albumId
                                     val albumTitle = current.albumTitle
@@ -352,7 +382,54 @@ internal fun TrackInfoDialog(
                                             } else null,
                                         )
                                     }
+                                    if (current.otherAlbums.isNotEmpty()) {
+                                        Text(
+                                            text = "Другие издания",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            current.otherAlbums.forEach { album ->
+                                                val meta = listOfNotNull(
+                                                    album.year?.toString(),
+                                                    formatAlbumType(album.type),
+                                                ).joinToString(" · ").takeIf { it.isNotBlank() }
+                                                val chipLabel = if (meta != null) "${album.title} ($meta)" else album.title
+                                                TrackActionChip(
+                                                    label = chipLabel,
+                                                    icon = Icons.Filled.Album,
+                                                    onClick = onOpenAlbum?.let { open ->
+                                                        {
+                                                            onDismiss()
+                                                            open(album.id, album.title)
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
+                            }
+
+                            // Статистика и ссылки главного артиста на Яндексе
+                            val profile = current.artistProfile?.takeIf { it.hasAnyInfo }
+                            if (profile != null) {
+                                ArtistYandexSectionCard(
+                                    profile = profile,
+                                    onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } },
+                                )
+                            }
+
+                            // Видео и клипы
+                            if (current.videos.isNotEmpty()) {
+                                TrackVideosSectionCard(
+                                    videos = current.videos,
+                                    onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } },
+                                )
                             }
 
                             // Технические данные
@@ -396,45 +473,22 @@ internal fun TrackInfoDialog(
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         current.similarArtists.forEach { artist ->
-                                            val canOpen = onOpenArtist != null
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                modifier = if (canOpen) {
-                                                    Modifier
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .clickable {
-                                                            onDismiss()
-                                                            onOpenArtist.invoke(
-                                                                FullArtistInfo(
-                                                                    id = artist.id,
-                                                                    name = artist.name,
-                                                                    available = true,
-                                                                )
+                                            TrackActionChip(
+                                                label = artist.name,
+                                                icon = Icons.Filled.Person,
+                                                onClick = onOpenArtist?.let { open ->
+                                                    {
+                                                        onDismiss()
+                                                        open(
+                                                            FullArtistInfo(
+                                                                id = artist.id,
+                                                                name = artist.name,
+                                                                available = true,
                                                             )
-                                                        }
-                                                        .pointerHoverIcon(PointerIcon.Hand)
-                                                } else Modifier,
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.Person,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(13.dp),
-                                                    )
-                                                    Text(
-                                                        text = artist.name,
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
+                                                        )
+                                                    }
+                                                },
+                                            )
                                         }
                                     }
                                 }
@@ -795,4 +849,150 @@ private fun InfoKeyValueRow(
             modifier = Modifier.weight(1f),
         )
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ArtistYandexSectionCard(
+    profile: ArtistYandexProfile,
+    onOpenUrl: (String) -> Unit,
+) {
+    val rows = buildList<Pair<String, String>> {
+        profile.likesCount?.takeIf { it > 0 }?.let { likes ->
+            add("Лайки артиста" to formatCompactCount(likes))
+        }
+        profile.monthListeners?.takeIf { it > 0L }?.let { listeners ->
+            val delta = profile.monthListenersDelta?.takeIf { it != 0L }?.let { d ->
+                val sign = if (d > 0L) "+" else "−"
+                " ($sign${formatCompactCount(abs(d))})"
+            }.orEmpty()
+            add("Слушателей/мес" to "${formatCompactCount(listeners)}$delta")
+        }
+        val catalogParts = buildList {
+            profile.tracksCount?.takeIf { it > 0 }?.let { add(formatTrackPlural(it)) }
+            profile.albumsCount?.takeIf { it > 0 }?.let { add("$it альб.") }
+        }
+        if (catalogParts.isNotEmpty()) {
+            add("В каталоге" to catalogParts.joinToString(" · "))
+        }
+        if (profile.genres.isNotEmpty()) {
+            add("Жанры" to profile.genres.joinToString(", ") { g -> g.replaceFirstChar { it.uppercase() } })
+        }
+    }
+
+    InfoSectionCard(title = "На Яндексе · ${profile.name}") {
+        rows.forEach { (label, value) ->
+            InfoKeyValueRow(label = label, value = value)
+        }
+        if (profile.links.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = if (rows.isNotEmpty()) Modifier.padding(top = 2.dp) else Modifier,
+            ) {
+                profile.links.forEach { link ->
+                    TrackActionChip(
+                        label = link.title,
+                        icon = Icons.AutoMirrored.Filled.OpenInNew,
+                        onClick = { onOpenUrl(link.url) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TrackVideosSectionCard(
+    videos: List<TrackVideoSummary>,
+    onOpenUrl: (String) -> Unit,
+) {
+    InfoSectionCard(title = "Видео и клипы") {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            videos.forEach { video ->
+                val label = video.provider?.takeIf { !video.title.contains(it, ignoreCase = true) }
+                    ?.let { "${video.title} ($it)" }
+                    ?: video.title
+                TrackActionChip(
+                    label = label,
+                    icon = Icons.Filled.PlayCircleOutline,
+                    onClick = { onOpenUrl(video.url) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackActionChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: (() -> Unit)?,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier = if (onClick != null) {
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onClick)
+                .pointerHoverIcon(PointerIcon.Hand)
+        } else Modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun formatTrackPosition(info: TrackExtendedInfo): String {
+    val idx = info.trackPosition ?: return ""
+    val total = info.albumTrackCount?.let { "/$it" }.orEmpty()
+    val disc = info.discNumber?.takeIf { it > 1 }?.let { "диск $it, " }.orEmpty()
+    return " ($disc#$idx$total)"
+}
+
+private fun formatAlbumType(type: String?): String? = when (type?.lowercase()) {
+    "single" -> "Сингл"
+    "compilation" -> "Сборник"
+    "podcast" -> "Подкаст"
+    "audiobook" -> "Аудиокнига"
+    "album" -> "Альбом"
+    else -> null
+}
+
+private fun formatChartPosition(entry: TrackChartEntrySummary): String {
+    val shiftStr = when {
+        entry.shift > 0 -> " (+${entry.shift})"
+        entry.shift < 0 -> " (−${abs(entry.shift)})"
+        else -> ""
+    }
+    val listenersStr = entry.listeners?.takeIf { it > 0L }?.let { " · ${formatCompactCount(it)} слуш." }.orEmpty()
+    return "#${entry.position}$shiftStr$listenersStr"
+}
+
+private fun formatLyricsAvailability(info: TrackExtendedInfo): String? = when {
+    info.hasSyncedLyrics == true -> "Синхронизированный (LRC)"
+    info.lyricsAvailable == true -> "Есть на Яндексе"
+    info.lyricsAvailable == false -> "Нет на Яндексе"
+    else -> null
 }

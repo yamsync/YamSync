@@ -22,6 +22,7 @@ import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.LrcParser
 import io.github.audiz.models.LyricsSource
+import io.github.audiz.models.TrackChartEntrySummary
 import io.github.audiz.models.TrackExtendedInfo
 import io.github.audiz.models.TrackLyrics
 import io.github.audiz.models.ThematicWavePreset
@@ -2705,19 +2706,22 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         val cleanTitle = state.trackTitle.trim()
         val allowTranslation = isLyricsTranslationEnabled
         val cacheKey = "${state.trackId.orEmpty()}|$cleanTitle|${state.artistName}|tr=$allowTranslation"
+        val trackInfo = playerActionTrack()
+        val localAudioPath = resolveLocalAudioPathForLyrics(state.trackId, trackInfo, state.artistName, cleanTitle)
+        val yandexId = trackInfo?.realId?.takeIf { !isLocalTrackId(it) }
+            ?: state.trackId?.takeIf { !isLocalTrackId(it) }
+        val chartPositionsSnapshot = collectTrackChartPositions(yandexId)
+
         if (!forceRefresh) {
             trackInfoCache[cacheKey]?.let { cached ->
                 return cached.copy(
                     bitrate = state.bitrate ?: cached.bitrate,
                     durationMs = state.durationMs.takeIf { it > 0L } ?: cached.durationMs,
+                    chartPositions = cached.chartPositions.ifEmpty { chartPositionsSnapshot },
                 )
             }
         }
 
-        val trackInfo = playerActionTrack()
-        val localAudioPath = resolveLocalAudioPathForLyrics(state.trackId, trackInfo, state.artistName, cleanTitle)
-        val yandexId = trackInfo?.realId?.takeIf { !isLocalTrackId(it) }
-            ?: state.trackId?.takeIf { !isLocalTrackId(it) }
         val playlistsSnapshot = collectTrackPlaylistNames(trackInfo, state.trackId, localAudioPath)
         val artistsList = state.trackArtists.ifEmpty { trackInfo?.artists.orEmpty() }
 
@@ -2743,6 +2747,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             albumYear = info.albumYear ?: albumFallback?.year,
             genre = info.genre ?: albumFallback?.genre?.takeIf { it.isNotBlank() },
             albumTrackCount = info.albumTrackCount ?: albumFallback?.trackCount?.takeIf { it > 0 },
+            chartPositions = chartPositionsSnapshot,
         )
 
         if (trackInfoCache.size >= 64) {
@@ -2750,6 +2755,24 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
         trackInfoCache[cacheKey] = enriched
         return enriched
+    }
+
+    private fun collectTrackChartPositions(yandexTrackId: String?): List<TrackChartEntrySummary> {
+        val cleanId = yandexTrackId?.substringBefore(":")?.takeIf { it.isNotBlank() } ?: return emptyList()
+        return editorialCharts.mapNotNull { collection ->
+            val entry = collection.tracks.firstOrNull {
+                val entryId = it.track.realId?.takeIf(String::isNotBlank) ?: it.track.id
+                entryId.substringBefore(":") == cleanId
+            } ?: return@mapNotNull null
+            val chart = entry.chart ?: return@mapNotNull null
+            if (chart.position <= 0) return@mapNotNull null
+            TrackChartEntrySummary(
+                chartTitle = collection.title.ifBlank { "Чарт" },
+                position = chart.position,
+                shift = chart.shift,
+                listeners = chart.listeners?.takeIf { it > 0L },
+            )
+        }
     }
 
     private fun collectTrackPlaylistNames(

@@ -35,12 +35,14 @@ import androidx.compose.ui.unit.dp
 import io.github.audiz.models.FullTrackInfo
 
 /** 1 234 → «1,2 тыс.», 2 811 657 → «2,8 млн». */
-internal fun formatCompactCount(value: Int): String = when {
-    value >= 1_000_000 -> "${value / 1_000_000},${(value % 1_000_000) / 100_000} млн"
-    value >= 10_000 -> "${value / 1_000} тыс."
-    value >= 1_000 -> "${value / 1_000},${(value % 1_000) / 100} тыс."
+internal fun formatCompactCount(value: Long): String = when {
+    value >= 1_000_000L -> "${value / 1_000_000L},${(value % 1_000_000L) / 100_000L} млн"
+    value >= 10_000L -> "${value / 1_000L} тыс."
+    value >= 1_000L -> "${value / 1_000L},${(value % 1_000L) / 100L} тыс."
     else -> value.toString()
 }
+
+internal fun formatCompactCount(value: Int): String = formatCompactCount(value.toLong())
 
 @Composable
 internal fun searchTypeColor(type: String): Color {

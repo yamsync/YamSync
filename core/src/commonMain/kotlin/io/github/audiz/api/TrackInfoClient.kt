@@ -1,13 +1,17 @@
 package io.github.audiz.api
 
 import io.github.audiz.core.CoreLogger
+import io.github.audiz.models.ArtistExternalLink
+import io.github.audiz.models.ArtistYandexProfile
 import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LrcParser
 import io.github.audiz.models.SimilarArtistSummary
+import io.github.audiz.models.TrackAlbumSummary
 import io.github.audiz.models.TrackExtendedInfo
 import io.github.audiz.models.TrackR128Info
+import io.github.audiz.models.TrackVideoSummary
 import io.github.audiz.models.TrackWikiSummary
 import io.github.audiz.models.WikiSubject
 import io.ktor.client.request.*
@@ -19,6 +23,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -68,6 +74,14 @@ class TrackInfoClient(
             } else null
         }
 
+        val yandexSupplementDeferred = async {
+            if (cleanYandexId != null && context.getAuthHeader() != null) {
+                withTimeoutOrNull(YANDEX_EXTRA_TIMEOUT_MS) {
+                    fetchYandexTrackSupplement(cleanYandexId)
+                }
+            } else null
+        }
+
         val yandexArtistBriefDeferred = async {
             if (primaryArtistId != null && context.getAuthHeader() != null) {
                 fetchYandexArtistBriefInfo(primaryArtistId, primaryArtistName)
@@ -97,9 +111,19 @@ class TrackInfoClient(
         }
 
         val yandexTrack = yandexTrackDeferred.await()
+        val albumDetailsDeferred = async {
+            val albumId = yandexTrack?.albumId
+            if (albumId != null && yandexTrack.albumLikesCount == null && context.getAuthHeader() != null) {
+                withTimeoutOrNull(YANDEX_EXTRA_TIMEOUT_MS) {
+                    fetchYandexAlbumMeta(albumId)
+                }
+            } else null
+        }
+        val yandexSupplement = yandexSupplementDeferred.await()
         val yandexArtistBrief = yandexArtistBriefDeferred.await()
         val yandexArtistBio = yandexArtistBrief?.description
         val similarTracks = similarTracksDeferred.await()
+        val albumDetails = albumDetailsDeferred.await()
         val songWiki = songWikiDeferred.await()
 
         // Приоритет справки:
@@ -152,12 +176,22 @@ class TrackInfoClient(
             albumId = yandexTrack?.albumId,
             albumTitle = yandexTrack?.albumTitle,
             albumYear = yandexTrack?.albumYear,
-            releaseDate = yandexTrack?.releaseDate,
-            genre = yandexTrack?.genre,
+            albumType = yandexTrack?.albumType ?: albumDetails?.type,
+            albumLikesCount = yandexTrack?.albumLikesCount ?: albumDetails?.likesCount,
+            releaseDate = yandexTrack?.releaseDate ?: albumDetails?.releaseDate,
+            genre = yandexTrack?.genre ?: albumDetails?.genre,
             trackPosition = yandexTrack?.trackPosition,
+            discNumber = yandexTrack?.discNumber,
             albumTrackCount = yandexTrack?.albumTrackCount,
-            labels = yandexTrack?.labels.orEmpty(),
+            otherAlbums = yandexTrack?.otherAlbums.orEmpty(),
+            labels = (yandexTrack?.labels.orEmpty().ifEmpty { albumDetails?.labels.orEmpty() }),
             isExplicit = yandexTrack?.isExplicit == true,
+            lyricsAvailable = yandexTrack?.lyricsAvailable ?: yandexSupplement?.hasLyrics,
+            hasSyncedLyrics = yandexTrack?.hasSyncedLyrics ?: yandexSupplement?.hasSyncedLyrics,
+            trackSource = yandexTrack?.trackSource,
+            disclaimers = yandexTrack?.disclaimers.orEmpty(),
+            lyricist = yandexTrack?.lyricist,
+            composer = yandexTrack?.composer,
             durationMs = yandexTrack?.durationMs?.takeIf { it > 0L } ?: durationMs,
             bitrate = bitrate,
             fileSizeBytes = yandexTrack?.fileSizeBytes,
@@ -165,12 +199,15 @@ class TrackInfoClient(
             localFilePath = localFilePath,
             playlists = playlists,
             wikiSummary = finalWiki,
+            trackDescription = yandexSupplement?.description,
+            videos = yandexSupplement?.videos.orEmpty(),
+            artistProfile = yandexArtistBrief?.profile,
             similarTracks = similarTracks,
             similarArtists = yandexArtistBrief?.similarArtists.orEmpty(),
         )
     }
 
-    private data class ParsedYandexTrackMeta(
+    data class ParsedYandexTrackMeta(
         val title: String? = null,
         val version: String? = null,
         val artists: List<FullArtistInfo> = emptyList(),
@@ -178,15 +215,46 @@ class TrackInfoClient(
         val albumId: Long? = null,
         val albumTitle: String? = null,
         val albumYear: Int? = null,
+        val albumType: String? = null,
+        val albumLikesCount: Int? = null,
         val releaseDate: String? = null,
         val genre: String? = null,
         val trackPosition: Int? = null,
+        val discNumber: Int? = null,
         val albumTrackCount: Int? = null,
+        val otherAlbums: List<TrackAlbumSummary> = emptyList(),
         val labels: List<String> = emptyList(),
         val isExplicit: Boolean = false,
+        val lyricsAvailable: Boolean? = null,
+        val hasSyncedLyrics: Boolean? = null,
+        val trackSource: String? = null,
+        val disclaimers: List<String> = emptyList(),
+        val lyricist: String? = null,
+        val composer: String? = null,
         val durationMs: Long = 0L,
         val fileSizeBytes: Long? = null,
         val r128: TrackR128Info? = null,
+    )
+
+    internal data class ParsedAlbumMeta(
+        val likesCount: Int? = null,
+        val type: String? = null,
+        val releaseDate: String? = null,
+        val genre: String? = null,
+        val labels: List<String> = emptyList(),
+    )
+
+    data class ParsedTrackSupplement(
+        val description: String? = null,
+        val videos: List<TrackVideoSummary> = emptyList(),
+        val hasLyrics: Boolean? = null,
+        val hasSyncedLyrics: Boolean? = null,
+    )
+
+    data class ParsedArtistBriefInfo(
+        val description: TrackWikiSummary? = null,
+        val similarArtists: List<SimilarArtistSummary> = emptyList(),
+        val profile: ArtistYandexProfile? = null,
     )
 
     private suspend fun fetchYandexTrackJson(trackId: String): ParsedYandexTrackMeta? {
@@ -197,54 +265,8 @@ class TrackInfoClient(
             if (response.status != HttpStatusCode.OK) return null
             val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
             val resultArray = root["result"] as? JsonArray ?: return null
-            val trackObj = resultArray.firstOrNull()?.jsonObject ?: return null
-
-            val artists = (trackObj["artists"] as? JsonArray).orEmpty().mapNotNull { elem ->
-                val obj = elem as? JsonObject ?: return@mapNotNull null
-                val name = obj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val id = obj["id"]?.jsonPrimitive?.longOrNull ?: 0L
-                FullArtistInfo(id = id, name = name, available = true)
-            }
-
-            val firstAlbum = (trackObj["albums"] as? JsonArray)?.firstOrNull() as? JsonObject
-            val labelsFromAlbum = (firstAlbum?.get("labels") as? JsonArray).orEmpty().mapNotNull { elem ->
-                when (elem) {
-                    is JsonObject -> elem["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
-                    else -> elem.jsonPrimitive.content.trim().takeIf { it.isNotBlank() }
-                }
-            }
-            val majorName = (trackObj["major"] as? JsonObject)
-                ?.get("name")?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
-            val labels = (labelsFromAlbum + listOfNotNull(majorName)).distinct()
-
-            val r128Obj = trackObj["r128"] as? JsonObject
-            val r128 = if (r128Obj != null) {
-                val i = r128Obj["i"]?.jsonPrimitive?.doubleOrNull
-                val tp = r128Obj["tp"]?.jsonPrimitive?.doubleOrNull
-                if (i != null && tp != null) TrackR128Info(i, tp) else null
-            } else null
-
-            val contentWarning = trackObj["contentWarning"]?.jsonPrimitive?.content.orEmpty()
-            val trackPosObj = firstAlbum?.get("trackPosition") as? JsonObject
-
-            ParsedYandexTrackMeta(
-                title = trackObj["title"]?.jsonPrimitive?.content,
-                version = trackObj["version"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() },
-                artists = artists,
-                coverUri = trackObj["coverUri"]?.jsonPrimitive?.content,
-                albumId = firstAlbum?.get("id")?.jsonPrimitive?.longOrNull,
-                albumTitle = firstAlbum?.get("title")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
-                albumYear = firstAlbum?.get("year")?.jsonPrimitive?.intOrNull,
-                releaseDate = firstAlbum?.get("releaseDate")?.jsonPrimitive?.content?.substringBefore("T")?.takeIf { it.isNotBlank() },
-                genre = firstAlbum?.get("genre")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
-                trackPosition = trackPosObj?.get("index")?.jsonPrimitive?.intOrNull,
-                albumTrackCount = firstAlbum?.get("trackCount")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 },
-                labels = labels,
-                isExplicit = contentWarning.equals("explicit", ignoreCase = true),
-                durationMs = trackObj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
-                fileSizeBytes = trackObj["fileSize"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L },
-                r128 = r128,
-            )
+            val trackObj = resultArray.firstOrNull() as? JsonObject ?: return null
+            parseYandexTrackMeta(trackObj)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -253,10 +275,45 @@ class TrackInfoClient(
         }
     }
 
-    private data class ParsedArtistBriefInfo(
-        val description: TrackWikiSummary? = null,
-        val similarArtists: List<SimilarArtistSummary> = emptyList(),
-    )
+    private suspend fun fetchYandexAlbumMeta(albumId: Long): ParsedAlbumMeta? {
+        return try {
+            val response: HttpResponse = client.get("https://api.music.yandex.ru/albums/$albumId") {
+                applyAuthHeaders()
+            }
+            if (response.status != HttpStatusCode.OK) return null
+            val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val resultObj = root["result"] as? JsonObject ?: return null
+            ParsedAlbumMeta(
+                likesCount = resultObj.intOrNull("likesCount")?.takeIf { it > 0 },
+                type = resultObj.nonBlankString("type"),
+                releaseDate = resultObj.nonBlankString("releaseDate")?.substringBefore("T")?.takeIf { it.isNotBlank() },
+                genre = resultObj.nonBlankString("genre"),
+                labels = parseLabelsArray(resultObj["labels"] as? JsonArray),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreLogger.d("TrackInfoClient", "Не удалось загрузить метаданные альбома $albumId: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun fetchYandexTrackSupplement(trackId: String): ParsedTrackSupplement? {
+        return try {
+            val response: HttpResponse = client.get("${ApiUrls.TRACKS_URL}/$trackId/supplement") {
+                applyAuthHeaders()
+            }
+            if (response.status != HttpStatusCode.OK) return null
+            val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val resultObj = root["result"] as? JsonObject ?: return null
+            parseYandexTrackSupplement(resultObj)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreLogger.d("TrackInfoClient", "Не удалось загрузить supplement трека ($trackId): ${e.message}")
+            null
+        }
+    }
 
     private suspend fun fetchYandexArtistBriefInfo(artistId: Long, artistName: String): ParsedArtistBriefInfo? {
         return try {
@@ -266,30 +323,7 @@ class TrackInfoClient(
             if (response.status != HttpStatusCode.OK) return null
             val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
             val resultObj = root["result"] as? JsonObject ?: return null
-
-            val artistObj = resultObj["artist"] as? JsonObject
-            val descObj = artistObj?.get("description") as? JsonObject
-            val text = descObj?.get("text")?.jsonPrimitive?.content?.trim()?.takeIf { it.length >= 40 }
-            val uri = descObj?.get("uri")?.jsonPrimitive?.content?.trim()?.takeIf { it.startsWith("http") }
-            val description = if (text != null) {
-                TrackWikiSummary(
-                    title = artistObj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: artistName,
-                    extract = text,
-                    sourceUrl = uri,
-                    sourceName = if (uri?.contains("wikipedia", ignoreCase = true) == true) "Яндекс / Википедия" else "Яндекс Музыка",
-                    subject = WikiSubject.ARTIST,
-                )
-            } else null
-
-            val similarArtists = (resultObj["similarArtists"] as? JsonArray).orEmpty().mapNotNull { elem ->
-                val obj = elem as? JsonObject ?: return@mapNotNull null
-                val id = obj["id"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L } ?: return@mapNotNull null
-                val name = obj["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val coverUri = (obj["cover"] as? JsonObject)?.get("uri")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-                SimilarArtistSummary(id = id, name = name, coverUri = coverUri)
-            }.take(8)
-
-            ParsedArtistBriefInfo(description = description, similarArtists = similarArtists)
+            parseYandexArtistBriefInfo(resultObj, artistId, artistName)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -607,12 +641,223 @@ class TrackInfoClient(
     }
 
     companion object {
+        private const val YANDEX_EXTRA_TIMEOUT_MS = 2_500L
         private const val WIKI_TIMEOUT_MS = 4_000L
         private const val WIKIDATA_TIMEOUT_MS = 5_000L
         private const val WIKI_TRANSLATE_TIMEOUT_MS = 4_000L
         private const val WIKI_USER_AGENT = "YamSync/1.1.3 (https://github.com/yamsync/YamSync)"
         private const val WIKIDATA_API_URL = "https://www.wikidata.org/w/api.php"
         private val WIKI_SITE_KEY_REGEX = Regex("^[a-z]{2,3}wiki$")
+
+        private fun JsonObject.nonBlankString(key: String): String? =
+            (this[key] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+
+        private fun JsonObject.intOrNull(key: String): Int? =
+            (this[key] as? JsonPrimitive)?.intOrNull
+
+        private fun JsonObject.longOrNull(key: String): Long? =
+            (this[key] as? JsonPrimitive)?.longOrNull
+
+        private fun JsonObject.booleanOrNull(key: String): Boolean? =
+            (this[key] as? JsonPrimitive)?.booleanOrNull
+
+        private fun parseLabelsArray(labelsArray: JsonArray?): List<String> =
+            labelsArray.orEmpty().mapNotNull { elem ->
+                when (elem) {
+                    is JsonObject -> elem.nonBlankString("name")
+                    is JsonPrimitive -> elem.content.trim().takeIf { it.isNotBlank() }
+                    else -> null
+                }
+            }.distinct()
+
+        private fun formatDisclaimerLabel(raw: String): String? {
+            val clean = raw.trim()
+            if (clean.isBlank()) return null
+            return when (clean.lowercase()) {
+                "explicit", "modal", "exclamationicon", "description", "information" -> null
+                "foreignagent", "foreign_agent" -> "Есть пометка закона"
+                "age18", "18plus", "18+" -> "18+"
+                else -> clean
+            }
+        }
+
+        fun parseYandexTrackMeta(trackObj: JsonObject): ParsedYandexTrackMeta {
+            val artists = (trackObj["artists"] as? JsonArray).orEmpty().mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val name = obj.nonBlankString("name") ?: return@mapNotNull null
+                val id = obj.longOrNull("id") ?: 0L
+                FullArtistInfo(id = id, name = name, available = true)
+            }
+
+            val albumsArray = (trackObj["albums"] as? JsonArray).orEmpty()
+            val firstAlbum = albumsArray.firstOrNull() as? JsonObject
+            val primaryAlbumId = firstAlbum?.longOrNull("id")
+            val otherAlbums = albumsArray.drop(1).mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val id = obj.longOrNull("id")?.takeIf { it > 0L } ?: return@mapNotNull null
+                if (id == primaryAlbumId) return@mapNotNull null
+                val title = obj.nonBlankString("title") ?: return@mapNotNull null
+                TrackAlbumSummary(
+                    id = id,
+                    title = title,
+                    year = obj.intOrNull("year"),
+                    type = obj.nonBlankString("type"),
+                    likesCount = obj.intOrNull("likesCount")?.takeIf { it > 0 },
+                )
+            }.distinctBy { it.id }
+
+            val labelsFromAlbum = parseLabelsArray(firstAlbum?.get("labels") as? JsonArray)
+            val majorName = (trackObj["major"] as? JsonObject)?.nonBlankString("name")
+            val labels = (labelsFromAlbum + listOfNotNull(majorName)).distinct()
+
+            val r128Obj = trackObj["r128"] as? JsonObject
+            val r128 = if (r128Obj != null) {
+                val i = (r128Obj["i"] as? JsonPrimitive)?.doubleOrNull
+                val tp = (r128Obj["tp"] as? JsonPrimitive)?.doubleOrNull
+                if (i != null && tp != null) TrackR128Info(i, tp) else null
+            } else null
+
+            val contentWarning = trackObj.nonBlankString("contentWarning").orEmpty()
+            val trackPosObj = firstAlbum?.get("trackPosition") as? JsonObject
+
+            val lyricsInfoObj = trackObj["lyricsInfo"] as? JsonObject
+            val hasSyncedLyrics = lyricsInfoObj?.booleanOrNull("hasAvailableSyncLyrics")
+            val hasTextLyrics = lyricsInfoObj?.booleanOrNull("hasAvailableTextLyrics")
+            val lyricsAvailable = trackObj.booleanOrNull("lyricsAvailable")
+                ?: if (lyricsInfoObj != null) (hasSyncedLyrics == true || hasTextLyrics == true) else null
+
+            val disclaimers = (trackObj["disclaimers"] as? JsonArray).orEmpty().mapNotNull { elem ->
+                when (elem) {
+                    is JsonObject -> elem.nonBlankString("title")
+                        ?: elem.nonBlankString("reason")
+                        ?: elem.nonBlankString("type")?.let(::formatDisclaimerLabel)
+                    is JsonPrimitive -> formatDisclaimerLabel(elem.content)
+                    else -> null
+                }
+            }.distinct()
+
+            val metaObj = trackObj["metaData"] as? JsonObject
+            return ParsedYandexTrackMeta(
+                title = trackObj.nonBlankString("title"),
+                version = trackObj.nonBlankString("version"),
+                artists = artists,
+                coverUri = trackObj.nonBlankString("coverUri"),
+                albumId = primaryAlbumId,
+                albumTitle = firstAlbum?.nonBlankString("title"),
+                albumYear = firstAlbum?.intOrNull("year"),
+                albumType = firstAlbum?.nonBlankString("type"),
+                albumLikesCount = firstAlbum?.intOrNull("likesCount")?.takeIf { it > 0 },
+                releaseDate = firstAlbum?.nonBlankString("releaseDate")?.substringBefore("T")?.takeIf { it.isNotBlank() },
+                genre = firstAlbum?.nonBlankString("genre"),
+                trackPosition = trackPosObj?.intOrNull("index"),
+                discNumber = trackPosObj?.intOrNull("volume")?.takeIf { it > 0 },
+                albumTrackCount = firstAlbum?.intOrNull("trackCount")?.takeIf { it > 0 },
+                otherAlbums = otherAlbums,
+                labels = labels,
+                isExplicit = contentWarning.equals("explicit", ignoreCase = true),
+                lyricsAvailable = lyricsAvailable,
+                hasSyncedLyrics = hasSyncedLyrics,
+                trackSource = trackObj.nonBlankString("trackSource"),
+                disclaimers = disclaimers,
+                lyricist = metaObj?.nonBlankString("lyricist"),
+                composer = metaObj?.nonBlankString("composer"),
+                durationMs = trackObj.longOrNull("durationMs") ?: 0L,
+                fileSizeBytes = trackObj.longOrNull("fileSize")?.takeIf { it > 0L },
+                r128 = r128,
+            )
+        }
+
+        fun parseYandexTrackSupplement(resultObj: JsonObject): ParsedTrackSupplement {
+            val description = resultObj.nonBlankString("description")
+            val videos = (resultObj["videos"] as? JsonArray).orEmpty().mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val provider = obj.nonBlankString("provider")
+                val rawUrl = obj.nonBlankString("url")?.takeIf { it.startsWith("http") }
+                val providerVideoId = obj.nonBlankString("providerVideoId")
+                val url = rawUrl ?: if (provider.equals("youtube", ignoreCase = true) && providerVideoId != null) {
+                    "https://www.youtube.com/watch?v=$providerVideoId"
+                } else null
+                url ?: return@mapNotNull null
+                val title = obj.nonBlankString("title") ?: provider ?: "Видео"
+                TrackVideoSummary(title = title, url = url, provider = provider)
+            }.distinctBy { it.url }.take(6)
+
+            val lyricsObj = resultObj["lyrics"] as? JsonObject
+            val fullLyrics = lyricsObj?.nonBlankString("fullLyrics") ?: lyricsObj?.nonBlankString("lyrics")
+            val hasLyrics = if (fullLyrics != null) true else null
+            val hasSynced = if (fullLyrics != null) LrcParser.parse(fullLyrics).isNotEmpty() else null
+            return ParsedTrackSupplement(
+                description = description,
+                videos = videos,
+                hasLyrics = hasLyrics,
+                hasSyncedLyrics = hasSynced,
+            )
+        }
+
+        fun parseYandexArtistBriefInfo(
+            resultObj: JsonObject,
+            artistId: Long,
+            fallbackArtistName: String,
+        ): ParsedArtistBriefInfo {
+            val artistObj = resultObj["artist"] as? JsonObject
+            val resolvedName = artistObj?.nonBlankString("name") ?: fallbackArtistName
+            val descObj = artistObj?.get("description") as? JsonObject
+            val text = descObj?.nonBlankString("text")?.takeIf { it.length >= 40 }
+            val uri = descObj?.nonBlankString("uri")?.takeIf { it.startsWith("http") }
+            val description = if (text != null) {
+                TrackWikiSummary(
+                    title = resolvedName,
+                    extract = text,
+                    sourceUrl = uri,
+                    sourceName = if (uri?.contains("wikipedia", ignoreCase = true) == true) "Яндекс / Википедия" else "Яндекс Музыка",
+                    subject = WikiSubject.ARTIST,
+                )
+            } else null
+
+            val similarArtists = (resultObj["similarArtists"] as? JsonArray).orEmpty().mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val id = obj.longOrNull("id")?.takeIf { it > 0L } ?: return@mapNotNull null
+                val name = obj.nonBlankString("name") ?: return@mapNotNull null
+                val coverUri = (obj["cover"] as? JsonObject)?.nonBlankString("uri")
+                SimilarArtistSummary(id = id, name = name, coverUri = coverUri)
+            }.take(8)
+
+            val ratingsObj = resultObj["ratings"] as? JsonObject
+            val statsObj = resultObj["stats"] as? JsonObject
+            val countsObj = (resultObj["counts"] as? JsonObject) ?: (artistObj?.get("counts") as? JsonObject)
+            val genres = (artistObj?.get("genres") as? JsonArray).orEmpty()
+                .mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotBlank) }
+                .distinct()
+            val linksArray = (resultObj["links"] as? JsonArray) ?: (artistObj?.get("links") as? JsonArray)
+            val links = linksArray.orEmpty().mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val href = obj.nonBlankString("href")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+                val type = obj.nonBlankString("type")
+                val linkTitle = obj.nonBlankString("title") ?: type ?: return@mapNotNull null
+                ArtistExternalLink(title = linkTitle, url = href, type = type)
+            }.distinctBy { it.url }.take(6)
+
+            val profile = if (resolvedName.isNotBlank()) {
+                ArtistYandexProfile(
+                    artistId = artistId,
+                    name = resolvedName,
+                    likesCount = ratingsObj?.intOrNull("likesCount")?.takeIf { it > 0 }
+                        ?: artistObj?.intOrNull("likesCount")?.takeIf { it > 0 },
+                    monthListeners = statsObj?.longOrNull("lastMonthListeners")?.takeIf { it > 0L },
+                    monthListenersDelta = statsObj?.longOrNull("lastMonthListenersDelta"),
+                    tracksCount = countsObj?.intOrNull("tracks")?.takeIf { it > 0 },
+                    albumsCount = countsObj?.intOrNull("directAlbums")?.takeIf { it > 0 },
+                    genres = genres,
+                    links = links,
+                ).takeIf { it.hasAnyInfo }
+            } else null
+
+            return ParsedArtistBriefInfo(
+                description = description,
+                similarArtists = similarArtists,
+                profile = profile,
+            )
+        }
 
         private val WIKIDATA_ARTIST_DESC_MARKERS = listOf(
             "band", "musician", "singer", "rapper", "composer", "dj", "duo", "trio",
