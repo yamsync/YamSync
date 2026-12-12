@@ -13,12 +13,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TASKS=("$@")
 [ ${#TASKS[@]} -eq 0 ] && TASKS=(":shared:compileKotlinJvm")
 TIMEOUT_SEC="${CHECK_COMPILE_TIMEOUT:-300}"
-FILTER='^e: |BUILD SUCCESSFUL|BUILD FAILED|FAILURE:|What went wrong|Timeout waiting|waiting for'
+FILTER='^e: |BUILD SUCCESSFUL|BUILD FAILED|FAILED|FAILURE:|What went wrong|Timeout waiting|waiting for'
 
 run_build() {
     local dir="$1" log rc
     log="$(mktemp)"
-    (cd "$dir" && timeout "$TIMEOUT_SEC" ./gradlew "${TASKS[@]}" --console=plain >"$log" 2>&1)
+    # --foreground и </dev/null защищают Gradle от SIGTTOU/SIGTTIN (остановки в состоянии Tl) в фоновом PTY.
+    (cd "$dir" && timeout --foreground -k 5 "$TIMEOUT_SEC" ./gradlew "${TASKS[@]}" --console=plain </dev/null >"$log" 2>&1)
     rc=$?
     grep -E "$FILTER" "$log" | head -80
     [ $rc -eq 124 ] && echo "TIMEOUT: сборка не завершилась за ${TIMEOUT_SEC} с (вероятно, блокировка Gradle). Лог: $log"
