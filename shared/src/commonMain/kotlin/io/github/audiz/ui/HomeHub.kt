@@ -275,10 +275,9 @@ private fun rememberHomeFreshTracks(viewModel: SearchViewModel, enabled: Boolean
         }
         value = try {
             if (chart != null && chart.tracks.isNotEmpty()) {
-                // Чарт упорядочен по позициям: «свежими» считаем верх списка.
                 chart.tracks.take(3).map { it.track }
             } else {
-                viewModel.fetchPlaylistTracksForHome(source.uuid, source.uid, source.kind).takeLast(3).asReversed()
+                viewModel.fetchPlaylistTracksForHome(source.uuid, source.uid, source.kind, limit = 3)
             }
         } catch (e: CancellationException) {
             throw e
@@ -300,10 +299,10 @@ private fun HomeFreshTracksSection(
     val source = fresh.source
     fun open() {
         val chart = source.chartId?.let { id -> viewModel.editorialCharts.firstOrNull { it.chartId == id } }
-        when {
-            chart != null -> viewModel.loadChart(chart, origin = TracksListOrigin.HOME)
-            !source.uuid.isNullOrBlank() -> viewModel.loadPlaylistByUuid(source.uuid, source.title, origin = TracksListOrigin.HOME)
-            else -> viewModel.loadPlaylistTracks(source.uid, source.kind, source.title, origin = TracksListOrigin.HOME)
+        if (chart != null) {
+            viewModel.loadChart(chart, origin = TracksListOrigin.HOME)
+        } else {
+            viewModel.loadPlaylist(source.toPlaylistInfo(), origin = TracksListOrigin.HOME)
         }
     }
     Column(modifier = modifier) {
@@ -316,12 +315,13 @@ private fun HomeFreshTracksSection(
             HomeSectionHeading("Свежие треки · ${source.title}")
         }
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val narrow = maxWidth < 450.dp
+            val narrow = maxWidth < 360.dp
             Column(modifier = Modifier.fillMaxWidth()) {
                 fresh.tracks.forEachIndexed { index, track ->
                     key(track.id) {
                         val artists = track.artists.joinToString(", ") { it.name }
-                        val isActive = PlaybackQueueManager.isSameTrack(track, viewModel.playerTrackId)
+                        val isActive = (viewModel.playerIsPlaying || viewModel.playerIsPaused) &&
+                            PlaybackQueueManager.isSameTrack(track, viewModel.playerTrackId)
                         PlaylistTrackRow(
                             track = track,
                             artists = artists,
@@ -334,7 +334,7 @@ private fun HomeFreshTracksSection(
                             narrow = narrow,
                             onActivate = {
                                 if (isActive) viewModel.togglePlayPause()
-                                else viewModel.playTrackInSourceList(track, openSource = ::open)
+                                else viewModel.playHomeFreshTrack(track, source)
                             },
                             onAddToPlaylist = onAddToPlaylist?.let { add -> { add(track) } },
                             onQueue = { viewModel.addToUpNext(track) },
