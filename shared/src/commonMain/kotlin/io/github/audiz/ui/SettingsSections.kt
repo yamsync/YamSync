@@ -386,7 +386,7 @@ private fun ThemeSettings(state: SettingsState, actions: SettingsActions) {
                 Row(modifier = Modifier.fillMaxWidth()) {
                     rowItems.forEach { accent ->
                         val isSelected = accent == selectedAccent
-                        val preview = accent.previewColor.withAccentShade(state.accentShade)
+                        val preview = accent.previewColorWith(tone = state.accentTone, shade = state.accentShade)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -435,9 +435,12 @@ private fun ThemeSettings(state: SettingsState, actions: SettingsActions) {
     }
     Spacer(modifier = Modifier.height(6.dp))
     val isDarkScheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    AccentShadeBar(
-        baseColor = if (isDarkScheme) selectedAccent.primaryDark else selectedAccent.primaryLight,
+    AccentAppearanceTuningBars(
+        accent = selectedAccent,
+        isDarkScheme = isDarkScheme,
+        tone = state.accentTone,
         shade = state.accentShade,
+        onToneChange = actions.onChangeAccentTone,
         onShadeChange = actions.onChangeAccentShade,
     )
 }

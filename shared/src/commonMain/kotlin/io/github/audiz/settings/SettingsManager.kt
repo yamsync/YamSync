@@ -66,9 +66,11 @@ class SettingsManager(
         private set
 
     /** Тонкая подстройка яркости акцента: -1 — максимально темнее, 0 — исходный цвет, 1 — максимально светлее. */
-    var accentShade by mutableFloatStateOf(
-        loadAppConfig(AppConfigKeys.ACCENT_SHADE)?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f) ?: 0f
-    )
+    var accentShade by mutableFloatStateOf(loadAccentAdjustment(AppConfigKeys.ACCENT_SHADE))
+        private set
+
+    /** Подстройка оттенка акцента к соседним цветам палитры: -1..1, 0 — исходный оттенок. */
+    var accentTone by mutableFloatStateOf(loadAccentAdjustment(AppConfigKeys.ACCENT_TONE))
         private set
 
     var uiMode by mutableStateOf(
@@ -171,12 +173,25 @@ class SettingsManager(
         saveAppConfig(AppConfigKeys.ACCENT_COLOR, color)
     }
 
-    /** Обновляет подстройку оттенка; [persist] = false — только живой предпросмотр без записи в конфиг. */
+    /** Обновляет подстройку яркости; [persist] = false — только живой предпросмотр без записи в конфиг. */
     fun updateAccentShade(shade: Float, persist: Boolean) {
-        val value = if (shade.isFinite()) shade.coerceIn(-1f, 1f) else 0f
+        val value = normalizeAccentAdjustment(shade)
         accentShade = value
         if (persist) saveAppConfig(AppConfigKeys.ACCENT_SHADE, value.toString())
     }
+
+    /** Обновляет подстройку оттенка; [persist] = false — только живой предпросмотр без записи в конфиг. */
+    fun updateAccentTone(tone: Float, persist: Boolean) {
+        val value = normalizeAccentAdjustment(tone)
+        accentTone = value
+        if (persist) saveAppConfig(AppConfigKeys.ACCENT_TONE, value.toString())
+    }
+
+    private fun loadAccentAdjustment(key: String): Float =
+        loadAppConfig(key)?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f) ?: 0f
+
+    private fun normalizeAccentAdjustment(value: Float): Float =
+        if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
 
     fun saveUiMode(mode: String) {
         if (mode !in interfaceModes) return

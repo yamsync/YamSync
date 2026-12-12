@@ -9,6 +9,7 @@ object AppConfigKeys {
     const val APP_THEME = "app_theme"
     const val ACCENT_COLOR = "accent_color"
     const val ACCENT_SHADE = "accent_shade"
+    const val ACCENT_TONE = "accent_tone"
     const val UI_MODE = "ui_mode"
     const val RECORD_TO_DISK = "record_to_disk"
     const val MUSIC_STORAGE_PATH = "music_storage_path"
