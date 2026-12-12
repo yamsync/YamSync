@@ -216,7 +216,7 @@ internal fun HomeHub(
                             Modifier
                         }
                         when (section) {
-                            HomeSection.WAVE -> HomeWaveSection(viewModel, hasHeroCover = hasHeroCover)
+                            HomeSection.WAVE -> HomeWaveSection(viewModel, hasHeroCover = hasHeroCover, modifier = positionModifier)
                             HomeSection.NEW_RELEASES -> HomeNewReleasesShelf(
                                 viewModel = viewModel,
                                 onOpenAll = onOpenCollections,
@@ -327,6 +327,7 @@ private fun HomeFreshTracksSection(
 private fun HomeWaveSection(
     viewModel: SearchViewModel,
     hasHeroCover: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     var showThemes by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -348,7 +349,7 @@ private fun HomeWaveSection(
         else -> "МОЯ ВОЛНА"
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val topBreath = if (hasHeroCover) 4.dp else 0.dp
         val bottomBreath = if (hasHeroCover) 2.dp else 0.dp
 
