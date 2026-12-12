@@ -4,6 +4,8 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 
 enum class AppAccentColor(
     val key: String,
@@ -184,7 +186,57 @@ enum class AppAccentColor(
     }
 }
 
-fun buildAppColorScheme(isDark: Boolean, accent: AppAccentColor): ColorScheme {
+/** Максимальная доля смешивания с чёрным/белым на краях полосы подстройки оттенка. */
+private const val MAX_SHADE_MIX = 0.6f
+
+/**
+ * Делает цвет темнее (shade < 0) или светлее (shade > 0). shade = 0 возвращает исходный цвет без изменений.
+ */
+fun Color.withAccentShade(shade: Float): Color {
+    if (shade == 0f || !shade.isFinite()) return this
+    val amount = shade.coerceIn(-1f, 1f)
+    val target = if (amount < 0f) Color.Black else Color.White
+    return lerp(this, target, kotlin.math.abs(amount) * MAX_SHADE_MIX)
+}
+
+private fun contrastRatio(a: Color, b: Color): Float {
+    val la = a.luminance()
+    val lb = b.luminance()
+    return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
+}
+
+/**
+ * Подбирает цвет текста поверх сдвинутого фона: оставляет исходный, пока его контраст не хуже исходного
+ * (или достаточный), иначе берёт наиболее контрастный из кандидатов.
+ */
+private fun pickOnColor(base: Color, shaded: Color, original: Color, candidateA: Color, candidateB: Color): Color {
+    val required = minOf(3f, contrastRatio(base, original))
+    if (contrastRatio(shaded, original) >= required) return original
+    return listOf(original, candidateA, candidateB).maxBy { contrastRatio(shaded, it) }
+}
+
+fun buildAppColorScheme(isDark: Boolean, accent: AppAccentColor, shade: Float = 0f): ColorScheme {
+    val scheme = buildBaseAppColorScheme(isDark, accent)
+    if (shade == 0f || !shade.isFinite()) return scheme
+    val primary = scheme.primary.withAccentShade(shade)
+    // Контейнеры сдвигаются мягче, чтобы не терять разницу с основным цветом.
+    val container = scheme.primaryContainer.withAccentShade(shade * 0.5f)
+    return scheme.copy(
+        primary = primary,
+        onPrimary = pickOnColor(scheme.primary, primary, scheme.onPrimary, Color.White, accent.onPrimaryContainerLight),
+        primaryContainer = container,
+        onPrimaryContainer = pickOnColor(
+            scheme.primaryContainer,
+            container,
+            scheme.onPrimaryContainer,
+            accent.onPrimaryContainerDark,
+            accent.onPrimaryContainerLight,
+        ),
+        inversePrimary = scheme.inversePrimary.withAccentShade(shade),
+    )
+}
+
+private fun buildBaseAppColorScheme(isDark: Boolean, accent: AppAccentColor): ColorScheme {
     val baseScheme = if (isDark) darkColorScheme() else lightColorScheme()
     return if (isDark) {
         baseScheme.copy(

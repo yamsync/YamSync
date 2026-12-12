@@ -157,8 +157,9 @@ fun App() {
         AppAccentColor.fromKey(searchViewModel.accentColor)
     }
 
-    val colors = remember(isDarkTheme, selectedAccent) {
-        buildAppColorScheme(isDarkTheme, selectedAccent)
+    val accentShade = searchViewModel.accentShade
+    val colors = remember(isDarkTheme, selectedAccent, accentShade) {
+        buildAppColorScheme(isDarkTheme, selectedAccent, accentShade)
     }
 
     val playlistTrackKeys by remember(searchViewModel) {
@@ -874,6 +875,7 @@ fun App() {
                     selectedQuality = searchViewModel.selectedQuality,
                     appTheme = searchViewModel.appTheme,
                     accentColor = searchViewModel.accentColor,
+                    accentShade = searchViewModel.accentShade,
                     backgroundPattern = searchViewModel.backgroundPattern,
                     customWallpaper = searchViewModel.customWallpaper,
                     isWallpaperImporting = searchViewModel.isWallpaperImporting,
@@ -912,6 +914,7 @@ fun App() {
                     onSaveQuality = { searchViewModel.saveQuality(it) },
                     onSaveTheme = { searchViewModel.saveTheme(it) },
                     onSaveAccentColor = { searchViewModel.saveAccentColor(it) },
+                    onChangeAccentShade = { shade, persist -> searchViewModel.updateAccentShade(shade, persist) },
                     onSaveBackgroundPattern = searchViewModel::saveBackgroundPattern,
                     onChooseWallpaper = chooseWallpaper,
                     onSaveMusicPath = { searchViewModel.saveMusicPath(it) },

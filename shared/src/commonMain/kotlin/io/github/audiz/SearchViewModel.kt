@@ -314,6 +314,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val accentColor: String
         get() = settingsManager.accentColor
 
+    val accentShade: Float
+        get() = settingsManager.accentShade
+
     var backgroundPattern by mutableStateOf(BackgroundPattern.Plain)
         private set
     var customWallpaper by mutableStateOf<ImageBitmap?>(null)
@@ -382,6 +385,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     fun saveAccentColor(color: String) {
         settingsManager.saveAccentColor(color)
+    }
+
+    fun updateAccentShade(shade: Float, persist: Boolean) {
+        settingsManager.updateAccentShade(shade, persist)
     }
 
     // 📱 Режим интерфейса (Auto, Mobile, Desktop)

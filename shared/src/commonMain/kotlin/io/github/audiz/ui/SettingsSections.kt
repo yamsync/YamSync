@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -385,6 +386,7 @@ private fun ThemeSettings(state: SettingsState, actions: SettingsActions) {
                 Row(modifier = Modifier.fillMaxWidth()) {
                     rowItems.forEach { accent ->
                         val isSelected = accent == selectedAccent
+                        val preview = accent.previewColor.withAccentShade(state.accentShade)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -400,18 +402,18 @@ private fun ThemeSettings(state: SettingsState, actions: SettingsActions) {
                                     .size(42.dp)
                                     .border(
                                         width = 2.dp,
-                                        color = if (isSelected) accent.previewColor else Color.Transparent,
+                                        color = if (isSelected) preview else Color.Transparent,
                                         shape = CircleShape
                                     )
                                     .padding(4.dp)
-                                    .background(accent.previewColor, CircleShape),
+                                    .background(preview, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (isSelected) {
                                     Icon(
                                         imageVector = Icons.Filled.Check,
                                         contentDescription = null,
-                                        tint = Color.Black.copy(alpha = 0.75f),
+                                        tint = if (preview.luminance() > 0.35f) Color.Black.copy(alpha = 0.75f) else Color.White,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -431,6 +433,13 @@ private fun ThemeSettings(state: SettingsState, actions: SettingsActions) {
             }
         }
     }
+    Spacer(modifier = Modifier.height(6.dp))
+    val isDarkScheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    AccentShadeBar(
+        baseColor = if (isDarkScheme) selectedAccent.primaryDark else selectedAccent.primaryLight,
+        shade = state.accentShade,
+        onShadeChange = actions.onChangeAccentShade,
+    )
 }
 
 @Composable

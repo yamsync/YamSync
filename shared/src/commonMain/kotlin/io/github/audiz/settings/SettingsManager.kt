@@ -1,6 +1,7 @@
 package io.github.audiz.settings
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.audiz.AppConfigKeys
@@ -62,6 +63,12 @@ class SettingsManager(
         private set
 
     var accentColor by mutableStateOf(loadAppConfig(AppConfigKeys.ACCENT_COLOR) ?: "purple")
+        private set
+
+    /** Тонкая подстройка яркости акцента: -1 — максимально темнее, 0 — исходный цвет, 1 — максимально светлее. */
+    var accentShade by mutableFloatStateOf(
+        loadAppConfig(AppConfigKeys.ACCENT_SHADE)?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f) ?: 0f
+    )
         private set
 
     var uiMode by mutableStateOf(
@@ -162,6 +169,13 @@ class SettingsManager(
     fun saveAccentColor(color: String) {
         accentColor = color
         saveAppConfig(AppConfigKeys.ACCENT_COLOR, color)
+    }
+
+    /** Обновляет подстройку оттенка; [persist] = false — только живой предпросмотр без записи в конфиг. */
+    fun updateAccentShade(shade: Float, persist: Boolean) {
+        val value = if (shade.isFinite()) shade.coerceIn(-1f, 1f) else 0f
+        accentShade = value
+        if (persist) saveAppConfig(AppConfigKeys.ACCENT_SHADE, value.toString())
     }
 
     fun saveUiMode(mode: String) {
