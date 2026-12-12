@@ -68,6 +68,7 @@ import io.github.audiz.search.buildSearchSuggestions
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -2281,6 +2282,26 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             albumId = track.albums.firstOrNull()?.id,
             coverUriOverride = track.coverUri,
         )
+    }
+
+    /**
+     * Запуск трека с главной в контексте его плейлиста: открываем список-источник
+     * и ждём загрузки, чтобы очередь воспроизведения совпала с этим плейлистом.
+     */
+    fun playTrackInSourceList(track: FullTrackInfo, openSource: () -> Unit) {
+        val artists = track.artists.joinToString(", ") { it.name }
+        openSource()
+        launchSafe {
+            val found = kotlinx.coroutines.withTimeoutOrNull(15_000) {
+                androidx.compose.runtime.snapshotFlow {
+                    trackListNavigation.active.loadedTracks.any {
+                        it.id == track.id || (track.realId != null && it.realId == track.realId)
+                    }
+                }.first { it }
+            } != null
+            if (found) playTrackFromDisplayedList(track.id, track.title, artists)
+            else playStandaloneTrack(track)
+        }
     }
 
     fun playTrackByExternalId(trackId: String) =
