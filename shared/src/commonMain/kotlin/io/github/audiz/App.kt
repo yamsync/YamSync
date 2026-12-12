@@ -353,7 +353,7 @@ fun App() {
                             visibleHeightPx
                         }
                         HomeHeroCoverBackdrop(
-                            coverBitmap = displayedHeroCover,
+                            coverBitmap = displayedHeroCover.takeIf { showHeroCoverBackdrop },
                             heightDp = with(density) { visibleHeightPx.toDp() },
                             unscrolledHeightDp = with(density) { unscrolledHeightPx.toDp() },
                             modifier = Modifier.align(Alignment.TopCenter),
