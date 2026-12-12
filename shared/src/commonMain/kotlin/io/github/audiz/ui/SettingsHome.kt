@@ -118,7 +118,7 @@ internal fun HomeFreshSourceSettings(state: SettingsState, actions: SettingsActi
     val selected = state.homeFreshSources.firstOrNull { it.key == state.homeFreshSourceKey }
     Text("Свежие треки", style = MaterialTheme.typography.labelLarge)
     Text(
-        "Плейлист из подборок и чартов, из которого на главной берутся три последних трека",
+        "Плейлист из подборок и чартов, из которого на главной берутся первые три трека",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

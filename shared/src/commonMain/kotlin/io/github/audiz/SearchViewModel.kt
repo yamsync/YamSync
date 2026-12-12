@@ -68,7 +68,6 @@ import io.github.audiz.search.buildSearchSuggestions
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -422,11 +421,48 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val homeFreshSourceKey: String? get() = settingsManager.homeFreshSourceKey
     fun saveHomeFreshSource(key: String?) = settingsManager.saveHomeFreshSource(key)
 
-    suspend fun fetchPlaylistTracksForHome(uuid: String?, uid: Long, kind: Long): List<io.github.audiz.models.FullTrackInfo> =
-        withContext(DispatcherIO) {
-            if (!uuid.isNullOrBlank()) repository.getPlaylistWithTracksByUuid(uuid).second
-            else repository.getPlaylistWithTracksByUidKind(uid, kind).second
+    suspend fun fetchPlaylistTracksForHome(
+        uuid: String?,
+        uid: Long,
+        kind: Long,
+        limit: Int = 3,
+    ): List<FullTrackInfo> = withContext(DispatcherIO) {
+        val (allIds, richTracks) = when {
+            uid > 0L && kind > 0L -> try {
+                repository.getPlaylistWithTracksByUidKind(uid, kind)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!uuid.isNullOrBlank()) repository.getPlaylistWithTracksByUuid(uuid) else throw e
+            }
+            !uuid.isNullOrBlank() -> try {
+                repository.getPlaylistWithTracksByUuid(uuid)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (uid > 0L) repository.getPlaylistWithTracksByUidKind(uid, kind) else throw e
+            }
+            else -> return@withContext emptyList()
         }
+        if (allIds.isEmpty()) return@withContext richTracks.take(limit)
+        val targetIds = allIds.take(limit)
+        val byId = HashMap<String, FullTrackInfo>(richTracks.size * 2)
+        richTracks.forEach { t ->
+            byId[t.id] = t
+            byId.putIfAbsent(t.id.substringBefore(":"), t)
+        }
+        val missingIds = targetIds.filter { id ->
+            id !in byId && id.substringBefore(":") !in byId
+        }
+        if (missingIds.isNotEmpty()) {
+            repository.getTracksDetails(missingIds).result.forEach { t ->
+                byId[t.id] = t
+                byId.putIfAbsent(t.id.substringBefore(":"), t)
+            }
+        }
+        targetIds.mapNotNull { id -> byId[id] ?: byId[id.substringBefore(":")] }
+            .ifEmpty { richTracks.take(limit) }
+    }
 
     val trackTitleMarqueeMode: io.github.audiz.ui.TrackTitleMarqueeMode
         get() = settingsManager.trackTitleMarqueeMode
@@ -2285,23 +2321,50 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     }
 
     /**
-     * Запуск трека с главной в контексте его плейлиста: открываем список-источник
-     * и ждём загрузки, чтобы очередь воспроизведения совпала с этим плейлистом.
+     * Мгновенно запускает выбранный трек с главной, оставаясь на главной,
+     * и параллельно загружает источник в активную очередь воспроизведения без открытия экрана списка.
      */
-    fun playTrackInSourceList(track: FullTrackInfo, openSource: () -> Unit) {
-        val artists = track.artists.joinToString(", ") { it.name }
-        openSource()
-        launchSafe {
-            val found = kotlinx.coroutines.withTimeoutOrNull(15_000) {
-                androidx.compose.runtime.snapshotFlow {
-                    trackListNavigation.active.loadedTracks.any {
-                        it.id == track.id || (track.realId != null && it.realId == track.realId)
-                    }
-                }.first { it }
-            } != null
-            if (found) playTrackFromDisplayedList(track.id, track.title, artists)
-            else playStandaloneTrack(track)
+    fun playHomeFreshTrack(track: FullTrackInfo, source: io.github.audiz.ui.HomeFreshSource) {
+        closeTrackListPreview()
+        val active = trackListNavigation.active
+        val chart = source.chartId?.let { id -> editorialCharts.firstOrNull { it.chartId == id } }
+        val expectedCacheKey = if (chart != null) {
+            "chart_${chart.chartId.ifBlank { "russia" }}"
+        } else {
+            when {
+                source.kind > 0L && source.uid > 0L -> "playlist_${source.uid}_${source.kind}"
+                !source.uuid.isNullOrBlank() -> "playlist_${source.uuid}"
+                else -> "playlist_${source.title}"
+            }
         }
+        val alreadyActiveSource = !active.isDownloadedTracksScreen &&
+            active.currentCacheKey == expectedCacheKey &&
+            active.loadedTracks.isNotEmpty() &&
+            playbackSessionManager.currentSession?.type != LastPlaybackType.WAVE
+        if (!alreadyActiveSource) {
+            if (chart != null) {
+                active.loadChart(
+                    chartId = chart.chartId,
+                    chartTitle = chart.title,
+                    preloadedChart = chart,
+                    origin = TracksListOrigin.HOME,
+                    openScreen = false,
+                    onTracksLoaded = { playbackManager.refreshUpNextPreload() },
+                )
+            } else {
+                val playlist = userPlaylists.firstOrNull {
+                    (source.kind > 0L && it.kind == source.kind && it.uid == source.uid) ||
+                        (!source.uuid.isNullOrBlank() && it.playlistUuid == source.uuid)
+                } ?: source.toPlaylistInfo()
+                active.loadPlaylist(
+                    playlist = playlist,
+                    origin = TracksListOrigin.HOME,
+                    openScreen = false,
+                    onTracksLoaded = { playbackManager.refreshUpNextPreload() },
+                )
+            }
+        }
+        playStandaloneTrack(track)
     }
 
     fun playTrackByExternalId(trackId: String) =

@@ -7,7 +7,7 @@ enum class HomeSection(val key: String, val title: String, val description: Stri
     WAVE("wave", "Моя волна", "Заголовок волны с выбором темы"),
     NEW_RELEASES("releases", "Новые релизы", "Подборка свежих альбомов"),
     QUICK_ACCESS("quick", "Быстрый доступ", "Скачанное, Любимые, Подборки и чарты"),
-    FRESH_TRACKS("fresh", "Свежие треки", "Три последних трека из выбранного плейлиста"),
+    FRESH_TRACKS("fresh", "Свежие треки", "Первые три трека из выбранного плейлиста"),
     LIBRARY("library", "Медиатека, История, Устройства", "Дополнительные разделы"),
     CONTINUE("continue", "Продолжить", "Возврат к последнему плейлисту"),
     LOCAL_LIBRARY("local", "Папки и плейлисты", "Локальные папки и плейлисты");
@@ -67,7 +67,15 @@ data class HomeFreshSource(
     val uid: Long = 0L,
     val kind: Long = 0L,
     val chartId: String? = null,
-)
+) {
+    fun toPlaylistInfo(): io.github.audiz.models.PlaylistInfo = io.github.audiz.models.PlaylistInfo(
+        uid = uid,
+        title = title,
+        trackCount = 0,
+        kind = kind.takeIf { it > 0L },
+        playlistUuid = uuid,
+    )
+}
 
 private const val GROUP_PERSONAL = "Подборки для вас"
 private const val GROUP_CHARTS = "Чарты"
