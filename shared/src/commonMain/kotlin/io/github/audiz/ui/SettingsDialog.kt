@@ -261,7 +261,7 @@ private enum class SettingsSection(
         )
     ),
     Home(
-        "Главное", Icons.Filled.Home,
+        "Главная", Icons.Filled.Home,
         listOf(SettingsBlock.HomeBackgrounds, SettingsBlock.HomeSections, SettingsBlock.HomeFreshSource)
     ),
     Account("Аккаунт Яндекса", Icons.Filled.PersonOutline, listOf(SettingsBlock.YandexAccount)),
