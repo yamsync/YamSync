@@ -38,7 +38,7 @@ import androidx.compose.ui.unit.dp
 data class SettingsState(
     val isRecordToDiskActive: Boolean = false,
     val selectedQuality: String = "1",
-    val appTheme: String = "Dark",
+    val appTheme: String = "System",
     val accentColor: String = "purple",
     val musicStoragePath: String = "",
     val currentAccessToken: String = "",
@@ -276,8 +276,8 @@ private enum class SettingsSection(
         Appearance -> {
             val theme = when (state.appTheme) {
                 "Light" -> "Светлая"
-                "System" -> "Системная"
-                else -> "Тёмная"
+                "Dark" -> "Тёмная"
+                else -> "Как в системе"
             }
             "$theme · ${AppAccentColor.fromKey(state.accentColor).title}"
         }

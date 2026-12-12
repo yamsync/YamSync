@@ -327,25 +327,42 @@ private fun ThemeSettings(state: SettingsState, actions: SettingsActions) {
         style = MaterialTheme.typography.labelLarge
     )
     Spacer(modifier = Modifier.height(4.dp))
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    val themeOptions = listOf(
+        "Light" to "Светлая",
+        "Dark" to "Тёмная",
+        "System" to "Как в системе",
+    )
+    val activeKey = if (state.appTheme == "Light" || state.appTheme == "Dark") state.appTheme else "System"
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(
-                selected = state.appTheme == "Light",
-                onClick = { actions.onSaveTheme("Light") }
-            )
-            Text("Светлая", style = MaterialTheme.typography.bodyMedium)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(
-                selected = state.appTheme == "Dark",
-                onClick = { actions.onSaveTheme("Dark") }
-            )
-            Text("Тёмная", style = MaterialTheme.typography.bodyMedium)
+        themeOptions.forEach { (key, title) ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .selectable(
+                        selected = activeKey == key,
+                        onClick = { actions.onSaveTheme(key) },
+                        role = Role.RadioButton,
+                    )
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .heightIn(min = 48.dp)
+            ) {
+                RadioButton(
+                    selected = activeKey == key,
+                    onClick = null,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            }
         }
     }
+    Text(
+        text = "В режиме «Как в системе» приложение автоматически следует светлой или тёмной теме ОС",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 
     Spacer(modifier = Modifier.height(12.dp))
 

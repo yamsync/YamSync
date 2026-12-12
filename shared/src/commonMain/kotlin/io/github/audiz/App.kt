@@ -55,6 +55,7 @@ import io.github.audiz.ui.SearchResultsList
 import io.github.audiz.ui.ArtistTracksList
 import io.github.audiz.ui.HomeHub
 import io.github.audiz.ui.HomeHeroCoverBackdrop
+import io.github.audiz.ui.rememberSystemInDarkTheme
 import io.github.audiz.ui.rememberCoverBitmap
 import io.github.audiz.ui.CollectionsShowcaseScreen
 import io.github.audiz.ui.PlaylistsDialog
@@ -145,10 +146,11 @@ fun App() {
         }
     }
     
+    val systemInDarkTheme = rememberSystemInDarkTheme()
     val isDarkTheme = when (searchViewModel.appTheme) {
         "Light" -> false
         "Dark" -> true
-        else -> androidx.compose.foundation.isSystemInDarkTheme()
+        else -> systemInDarkTheme
     }
     
     val selectedAccent = remember(searchViewModel.accentColor) {
