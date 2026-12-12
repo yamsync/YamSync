@@ -305,18 +305,40 @@ private fun HomeFreshTracksSection(
         }
     }
     Column(modifier = modifier) {
-        HomeSectionHeading("Свежие треки · ${source.title}")
-        HomeListSurface {
-            fresh.tracks.forEachIndexed { index, track ->
-                key(track.id) {
-                    if (index > 0) HomeListDivider()
-                    HomeNavigationRow(
-                        title = track.title,
-                        subtitle = track.artists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() },
-                        icon = Icons.Filled.MusicNote,
-                        coverUri = track.coverUri,
-                        onClick = ::open,
-                    )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClick = ::open)
+                .pointerHoverIcon(PointerIcon.Hand)
+        ) {
+            HomeSectionHeading("Свежие треки · ${source.title}")
+        }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val narrow = maxWidth < 450.dp
+            Column(modifier = Modifier.fillMaxWidth()) {
+                fresh.tracks.forEachIndexed { index, track ->
+                    key(track.id) {
+                        val artists = track.artists.joinToString(", ") { it.name }
+                        val isActive = PlaybackQueueManager.isSameTrack(track, viewModel.playerTrackId)
+                        PlaylistTrackRow(
+                            track = track,
+                            artists = artists,
+                            loadThumbnail = true,
+                            isFirst = index == 0,
+                            isLast = index == fresh.tracks.lastIndex,
+                            isActive = isActive,
+                            isPlaying = isActive && viewModel.playerIsPlaying && !viewModel.playerIsPaused,
+                            chartPosition = null,
+                            narrow = narrow,
+                            onActivate = {
+                                if (isActive) viewModel.togglePlayPause()
+                                else viewModel.playTrack(track.id, track.title, artists)
+                            },
+                            onAddToPlaylist = null,
+                            onQueue = null,
+                            onRemove = null,
+                        )
+                    }
                 }
             }
         }
