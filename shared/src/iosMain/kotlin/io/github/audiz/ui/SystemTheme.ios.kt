@@ -5,3 +5,5 @@ import androidx.compose.runtime.Composable
 
 @Composable
 actual fun rememberSystemInDarkTheme(): Boolean = isSystemInDarkTheme()
+
+actual fun defaultAppTheme(): String = "Dark"
