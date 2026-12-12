@@ -334,7 +334,7 @@ private fun HomeFreshTracksSection(
                             narrow = narrow,
                             onActivate = {
                                 if (isActive) viewModel.togglePlayPause()
-                                else viewModel.playStandaloneTrack(track)
+                                else viewModel.playTrackInSourceList(track, openSource = ::open)
                             },
                             onAddToPlaylist = onAddToPlaylist?.let { add -> { add(track) } },
                             onQueue = { viewModel.addToUpNext(track) },
