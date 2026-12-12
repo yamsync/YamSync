@@ -48,7 +48,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.ui.text.font.FontWeight
 import io.github.audiz.ui.AppDialog
-import io.github.audiz.ui.HomeSection
 import io.github.audiz.ui.homeFreshSources
 import io.github.audiz.ui.rememberAppNavigationState
 import io.github.audiz.ui.SearchInputField
@@ -329,8 +328,7 @@ fun App() {
                 }
                 val isHomeHeroVisible = !showTracksScreen && !isSearchVisible && !nav.showCollections
                 val showHeroCoverBackdrop = isHomeHeroVisible && displayedHeroCover != null &&
-                    searchViewModel.isHomeHeroBackdropEnabled &&
-                    searchViewModel.homeLayout.visibleSections.firstOrNull() == HomeSection.WAVE
+                    searchViewModel.isHomeHeroBackdropEnabled
                 var mainContentTopInRoot by remember { mutableStateOf(0f) }
                 var quickAccessTopInRoot by remember { mutableStateOf<Float?>(null) }
                 val density = LocalDensity.current

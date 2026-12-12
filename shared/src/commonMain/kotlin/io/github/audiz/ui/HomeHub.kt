@@ -193,9 +193,8 @@ internal fun HomeHub(
             else -> true
         }
     }
-    // Фон волны тянется до блока, который идёт сразу после неё.
-    val sectionAfterWave = sections.getOrNull(sections.indexOf(HomeSection.WAVE) + 1)
-        ?.takeIf { sections.firstOrNull() == HomeSection.WAVE }
+    // Фон главной тянется от верха экрана до второго по счёту блока, какой бы блок ни был первым.
+    val sectionAfterWave = sections.getOrNull(1)
     LaunchedEffect(sectionAfterWave) {
         if (sectionAfterWave == null) onQuickAccessTopInRoot(null)
     }
