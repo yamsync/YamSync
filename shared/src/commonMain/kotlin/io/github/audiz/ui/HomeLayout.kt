@@ -76,10 +76,16 @@ private const val GROUP_USER = "Мои плейлисты"
 
 fun SearchViewModel.homeFreshSources(): List<HomeFreshSource> {
     val result = ArrayList<HomeFreshSource>()
-    userPlaylists.forEach { p ->
+    editorialPlaylists.forEach { p ->
         result += HomeFreshSource(
-            key = "user:${p.playlistUuid ?: "${p.uid}:${p.kind}"}",
-            title = p.title, group = GROUP_USER, uuid = p.playlistUuid, uid = p.uid, kind = p.kind ?: 0L,
+            key = "editorial:${p.playlistUuid ?: "${p.uid}:${p.kind}"}",
+            title = p.title, group = GROUP_EDITORIAL, uuid = p.playlistUuid, uid = p.uid, kind = p.kind ?: 0L,
+        )
+    }
+    editorialCharts.forEach { chart ->
+        result += HomeFreshSource(
+            key = "chart:${chart.chartId}", title = chart.title, group = GROUP_CHARTS,
+            uuid = chart.playlistUuid.ifBlank { null }, uid = chart.uid, kind = chart.kind, chartId = chart.chartId,
         )
     }
     personalPlaylists.forEach { item ->
@@ -89,16 +95,10 @@ fun SearchViewModel.homeFreshSources(): List<HomeFreshSource> {
             uuid = info.playlistUuid.ifBlank { null }, uid = info.uid, kind = info.kind,
         )
     }
-    editorialCharts.forEach { chart ->
+    userPlaylists.forEach { p ->
         result += HomeFreshSource(
-            key = "chart:${chart.chartId}", title = chart.title, group = GROUP_CHARTS,
-            uuid = chart.playlistUuid.ifBlank { null }, uid = chart.uid, kind = chart.kind, chartId = chart.chartId,
-        )
-    }
-    editorialPlaylists.forEach { p ->
-        result += HomeFreshSource(
-            key = "editorial:${p.playlistUuid ?: "${p.uid}:${p.kind}"}",
-            title = p.title, group = GROUP_EDITORIAL, uuid = p.playlistUuid, uid = p.uid, kind = p.kind ?: 0L,
+            key = "user:${p.playlistUuid ?: "${p.uid}:${p.kind}"}",
+            title = p.title, group = GROUP_USER, uuid = p.playlistUuid, uid = p.uid, kind = p.kind ?: 0L,
         )
     }
     return result
