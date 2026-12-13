@@ -554,12 +554,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val settingsManager: SettingsManager = SettingsManager(
         repository = repository,
         onTokenUpdated = { _ ->
-            likedArtistsSyncJob?.cancel()
-            likedArtistsSyncJob = null
-            likedArtistIds = null
-            likedArtists.clear()
+            aiFilterCoordinator.resetLikedArtists()
             playlistManager.syncLikedTrackIds()
-            syncLikedArtistsForAiFilter()
+            aiFilterCoordinator.syncLikedArtists()
             playlistManager.loadPersonalPlaylists()
             playlistManager.loadEditorialShowcase(forceRefresh = true)
             playlistManager.loadUserPlaylists()
@@ -577,49 +574,15 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     )
 
-    var aiFilterMode by mutableStateOf(
-        loadAppConfig(AppConfigKeys.AI_FILTER_MODE)?.let { saved ->
-            AiFilterMode.entries.firstOrNull { it.name == saved }
-        } ?: AiFilterMode.LABELS
-    )
-        private set
-
-    internal var aiBlacklist by mutableStateOf<AiBlacklist?>(null)
-        private set
-
-    private val aiFilterSettingsLock = Mutex()
-    @Volatile
-    private var likedArtistIds: Set<Long>? = null
-    private val likedArtists = mutableStateListOf<FullArtistInfo>()
-    private var likedArtistsSyncJob: Job? = null
-
-    fun saveAiFilterMode(mode: AiFilterMode) {
-        aiFilterMode = mode
-        syncLikedArtistsForAiFilter()
-        viewModelScope.launch {
-            aiFilterSettingsLock.withLock {
-                withContext(DispatcherIO) { saveAppConfig(AppConfigKeys.AI_FILTER_MODE, mode.name) }
-            }
-        }
-    }
-
-    private fun syncLikedArtistsForAiFilter() {
-        val token = settingsManager.currentAccessToken
-        if (token.isBlank() || likedArtistsSyncJob?.isActive == true) return
-        likedArtistsSyncJob = viewModelScope.launch {
-            try {
-                val artists = withContext(DispatcherIO) { repository.getLikedArtists() }
-                if (settingsManager.currentAccessToken != token) return@launch
-                likedArtistIds = artists.mapTo(linkedSetOf()) { it.id }
-                likedArtists.clear()
-                likedArtists.addAll(artists)
+    val aiFilterCoordinator: io.github.audiz.addons.AiFilterCoordinator by lazy {
+        io.github.audiz.addons.AiFilterCoordinator(
+            scope = viewModelScope,
+            repository = repository,
+            getAccessToken = { settingsManager.currentAccessToken },
+            onLikedArtistsUpdated = {
                 if (waveManager.isWaveMode && playerIsPlaying) playbackManager.onQueueUpdated()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppLogger.e("SearchViewModel", "Не удалось обновить список любимых артистов", e)
-            }
-        }
+            },
+        )
     }
 
     var waveLoopProtectionEnabled by mutableStateOf(false)
@@ -663,8 +626,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         repository = repository,
         getAccessToken = { settingsManager.currentAccessToken },
         shouldSkipRecommendedTrack = { track ->
-            aiFilterMode == AiFilterMode.SKIP_IN_WAVE &&
-                aiBlacklist?.shouldSkipInWave(track, likedArtistIds) { playlistManager.isTrackLiked(track.id) } == true
+            aiFilterCoordinator.shouldSkipInWave(track) { playlistManager.isTrackLiked(track.id) }
         },
         isRecentRepeat = { track ->
             val limit = waveLoopHistoryLimit
@@ -1058,15 +1020,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 waveLoopSettingLoaded.complete(Unit)
             }
         }
-        viewModelScope.launch {
-            try {
-                aiBlacklist = loadBundledAiBlacklist()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppLogger.e("AiBlacklist", "Не удалось загрузить встроенную базу ИИ-музыки", e)
-            }
-        }
+        aiFilterCoordinator.loadBundledBlacklist()
         io.github.audiz.ui.CoverImageLoader.repository = repository
         waveManager.attachPlayback(playbackManager)
         playbackManager.isTrackLiked = { id ->
@@ -1080,7 +1034,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         loadLocalPlaylistsFromDisk()
         if (currentAccessToken.isNotBlank()) {
             syncLikedTrackIds()
-            syncLikedArtistsForAiFilter()
+            aiFilterCoordinator.syncLikedArtists()
             loadPersonalPlaylists()
             loadEditorialShowcase()
             loadUserPlaylists()
@@ -1164,7 +1118,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     }
 
     fun loadInitialWave(autoPlay: Boolean = false, source: TrackPlaySource = TrackPlaySource.PLAY) {
-        syncLikedArtistsForAiFilter()
+        aiFilterCoordinator.syncLikedArtists()
         if (autoPlay) playbackManager.clearUpNextForSelection()
         waveManager.loadInitialWave(autoPlay, source)
     }
@@ -1194,7 +1148,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     }
 
     fun startThematicWave(title: String?, seeds: List<String>, autoPlay: Boolean = true) {
-        syncLikedArtistsForAiFilter()
+        aiFilterCoordinator.syncLikedArtists()
         if (autoPlay) playbackManager.clearUpNextForSelection()
         playbackSessionManager.recordWave(title, seeds)
         waveManager.startThematicWave(title, seeds, autoPlay = autoPlay)
@@ -1256,7 +1210,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 )
             )
         }
-        likedArtists.forEach(::tryAdd)
+        aiFilterCoordinator.likedArtists.forEach(::tryAdd)
         wavePastTracks.asReversed().forEach { it.artists.forEach(::tryAdd) }
         loadedTracks.take(20).forEach { it.artists.forEach(::tryAdd) }
         return result.take(6)

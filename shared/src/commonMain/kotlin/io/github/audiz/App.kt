@@ -198,8 +198,8 @@ fun App() {
     }
 
     CompositionLocalProvider(
-        LocalAiBlacklist provides searchViewModel.aiBlacklist.takeIf {
-            searchViewModel.aiFilterMode != AiFilterMode.OFF
+        LocalAiBlacklist provides searchViewModel.aiFilterCoordinator.aiBlacklist.takeIf {
+            searchViewModel.aiFilterCoordinator.aiFilterMode != AiFilterMode.OFF
         },
         LocalBackgroundPattern provides searchViewModel.wallpaperCoordinator.backgroundPattern,
         LocalCustomWallpaper provides customWallpaper,
