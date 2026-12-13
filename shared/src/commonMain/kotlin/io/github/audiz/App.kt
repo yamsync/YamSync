@@ -59,6 +59,8 @@ import io.github.audiz.ui.rememberSystemInDarkTheme
 import io.github.audiz.ui.rememberCoverBitmap
 import io.github.audiz.ui.CollectionsShowcaseScreen
 import io.github.audiz.ui.PlaylistsDialog
+import io.github.audiz.ui.PlaylistsDialogActions
+import io.github.audiz.ui.PlaylistsDialogUiState
 import io.github.audiz.ui.UpNextDialog
 import io.github.audiz.ui.AddToPlaylistActions
 import io.github.audiz.ui.AddToPlaylistDialog
@@ -988,7 +990,67 @@ fun App() {
                 )
 
                 AppDialog.MediaLibrary -> PlaylistsDialog(
-                    viewModel = searchViewModel,
+                    state = PlaylistsDialogUiState(
+                        activeBrowsedFolderSource = searchViewModel.activeBrowsedFolderSource,
+                        activeBrowsedFolderPath = searchViewModel.activeBrowsedFolderPath,
+                        customMediaSources = searchViewModel.customMediaSources,
+                        localPlaylists = searchViewModel.localPlaylists,
+                        localMediaStatusMessage = searchViewModel.localMediaStatusMessage,
+                        isMobileUi = searchViewModel.isMobileUi,
+                        isAuthorized = searchViewModel.currentAccessToken.isNotBlank(),
+                        isUserPlaylistsLoading = searchViewModel.isUserPlaylistsLoading,
+                        userPlaylists = searchViewModel.userPlaylists,
+                        activePlaylistDownloadProgress = searchViewModel.activePlaylistDownloadProgress,
+                        playerTrackId = searchViewModel.playerTrackId,
+                        playerIsPlaying = searchViewModel.playerIsPlaying,
+                        playerIsPaused = searchViewModel.playerIsPaused,
+                    ),
+                    actions = PlaylistsDialogActions(
+                        onResetBrowsedFolder = searchViewModel::resetBrowsedFolder,
+                        onUpdateBrowsedFolder = { source, path ->
+                            searchViewModel.activeBrowsedFolderSource = source
+                            searchViewModel.activeBrowsedFolderPath = path
+                        },
+                        onBrowseFolder = searchViewModel.localMediaManager::browseFolderAsync,
+                        onPlayFolder = { path, name, source, recursive ->
+                            searchViewModel.playFolder(
+                                folderPath = path,
+                                folderName = name,
+                                source = source,
+                                isRecursive = recursive,
+                            )
+                        },
+                        onTogglePlayPause = searchViewModel::togglePlayPause,
+                        onPlaySingleLocalTrack = { track, tracks, folderName, folderPath, source ->
+                            searchViewModel.playSingleLocalTrack(
+                                track = track,
+                                folderTracks = tracks,
+                                folderName = folderName,
+                                folderPath = folderPath,
+                                source = source,
+                            )
+                        },
+                        onAddToUpNext = { track -> searchViewModel.addToUpNext(track) },
+                        onAddCustomSource = searchViewModel::addCustomSource,
+                        onRemoveCustomSource = searchViewModel::removeCustomSource,
+                        onOpenCustomSource = searchViewModel::openCustomSource,
+                        onCountAvailableTracks = searchViewModel.localMediaManager::countAvailableTracks,
+                        onExportLocalPlaylist = searchViewModel::exportLocalPlaylist,
+                        onOpenLocalPlaylist = { playlist ->
+                            searchViewModel.openLocalPlaylist(playlist)
+                            searchViewModel.tracksListOrigin = TracksListOrigin.MEDIA_LIBRARY
+                        },
+                        onCreateLocalPlaylist = { title, desc -> searchViewModel.createLocalPlaylist(title, desc) },
+                        onRenameLocalPlaylist = searchViewModel::renameLocalPlaylist,
+                        onApplyLocalPlaylistRemoval = searchViewModel::applyLocalPlaylistRemoval,
+                        onOpenYandexPlaylist = { playlist ->
+                            searchViewModel.loadPlaylist(playlist)
+                            searchViewModel.tracksListOrigin = TracksListOrigin.MEDIA_LIBRARY
+                        },
+                        onDownloadYandexPlaylist = searchViewModel::downloadYandexPlaylistToLocal,
+                        onCancelPlaylistDownload = searchViewModel::cancelPlaylistDownload,
+                        onRenameYandexPlaylist = searchViewModel::renameYandexPlaylist,
+                    ),
                     onDismiss = { dialog = null },
                     selectedTab = nav.mediaLibraryTab,
                     onTabSelected = { nav.mediaLibraryTab = it },

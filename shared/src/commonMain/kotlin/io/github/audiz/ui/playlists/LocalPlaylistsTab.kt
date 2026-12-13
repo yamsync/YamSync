@@ -18,7 +18,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.audiz.SearchViewModel
 import io.github.audiz.models.CustomMediaSource
 import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.LocalSourceType
@@ -26,7 +25,12 @@ import io.github.audiz.models.LocalSourceType
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LocalPlaylistsTab(
-    viewModel: SearchViewModel,
+    customMediaSources: List<CustomMediaSource>,
+    localPlaylists: List<LocalPlaylist>,
+    isMobileUi: Boolean,
+    onRemoveCustomSource: (String) -> Unit,
+    onCountAvailableTracks: suspend (List<String>) -> Int,
+    onExportLocalPlaylist: (String) -> Unit,
     onAddSourceClick: () -> Unit,
     onOpenSource: (CustomMediaSource) -> Unit,
     onBrowseFolder: (CustomMediaSource) -> Unit,
@@ -70,7 +74,7 @@ internal fun LocalPlaylistsTab(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                     ) {
                         Text(
-                            text = "${viewModel.customMediaSources.size}",
+                            text = "${customMediaSources.size}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -92,7 +96,7 @@ internal fun LocalPlaylistsTab(
             }
         }
 
-        if (viewModel.customMediaSources.isEmpty()) {
+        if (customMediaSources.isEmpty()) {
             item(key = "custom_sources_empty") {
                 Card(
                     shape = RoundedCornerShape(12.dp),
@@ -128,13 +132,13 @@ internal fun LocalPlaylistsTab(
                 }
             }
         } else {
-            itemsIndexed(viewModel.customMediaSources, key = { index, source -> "source_${source.id}_$index" }) { index, source ->
+            itemsIndexed(customMediaSources, key = { index, source -> "source_${source.id}_$index" }) { index, source ->
                 CustomSourceCard(
                     source = source,
                     onOpen = { onOpenSource(source) },
                     onBrowse = if (source.type == LocalSourceType.FOLDER) { { onBrowseFolder(source) } } else null,
-                    onDelete = { viewModel.removeCustomSource(source.id) },
-                    compactActions = !viewModel.isMobileUi
+                    onDelete = { onRemoveCustomSource(source.id) },
+                    compactActions = !isMobileUi
                 )
             }
         }
@@ -175,7 +179,7 @@ internal fun LocalPlaylistsTab(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                     ) {
                         Text(
-                            text = "${viewModel.localPlaylists.size}",
+                            text = "${localPlaylists.size}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -197,7 +201,7 @@ internal fun LocalPlaylistsTab(
             }
         }
 
-        if (viewModel.localPlaylists.isEmpty()) {
+        if (localPlaylists.isEmpty()) {
             item(key = "local_playlists_empty") {
                 Card(
                     shape = RoundedCornerShape(12.dp),
@@ -233,9 +237,9 @@ internal fun LocalPlaylistsTab(
                 }
             }
         } else {
-            itemsIndexed(viewModel.localPlaylists, key = { index, playlist -> "playlist_${playlist.id}_$index" }) { index, playlist ->
+            itemsIndexed(localPlaylists, key = { index, playlist -> "playlist_${playlist.id}_$index" }) { index, playlist ->
                 val availability = produceState(initialValue = null as Int?, playlist.trackPaths) {
-                    value = viewModel.localMediaManager.countAvailableTracks(playlist.trackPaths)
+                    value = onCountAvailableTracks(playlist.trackPaths)
                 }.value
                 val availableCount = availability
                 val isFullyAvailable = availableCount != null && availableCount == playlist.trackCount
@@ -314,7 +318,7 @@ internal fun LocalPlaylistsTab(
 
                                 PlaylistMoreMenu(
                                     onRename = { onRenameClick(playlist) },
-                                    onExportM3u = { viewModel.exportLocalPlaylist(playlist.id) },
+                                    onExportM3u = { onExportLocalPlaylist(playlist.id) },
                                     onDelete = { onDeleteClick(playlist) }
                                 )
                             }
