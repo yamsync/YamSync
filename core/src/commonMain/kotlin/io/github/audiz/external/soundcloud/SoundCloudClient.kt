@@ -12,8 +12,13 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 
 class SoundCloudClient(
@@ -171,60 +176,75 @@ class SoundCloudClient(
         }
     }
 
-    private fun selectPreferredTranscoding(transcodings: List<TranscodingInfo>): TranscodingInfo? {
-        val mp3Progressive = transcodings.firstOrNull {
+    private fun orderedTranscodings(transcodings: List<TranscodingInfo>): List<TranscodingInfo> {
+        val mp3Progressive = transcodings.filter {
             it.protocol.equals("progressive", ignoreCase = true) && it.mimeType.contains("mpeg", ignoreCase = true)
         }
-        if (mp3Progressive != null) return mp3Progressive
-
-        val mp3Hls = transcodings.firstOrNull {
+        val mp3Hls = transcodings.filter {
             it.protocol.equals("hls", ignoreCase = true) && it.mimeType.contains("mpeg", ignoreCase = true)
         }
-        if (mp3Hls != null) return mp3Hls
-
-        return transcodings.firstOrNull {
-            it.protocol.equals("progressive", ignoreCase = true)
+        val otherProgressive = transcodings.filter {
+            it.protocol.equals("progressive", ignoreCase = true) && !it.mimeType.contains("mpeg", ignoreCase = true)
         }
+        return (mp3Progressive + mp3Hls + otherProgressive).distinctBy { it.url }
     }
+
+    private fun selectPreferredTranscoding(transcodings: List<TranscodingInfo>): TranscodingInfo? =
+        orderedTranscodings(transcodings).firstOrNull()
 
     suspend fun getTrackStreamMeta(scTrackId: String): TrackStreamMeta {
         val transcodings = transcodingsCache[scTrackId] ?: fetchTrackTranscodings(scTrackId)
-        val selected = selectPreferredTranscoding(transcodings)
-            ?: throw Exception("Для трека SoundCloud $scTrackId нет поддерживаемого MP3-потока")
+        val candidates = orderedTranscodings(transcodings)
+        if (candidates.isEmpty()) {
+            throw Exception("Для трека SoundCloud $scTrackId нет поддерживаемого MP3-потока")
+        }
 
-        val resolvedUrl = resolveTranscodingStreamUrl(selected)
+        var lastError: String? = null
+        for (selected in candidates) {
+            try {
+                val resolvedUrl = resolveTranscodingStreamUrl(selected)
 
-        if (selected.protocol.equals("hls", ignoreCase = true)) {
-            val hlsBytes = hlsAudioCache[scTrackId] ?: downloadHlsMp3(resolvedUrl).also { bytes ->
-                if (hlsAudioCache.size >= 4) {
-                    val oldestKey = hlsAudioCache.keys.firstOrNull()
-                    if (oldestKey != null) hlsAudioCache.remove(oldestKey)
+                if (selected.protocol.equals("hls", ignoreCase = true)) {
+                    val hlsBytes = hlsAudioCache[scTrackId] ?: downloadHlsMp3(resolvedUrl).also { bytes ->
+                        if (hlsAudioCache.size >= 4) {
+                            val oldestKey = hlsAudioCache.keys.firstOrNull()
+                            if (oldestKey != null) hlsAudioCache.remove(oldestKey)
+                        }
+                        hlsAudioCache[scTrackId] = bytes
+                    }
+                    CoreLogger.i("SoundCloudClient", "Подготовлен HLS MP3 для sc:$scTrackId (${hlsBytes.size} байт)")
+                    return TrackStreamMeta(
+                        directUrl = "$HLS_URL_PREFIX$scTrackId",
+                        aesKey = ByteArray(0),
+                        codec = "mp3",
+                        bitrate = 128,
+                        totalSizeBytes = hlsBytes.size.toLong(),
+                    )
                 }
-                hlsAudioCache[scTrackId] = bytes
+
+                val totalSize = probeContentLength(resolvedUrl)
+                if (totalSize <= 0L) {
+                    lastError = "не удалось определить размер (${selected.protocol})"
+                    continue
+                }
+
+                CoreLogger.i("SoundCloudClient", "Получен progressive MP3 для sc:$scTrackId ($totalSize байт)")
+                return TrackStreamMeta(
+                    directUrl = resolvedUrl,
+                    aesKey = ByteArray(0),
+                    codec = "mp3",
+                    bitrate = 128,
+                    totalSizeBytes = totalSize,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = "${selected.protocol}: ${e.message}"
+                CoreLogger.w("SoundCloudClient", "Transcoding ${selected.protocol} для sc:$scTrackId не сработал: ${e.message}")
             }
-            CoreLogger.i("SoundCloudClient", "Подготовлен HLS MP3 для sc:$scTrackId (${hlsBytes.size} байт)")
-            return TrackStreamMeta(
-                directUrl = "$HLS_URL_PREFIX$scTrackId",
-                aesKey = ByteArray(0),
-                codec = "mp3",
-                bitrate = 128,
-                totalSizeBytes = hlsBytes.size.toLong(),
-            )
         }
 
-        val totalSize = probeContentLength(resolvedUrl)
-        if (totalSize <= 0L) {
-            throw Exception("Не удалось определить размер аудиопотока SoundCloud")
-        }
-
-        CoreLogger.i("SoundCloudClient", "Получен progressive MP3 для sc:$scTrackId ($totalSize байт)")
-        return TrackStreamMeta(
-            directUrl = resolvedUrl,
-            aesKey = ByteArray(0),
-            codec = "mp3",
-            bitrate = 128,
-            totalSizeBytes = totalSize,
-        )
+        throw Exception("Не удалось получить аудиопоток SoundCloud для sc:$scTrackId${lastError?.let { ": $it" }.orEmpty()}")
     }
 
     fun readHlsRange(hlsUrl: String, startByte: Long, endByte: Long): ByteArray {
@@ -333,20 +353,24 @@ class SoundCloudClient(
             throw Exception("Пустой HLS манифест SoundCloud")
         }
 
-        val chunks = mutableListOf<ByteArray>()
-        var totalBytes = 0
-        for (segUrl in segmentUrls) {
-            val segResponse = getHttpClient().get(segUrl) {
-                header(HttpHeaders.UserAgent, WEB_USER_AGENT)
-            }
-            if (!segResponse.status.isSuccess()) {
-                throw Exception("Ошибка загрузки сегмента SoundCloud HLS: HTTP ${segResponse.status.value}")
-            }
-            val bytes = segResponse.bodyAsBytes()
-            chunks.add(bytes)
-            totalBytes += bytes.size
+        val semaphore = Semaphore(6)
+        val chunks = coroutineScope {
+            segmentUrls.map { segUrl ->
+                async {
+                    semaphore.withPermit {
+                        val segResponse = getHttpClient().get(segUrl) {
+                            header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+                        }
+                        if (!segResponse.status.isSuccess()) {
+                            throw Exception("Ошибка загрузки сегмента SoundCloud HLS: HTTP ${segResponse.status.value}")
+                        }
+                        segResponse.bodyAsBytes()
+                    }
+                }
+            }.awaitAll()
         }
 
+        val totalBytes = chunks.sumOf { it.size }
         val result = ByteArray(totalBytes)
         var pos = 0
         for (chunk in chunks) {
