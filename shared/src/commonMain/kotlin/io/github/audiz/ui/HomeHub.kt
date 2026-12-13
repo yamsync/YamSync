@@ -35,8 +35,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
@@ -86,15 +84,11 @@ import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.sync.YamSyncConnectionState
 import io.github.audiz.ui.playlists.formatTrackPlural
 
-private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
-    start + (stop - start) * fraction
-
 @Composable
 internal fun HomeHeroCoverBackdrop(
     coverBitmap: ImageBitmap?,
     heightDp: Dp,
     unscrolledHeightDp: Dp,
-    backdropProtection: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val scrimAlpha by animateFloatAsState(
@@ -149,21 +143,22 @@ internal fun HomeHeroCoverBackdrop(
             }
         }
         if (scrimAlpha > 0.001f) {
-            val protection = backdropProtection.coerceIn(0f, 1f)
-            val scrimBrush = if (isDark) {
-                Brush.verticalGradient(
-                    0.0f to Color.Black.copy(alpha = lerpFloat(0.14f, 0.24f, protection)),
-                    0.35f to Color.Black.copy(alpha = lerpFloat(0.18f, 0.40f, protection)),
-                    0.68f to Color.Black.copy(alpha = lerpFloat(0.26f, 0.56f, protection)),
-                    1.0f to Color.Black.copy(alpha = lerpFloat(0.42f, 0.68f, protection)),
-                )
-            } else {
-                Brush.verticalGradient(
-                    0.0f to colors.background.copy(alpha = lerpFloat(0.04f, 0.14f, protection)),
-                    0.40f to colors.background.copy(alpha = lerpFloat(0.10f, 0.36f, protection)),
-                    0.72f to colors.background.copy(alpha = lerpFloat(0.26f, 0.54f, protection)),
-                    1.0f to colors.background.copy(alpha = lerpFloat(0.54f, 0.72f, protection)),
-                )
+            val scrimBrush = remember(isDark, colors.background) {
+                if (isDark) {
+                    Brush.verticalGradient(
+                        0.0f to Color.Black.copy(alpha = 0.18f),
+                        0.38f to Color.Black.copy(alpha = 0.28f),
+                        0.72f to Color.Black.copy(alpha = 0.42f),
+                        1.0f to Color.Black.copy(alpha = 0.56f),
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        0.0f to colors.background.copy(alpha = 0.08f),
+                        0.40f to colors.background.copy(alpha = 0.20f),
+                        0.72f to colors.background.copy(alpha = 0.40f),
+                        1.0f to colors.background.copy(alpha = 0.62f),
+                    )
+                }
             }
             Box(
                 modifier = Modifier
@@ -187,7 +182,6 @@ internal fun HomeHub(
     onOpenCollections: () -> Unit,
     onAddToPlaylist: ((FullTrackInfo) -> Unit)? = null,
     hasHeroCover: Boolean = false,
-    heroBackdropProtection: Float = 0f,
     onQuickAccessTopInRoot: (Float?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -217,21 +211,20 @@ internal fun HomeHub(
     val density = LocalDensity.current
     val colors = MaterialTheme.colorScheme
     val isDark = colors.surface.luminance() < 0.5f
-    val heroTextShadow = remember(hasHeroCover, heroBackdropProtection, isDark, colors.background, density) {
-        if (!hasHeroCover || heroBackdropProtection <= 0.02f) {
+    val heroTextShadow = remember(hasHeroCover, isDark, colors.background, density) {
+        if (!hasHeroCover) {
             null
         } else {
-            val p = heroBackdropProtection.coerceIn(0f, 1f)
             val shadowColor = if (isDark) {
-                Color.Black.copy(alpha = 0.72f * p)
+                Color.Black.copy(alpha = 0.55f)
             } else {
-                colors.background.copy(alpha = 0.76f * p)
+                colors.background.copy(alpha = 0.60f)
             }
             with(density) {
                 Shadow(
                     color = shadowColor,
-                    offset = Offset(0f, 0.5.dp.toPx()),
-                    blurRadius = (9.dp + 11.dp * p).toPx(),
+                    offset = Offset(0f, 0.75.dp.toPx()),
+                    blurRadius = 3.dp.toPx(),
                 )
             }
         }
@@ -562,22 +555,19 @@ private fun ShadowedIcon(
     if (shadow == null) {
         Icon(imageVector = imageVector, contentDescription = contentDescription, tint = tint, modifier = modifier)
     } else {
-        val blurDp = with(LocalDensity.current) { (shadow.blurRadius * 0.45f).toDp() }.coerceAtLeast(3.dp)
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = imageVector,
                 contentDescription = null,
-                tint = shadow.color.copy(alpha = shadow.color.alpha * 0.85f),
-                modifier = modifier
-                    .offset(y = 0.5.dp)
-                    .blur(radius = blurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded),
+                tint = shadow.color.copy(alpha = shadow.color.alpha * 0.55f),
+                modifier = modifier.offset(y = 0.75.dp),
             )
             Icon(imageVector = imageVector, contentDescription = contentDescription, tint = tint, modifier = modifier)
         }
     }
 }
 
-private fun DrawScope.drawEqualizerBars(color: Color) {
+private fun DrawScope.drawEqualizerBars(color: Color, offsetY: Float = 0f) {
     val tops = floatArrayOf(0.52f, 0.28f, 0.02f, 0.24f, 0.52f)
     val bottoms = floatArrayOf(0.82f, 0.82f, 0.92f, 1.00f, 0.82f)
     val count = tops.size
@@ -594,7 +584,7 @@ private fun DrawScope.drawEqualizerBars(color: Color) {
         val left = startX + i * (barWidth + gap)
         drawRoundRect(
             color = color,
-            topLeft = Offset(left, top),
+            topLeft = Offset(left, top + offsetY),
             size = Size(barWidth, barHeight),
             cornerRadius = radius,
         )
@@ -607,22 +597,14 @@ private fun WaveEqualizerIcon(
     shadow: Shadow? = null,
     modifier: Modifier = Modifier,
 ) {
-    if (shadow == null) {
-        Canvas(modifier = modifier) { drawEqualizerBars(color) }
-    } else {
-        val blurDp = with(LocalDensity.current) { (shadow.blurRadius * 0.45f).toDp() }.coerceAtLeast(3.dp)
-        val shadowColor = shadow.color.copy(alpha = shadow.color.alpha * 0.85f)
-        Box(modifier = modifier) {
-            Canvas(
-                modifier = Modifier
-                    .matchParentSize()
-                    .offset(y = 0.5.dp)
-                    .blur(radius = blurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-            ) {
-                drawEqualizerBars(shadowColor)
-            }
-            Canvas(modifier = Modifier.matchParentSize()) { drawEqualizerBars(color) }
+    Canvas(modifier = modifier) {
+        if (shadow != null) {
+            drawEqualizerBars(
+                color = shadow.color.copy(alpha = shadow.color.alpha * 0.55f),
+                offsetY = 0.75.dp.toPx(),
+            )
         }
+        drawEqualizerBars(color = color)
     }
 }
 
