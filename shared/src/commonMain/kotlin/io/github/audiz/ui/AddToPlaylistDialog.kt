@@ -47,21 +47,42 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import io.github.audiz.AppConfigKeys
-import io.github.audiz.SearchViewModel
 import io.github.audiz.isPlatformPickerSupported
 import io.github.audiz.loadAppConfig
 import io.github.audiz.pickSaveFile
 import io.github.audiz.sanitizeKeepSpaces
 import io.github.audiz.saveAppConfig
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.PlaylistInfo
+import io.github.audiz.models.YandexPlaylistDetails
+
+data class AddToPlaylistUiState(
+    val localPlaylists: List<LocalPlaylist>,
+    val userPlaylists: List<PlaylistInfo>,
+    val userPlaylistsTrackIds: Map<Long, Set<String>>,
+)
+
+data class AddToPlaylistActions(
+    val onAddToUpNext: (track: FullTrackInfo, first: Boolean) -> Unit,
+    val onCreateLocalPlaylist: (title: String) -> LocalPlaylist,
+    val onIsTrackInLocalPlaylist: (playlist: LocalPlaylist, track: FullTrackInfo) -> Boolean,
+    val onAddTrackToLocalPlaylist: (playlistId: String, track: FullTrackInfo) -> Unit,
+    val onRemoveTrackFromLocalPlaylist: (playlistId: String, track: FullTrackInfo) -> Unit,
+    val onCreateYandexPlaylist: (title: String, onComplete: (PlaylistInfo?) -> Unit) -> Unit,
+    val onLoadYandexPlaylistDetails: suspend (playlist: PlaylistInfo) -> YandexPlaylistDetails?,
+    val onAddTrackToYandexPlaylist: (playlist: PlaylistInfo, track: FullTrackInfo, onComplete: (Boolean) -> Unit) -> Unit,
+    val onRemoveTrackFromYandexPlaylist: (playlist: PlaylistInfo, track: FullTrackInfo, onComplete: (Boolean) -> Unit) -> Unit,
+    val onSaveTrackToFilePath: (track: FullTrackInfo, savePath: String, onComplete: () -> Unit) -> Unit,
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddToPlaylistDialog(
     track: FullTrackInfo,
-    viewModel: SearchViewModel,
-    onDismiss: () -> Unit
+    state: AddToPlaylistUiState,
+    actions: AddToPlaylistActions,
+    onDismiss: () -> Unit,
 ) {
     val tabs = remember {
         if (isPlatformPickerSupported) {
@@ -237,13 +258,13 @@ fun AddToPlaylistDialog(
                             icon = Icons.Filled.SkipNext,
                             highlighted = true,
                             modifier = Modifier.weight(1f),
-                            onClick = { viewModel.addToUpNext(track, first = true); onDismiss() }
+                            onClick = { actions.onAddToUpNext(track, true); onDismiss() }
                         )
                         QueueActionRow(
                             title = "В очередь",
                             icon = Icons.AutoMirrored.Filled.PlaylistAdd,
                             modifier = Modifier.weight(1f),
-                            onClick = { viewModel.addToUpNext(track); onDismiss() }
+                            onClick = { actions.onAddToUpNext(track, false); onDismiss() }
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
@@ -301,8 +322,8 @@ fun AddToPlaylistDialog(
                             IconButton(
                                 onClick = {
                                     if (newLocalTitle.isNotBlank()) {
-                                        val created = viewModel.createLocalPlaylist(newLocalTitle)
-                                        viewModel.addTrackToLocalPlaylist(created.id, track)
+                                        val created = actions.onCreateLocalPlaylist(newLocalTitle)
+                                        actions.onAddTrackToLocalPlaylist(created.id, track)
                                         onDismiss()
                                     }
                                 },
@@ -316,7 +337,7 @@ fun AddToPlaylistDialog(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                if (viewModel.localPlaylists.isEmpty()) {
+                if (state.localPlaylists.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -339,8 +360,8 @@ fun AddToPlaylistDialog(
                                 .fillMaxSize().padding(end = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            itemsIndexed(viewModel.localPlaylists, key = { index, playlist -> "local_${playlist.id}_$index" }) { index, playlist ->
-                                val isAlreadyIn = viewModel.isTrackInLocalPlaylist(playlist, track)
+                            itemsIndexed(state.localPlaylists, key = { index, playlist -> "local_${playlist.id}_$index" }) { index, playlist ->
+                                val isAlreadyIn = actions.onIsTrackInLocalPlaylist(playlist, track)
 
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
@@ -354,9 +375,9 @@ fun AddToPlaylistDialog(
                                         .pointerHoverIcon(PointerIcon.Hand)
                                         .clickable {
                                             if (isAlreadyIn) {
-                                                viewModel.removeTrackFromLocalPlaylist(playlist.id, track)
+                                                actions.onRemoveTrackFromLocalPlaylist(playlist.id, track)
                                             } else {
-                                                viewModel.addTrackToLocalPlaylist(playlist.id, track)
+                                                actions.onAddTrackToLocalPlaylist(playlist.id, track)
                                                 onDismiss()
                                             }
                                         }
@@ -406,7 +427,7 @@ fun AddToPlaylistDialog(
                                                 )
                                                 IconButton(
                                                     onClick = {
-                                                        viewModel.removeTrackFromLocalPlaylist(playlist.id, track)
+                                                        actions.onRemoveTrackFromLocalPlaylist(playlist.id, track)
                                                     },
                                                     modifier = Modifier.size(28.dp).pointerHoverIcon(PointerIcon.Hand)
                                                 ) {
@@ -477,9 +498,9 @@ fun AddToPlaylistDialog(
                                     onClick = {
                                         if (newYandexTitle.isNotBlank()) {
                                             isActionInProgress = true
-                                            viewModel.createYandexPlaylist(newYandexTitle) { created ->
+                                            actions.onCreateYandexPlaylist(newYandexTitle) { created ->
                                                 if (created != null) {
-                                                    viewModel.addTrackToYandexPlaylist(created, track) {
+                                                    actions.onAddTrackToYandexPlaylist(created, track) {
                                                         isActionInProgress = false
                                                         onDismiss()
                                                     }
@@ -500,7 +521,7 @@ fun AddToPlaylistDialog(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    if (viewModel.userPlaylists.isEmpty()) {
+                    if (state.userPlaylists.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -523,11 +544,11 @@ fun AddToPlaylistDialog(
                                     .fillMaxSize().padding(end = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                itemsIndexed(viewModel.userPlaylists, key = { index, playlist -> "ya_${playlist.kind ?: playlist.uid}_$index" }) { index, playlist ->
+                                itemsIndexed(state.userPlaylists, key = { index, playlist -> "ya_${playlist.kind ?: playlist.uid}_$index" }) { index, playlist ->
                                     val kind = playlist.kind
                                     val cleanTrackId = (track.realId?.ifBlank { null } ?: track.id).removePrefix("local:").substringBefore(":")
                                     val rawTrackId = track.id.removePrefix("local:").substringBefore(":")
-                                    val isCachedInPlaylist = kind != null && viewModel.userPlaylistsTrackIds[kind]?.let { ids ->
+                                    val isCachedInPlaylist = kind != null && state.userPlaylistsTrackIds[kind]?.let { ids ->
                                         ids.contains(cleanTrackId) || ids.contains(rawTrackId) || ids.contains(track.id)
                                     } == true
                                     val isAlreadyIn = when (yandexPlaylistsWithTrack[kind]) {
@@ -540,7 +561,7 @@ fun AddToPlaylistDialog(
 
                                     LaunchedEffect(kind, cleanTrackId) {
                                         if (kind != null && !isCachedInPlaylist && !yandexPlaylistsWithTrack.containsKey(kind)) {
-                                            val details = viewModel.loadYandexPlaylistDetails(playlist)
+                                            val details = actions.onLoadYandexPlaylistDetails(playlist)
                                             val hasTrack = details?.tracks?.any { item ->
                                                 val itemCleanId = item.id.substringBefore(":")
                                                 if (isCleanIdNumeric) {
@@ -570,14 +591,14 @@ fun AddToPlaylistDialog(
                                             .clickable(enabled = !isActionInProgress) {
                                                 isActionInProgress = true
                                                 if (isAlreadyIn) {
-                                                    viewModel.removeTrackFromYandexPlaylist(playlist, track) { success ->
+                                                    actions.onRemoveTrackFromYandexPlaylist(playlist, track) { success ->
                                                         isActionInProgress = false
                                                         if (success && kind != null) {
                                                             yandexPlaylistsWithTrack[kind] = false
                                                         }
                                                     }
                                                 } else {
-                                                    viewModel.addTrackToYandexPlaylist(playlist, track) { success ->
+                                                    actions.onAddTrackToYandexPlaylist(playlist, track) { success ->
                                                         isActionInProgress = false
                                                         if (success && kind != null) {
                                                             yandexPlaylistsWithTrack[kind] = true
@@ -634,7 +655,7 @@ fun AddToPlaylistDialog(
                                                     IconButton(
                                                         onClick = {
                                                             isActionInProgress = true
-                                                            viewModel.removeTrackFromYandexPlaylist(playlist, track) { success ->
+                                                            actions.onRemoveTrackFromYandexPlaylist(playlist, track) { success ->
                                                                 isActionInProgress = false
                                                                 if (success && kind != null) {
                                                                     yandexPlaylistsWithTrack[kind] = false
@@ -754,7 +775,7 @@ fun AddToPlaylistDialog(
                                 val savePath = pickSaveFile(defaultFileName)
                                 if (!savePath.isNullOrBlank()) {
                                     isSavingToFile = true
-                                    viewModel.saveTrackToFilePath(track, savePath) {
+                                    actions.onSaveTrackToFilePath(track, savePath) {
                                         isSavingToFile = false
                                         onDismiss()
                                     }

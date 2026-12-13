@@ -60,7 +60,9 @@ import io.github.audiz.ui.rememberCoverBitmap
 import io.github.audiz.ui.CollectionsShowcaseScreen
 import io.github.audiz.ui.PlaylistsDialog
 import io.github.audiz.ui.UpNextDialog
+import io.github.audiz.ui.AddToPlaylistActions
 import io.github.audiz.ui.AddToPlaylistDialog
+import io.github.audiz.ui.AddToPlaylistUiState
 import io.github.audiz.ui.LogsDialog
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.ui.LocalAiBlacklist
@@ -1079,7 +1081,23 @@ fun App() {
 
                 is AppDialog.AddToPlaylist -> AddToPlaylistDialog(
                     track = current.track,
-                    viewModel = searchViewModel,
+                    state = AddToPlaylistUiState(
+                        localPlaylists = searchViewModel.localPlaylists,
+                        userPlaylists = searchViewModel.userPlaylists,
+                        userPlaylistsTrackIds = searchViewModel.userPlaylistsTrackIds,
+                    ),
+                    actions = AddToPlaylistActions(
+                        onAddToUpNext = { track, first -> searchViewModel.addToUpNext(track, first = first) },
+                        onCreateLocalPlaylist = { title -> searchViewModel.createLocalPlaylist(title) },
+                        onIsTrackInLocalPlaylist = searchViewModel::isTrackInLocalPlaylist,
+                        onAddTrackToLocalPlaylist = { id, track -> searchViewModel.addTrackToLocalPlaylist(id, track) },
+                        onRemoveTrackFromLocalPlaylist = { id, track -> searchViewModel.removeTrackFromLocalPlaylist(id, track) },
+                        onCreateYandexPlaylist = { title, cb -> searchViewModel.createYandexPlaylist(title, cb) },
+                        onLoadYandexPlaylistDetails = searchViewModel::loadYandexPlaylistDetails,
+                        onAddTrackToYandexPlaylist = { pl, track, cb -> searchViewModel.addTrackToYandexPlaylist(pl, track, cb) },
+                        onRemoveTrackFromYandexPlaylist = { pl, track, cb -> searchViewModel.removeTrackFromYandexPlaylist(pl, track, cb) },
+                        onSaveTrackToFilePath = { track, path, cb -> searchViewModel.saveTrackToFilePath(track, path) { cb() } },
+                    ),
                     onDismiss = { dialog = null }
                 )
 
