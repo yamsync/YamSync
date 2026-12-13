@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.audiz.external.isSoundCloudTrackId
+import io.github.audiz.external.isYouTubeAlbumBrowseId
 import io.github.audiz.external.isYouTubeTrackId
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
@@ -330,11 +331,15 @@ private fun ResultCard(
             )
         }
         "playlist" -> item.playlist?.let { playlist ->
+            val isYtAlbum = isYouTubeAlbumBrowseId(playlist.playlistUuid)
             CompactEntityRow(
                 title = playlist.title.ifBlank { "Без названия" },
-                typeLabel = "Плейлист",
-                typeColor = searchTypeColor("playlist"),
-                meta = listOf(if (playlist.trackCount > 0) "${playlist.trackCount} треков" else ""),
+                typeLabel = if (isYtAlbum) "Альбом" else "Плейлист",
+                typeColor = searchTypeColor(if (isYtAlbum) "album" else "playlist"),
+                meta = listOfNotNull(
+                    playlist.description?.takeIf { it.isNotBlank() },
+                    if (playlist.trackCount > 0) "${playlist.trackCount} треков" else null,
+                ),
                 onClick = { onPlaylistClick(playlist) }
             )
         }

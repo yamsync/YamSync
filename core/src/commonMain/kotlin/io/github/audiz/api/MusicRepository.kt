@@ -1,5 +1,6 @@
 package io.github.audiz.api
 
+import io.github.audiz.external.isYouTubeBrowseId
 import io.github.audiz.external.soundcloud.SoundCloudClient
 import io.github.audiz.external.youtube.YouTubeMusicClient
 import io.github.audiz.models.*
@@ -36,6 +37,12 @@ class MusicRepository(
 
     suspend fun searchYouTubeTracks(query: String, limit: Int = 25): List<TrackInfo> =
         youTubeMusicClient.searchTracks(query, limit)
+
+    suspend fun searchYouTubeCatalog(query: String, limit: Int = 35): SearchResults =
+        youTubeMusicClient.searchCatalog(query, limit)
+
+    suspend fun getYouTubeArtistTracks(artistId: String): Pair<List<String>, List<FullTrackInfo>> =
+        youTubeMusicClient.getArtistTracks(artistId)
 
     suspend fun searchSoundCloudTracks(query: String, limit: Int = 25): List<TrackInfo> =
         soundCloudClient.searchTracks(query, limit)
@@ -89,7 +96,11 @@ class MusicRepository(
         playlistsClient.getLikesPlaylistUuid()
 
     suspend fun getPlaylistWithTracksByUuid(uuid: String): Pair<List<String>, List<FullTrackInfo>> =
-        playlistsClient.getPlaylistWithTracksByUuid(uuid)
+        if (isYouTubeBrowseId(uuid)) {
+            youTubeMusicClient.getBrowseTracks(uuid)
+        } else {
+            playlistsClient.getPlaylistWithTracksByUuid(uuid)
+        }
 
     suspend fun getPlaylistTrackIdsByUuid(uuid: String): List<String> =
         playlistsClient.getPlaylistTrackIdsByUuid(uuid)

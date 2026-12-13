@@ -9,6 +9,7 @@ import io.github.audiz.DispatcherIO
 import io.github.audiz.TrackPlaySource
 import io.github.audiz.TracksListOrigin
 import io.github.audiz.api.MusicRepository
+import io.github.audiz.external.isYouTubeArtistId
 import io.github.audiz.getTracksFromLocalPaths
 import io.github.audiz.loadPlaylistTracksCache
 import io.github.audiz.models.*
@@ -486,14 +487,28 @@ class TrackListCoordinator(
                 )
             )
         }
-        startPagination(
-            title = title,
-            cacheKey = cacheKey,
-            restoreTrackId = restoreTrackId,
-            updatePlaylistContext = recordPlaybackSession,
-        ) {
-            withContext(DispatcherIO) {
-                repository.getTrackIds(artistId).result
+        if (isYouTubeArtistId(artistId)) {
+            startPagination(
+                title = title,
+                cacheKey = cacheKey,
+                restoreTrackId = restoreTrackId,
+                updatePlaylistContext = recordPlaybackSession,
+                fetchIdsAndTracksBlock = {
+                    withContext(DispatcherIO) {
+                        repository.getYouTubeArtistTracks(artistId)
+                    }
+                },
+            )
+        } else {
+            startPagination(
+                title = title,
+                cacheKey = cacheKey,
+                restoreTrackId = restoreTrackId,
+                updatePlaylistContext = recordPlaybackSession,
+            ) {
+                withContext(DispatcherIO) {
+                    repository.getTrackIds(artistId).result
+                }
             }
         }
     }

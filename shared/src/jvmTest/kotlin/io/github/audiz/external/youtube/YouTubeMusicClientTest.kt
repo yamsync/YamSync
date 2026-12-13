@@ -1,7 +1,12 @@
 package io.github.audiz.external.youtube
 
+import io.github.audiz.external.extractYouTubeArtistId
+import io.github.audiz.external.extractYouTubeBrowseId
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.isExternalMediaUrl
+import io.github.audiz.external.isYouTubeAlbumBrowseId
+import io.github.audiz.external.isYouTubeArtistId
+import io.github.audiz.external.isYouTubeBrowseId
 import io.github.audiz.external.isYouTubeTrackId
 import io.ktor.client.*
 import kotlin.test.Test
@@ -175,8 +180,235 @@ class YouTubeMusicClientTest {
         assertEquals("abc123", extractYouTubeVideoId("yt:abc123"))
         assertNull(extractYouTubeVideoId("123456"))
 
+        assertTrue(isYouTubeArtistId("yt:artist:UC123"))
+        assertEquals("UC123", extractYouTubeArtistId("yt:artist:UC123"))
+        assertTrue(isYouTubeBrowseId("yt:browse:MPREb_abc"))
+        assertTrue(isYouTubeAlbumBrowseId("yt:browse:MPREb_abc"))
+        assertFalse(isYouTubeAlbumBrowseId("yt:browse:VLPL123"))
+        assertEquals("MPREb_abc", extractYouTubeBrowseId("yt:browse:MPREb_abc"))
+
         assertTrue(isExternalMediaUrl("https://rr1---sn-abc.googlevideo.com/videoplayback?id=1"))
         assertTrue(isExternalMediaUrl("https://lh3.googleusercontent.com/xyz=w600-h600"))
         assertFalse(isExternalMediaUrl("https://avatars.yandex.net/get-music-content/1/2/400x400"))
+    }
+
+    @Test
+    fun parsesBandSearchCatalogWithArtistAlbumsAndMergedSongs() {
+        val generalJson = """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicCardShelfRenderer": {
+                                  "title": { "runs": [ { "text": "Linkin Park" } ] },
+                                  "subtitle": { "runs": [ { "text": "Исполнитель • 202 млн слушателей в месяц" } ] },
+                                  "onTap": {
+                                    "browseEndpoint": {
+                                      "browseId": "UCxgN32UVVztKAQd2HkXzBtw",
+                                      "browseEndpointContextSupportedData": {
+                                        "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ARTIST" }
+                                      }
+                                    }
+                                  },
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "84J_XmGkX48" },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Papercut" } ] } } },
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Композиция" }, { "text": " • " }, { "text": "3:05" } ] } } }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              {
+                                "itemSectionRenderer": {
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_k5TrR5XehBO" } },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Hybrid Theory" } ] } } },
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Альбом • Linkin Park • 2000" } ] } } }
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "navigationEndpoint": { "browseEndpoint": { "browseId": "UCuserProfile" } },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Fan Channel" } ] } } },
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Профиль • @fan" } ] } } }
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "ep1" },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Podcast News" } ] } } },
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Выпуск • News" } ] } } }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val songsJson = """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicShelfRenderer": {
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "gB9P0kpc1O4" },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "In the End" } ] } } },
+                                          {
+                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                              "text": {
+                                                "runs": [
+                                                  { "text": "Linkin Park", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCxgN32UVVztKAQd2HkXzBtw" } } },
+                                                  { "text": " • " },
+                                                  { "text": "Papercuts", "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_123" } } },
+                                                  { "text": " • " },
+                                                  { "text": "3:37" }
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val client = YouTubeMusicClient(getHttpClient = { HttpClient() })
+        val catalog = client.parseSearchCatalog(generalJson, songsJson, "Linkin Park")
+
+        val artists = catalog.items.filter { it.type == "artist" }.mapNotNull { it.artist }
+        assertEquals(1, artists.size)
+        assertEquals("yt:artist:UCxgN32UVVztKAQd2HkXzBtw", artists.single().id)
+        assertEquals("Linkin Park", artists.single().name)
+
+        val collections = catalog.items.filter { it.type == "playlist" }.mapNotNull { it.playlist }
+        assertEquals(1, collections.size)
+        assertEquals("yt:browse:MPREb_k5TrR5XehBO", collections.single().playlistUuid)
+        assertEquals("Hybrid Theory", collections.single().title)
+
+        val tracks = catalog.items.filter { it.type == "track" }.mapNotNull { it.track }
+        assertEquals(2, tracks.size)
+        assertEquals("yt:gB9P0kpc1O4", tracks[0].id)
+        assertEquals("In the End", tracks[0].title)
+        assertEquals("yt:84J_XmGkX48", tracks[1].id)
+        assertEquals("Linkin Park", tracks[1].artists.first().name)
+    }
+
+    @Test
+    fun parsesAlbumBrowseTracksWithHeaderFallback() {
+        val albumJson = """
+            {
+              "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicResponsiveHeaderRenderer": {
+                                  "title": { "runs": [ { "text": "Hybrid Theory" } ] },
+                                  "subtitle": { "runs": [ { "text": "Альбом • 2000" } ] },
+                                  "straplineTextOne": { "runs": [ { "text": "Linkin Park" } ] },
+                                  "thumbnail": {
+                                    "musicThumbnailRenderer": {
+                                      "thumbnail": { "thumbnails": [ { "url": "https://lh3.googleusercontent.com/cover=w120-h120" } ] }
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ],
+                  "secondaryContents": {
+                    "sectionListRenderer": {
+                      "contents": [
+                        {
+                          "musicShelfRenderer": {
+                            "contents": [
+                              {
+                                "musicResponsiveListItemRenderer": {
+                                  "playlistItemData": { "videoId": "vjVkXlxsO8Q" },
+                                  "flexColumns": [
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Papercut" } ] } } }
+                                  ],
+                                  "fixedColumns": [
+                                    { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [ { "text": "3:05" } ] } } }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val client = YouTubeMusicClient(getHttpClient = { HttpClient() })
+        val tracks = client.parseBrowseTracks(albumJson)
+        assertEquals(1, tracks.size)
+        val track = tracks.single()
+        assertEquals("yt:vjVkXlxsO8Q", track.id)
+        assertEquals("Papercut", track.title)
+        assertEquals("Linkin Park", track.artists.first().name)
+        assertEquals("Hybrid Theory", track.albums.firstOrNull()?.title)
+        assertEquals(185_000L, track.durationMs)
+        assertEquals("https://lh3.googleusercontent.com/cover=w600-h600-l90-rj", track.coverUri)
     }
 }

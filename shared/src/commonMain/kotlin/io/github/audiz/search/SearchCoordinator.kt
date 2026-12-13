@@ -207,13 +207,9 @@ class SearchCoordinator(
                         )
                     }
                     SearchSource.YOUTUBE -> {
-                        val ytTracks = withContext(DispatcherIO) {
-                            repository.searchYouTubeTracks(query)
+                        searchResult = withContext(DispatcherIO) {
+                            repository.searchYouTubeCatalog(query)
                         }
-                        searchResult = SearchResults(
-                            query = query,
-                            items = ytTracks.map { TypedResult("track", track = it) },
-                        )
                     }
                     SearchSource.YANDEX -> {
                         if (getAccessToken().isBlank()) {
