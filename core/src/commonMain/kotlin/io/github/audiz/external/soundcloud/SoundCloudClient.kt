@@ -193,54 +193,60 @@ class SoundCloudClient(
         orderedTranscodings(transcodings).firstOrNull()
 
     suspend fun getTrackStreamMeta(scTrackId: String): TrackStreamMeta {
-        val transcodings = transcodingsCache[scTrackId] ?: fetchTrackTranscodings(scTrackId)
-        val candidates = orderedTranscodings(transcodings)
-        if (candidates.isEmpty()) {
-            throw Exception("Для трека SoundCloud $scTrackId нет поддерживаемого MP3-потока")
-        }
-
+        val cached = transcodingsCache[scTrackId]
+        val attempts = if (cached != null) listOf(cached, null) else listOf(null)
         var lastError: String? = null
-        for (selected in candidates) {
-            try {
-                val resolvedUrl = resolveTranscodingStreamUrl(selected)
 
-                if (selected.protocol.equals("hls", ignoreCase = true)) {
-                    val hlsBytes = hlsAudioCache[scTrackId] ?: downloadHlsMp3(resolvedUrl).also { bytes ->
-                        if (hlsAudioCache.size >= 4) {
-                            val oldestKey = hlsAudioCache.keys.firstOrNull()
-                            if (oldestKey != null) hlsAudioCache.remove(oldestKey)
+        for (preset in attempts) {
+            val transcodings = preset ?: fetchTrackTranscodings(scTrackId)
+            val candidates = orderedTranscodings(transcodings)
+            if (candidates.isEmpty()) {
+                lastError = "нет поддерживаемого MP3-потока"
+                continue
+            }
+
+            for (selected in candidates) {
+                try {
+                    val resolvedUrl = resolveTranscodingStreamUrl(selected)
+
+                    if (selected.protocol.equals("hls", ignoreCase = true)) {
+                        val hlsBytes = hlsAudioCache[scTrackId] ?: downloadHlsMp3(resolvedUrl).also { bytes ->
+                            if (hlsAudioCache.size >= 4) {
+                                val oldestKey = hlsAudioCache.keys.firstOrNull()
+                                if (oldestKey != null) hlsAudioCache.remove(oldestKey)
+                            }
+                            hlsAudioCache[scTrackId] = bytes
                         }
-                        hlsAudioCache[scTrackId] = bytes
+                        CoreLogger.i("SoundCloudClient", "Подготовлен HLS MP3 для sc:$scTrackId (${hlsBytes.size} байт)")
+                        return TrackStreamMeta(
+                            directUrl = "$HLS_URL_PREFIX$scTrackId",
+                            aesKey = ByteArray(0),
+                            codec = "mp3",
+                            bitrate = 128,
+                            totalSizeBytes = hlsBytes.size.toLong(),
+                        )
                     }
-                    CoreLogger.i("SoundCloudClient", "Подготовлен HLS MP3 для sc:$scTrackId (${hlsBytes.size} байт)")
+
+                    val totalSize = probeContentLength(resolvedUrl)
+                    if (totalSize <= 0L) {
+                        lastError = "не удалось определить размер (${selected.protocol})"
+                        continue
+                    }
+
+                    CoreLogger.i("SoundCloudClient", "Получен progressive MP3 для sc:$scTrackId ($totalSize байт)")
                     return TrackStreamMeta(
-                        directUrl = "$HLS_URL_PREFIX$scTrackId",
+                        directUrl = resolvedUrl,
                         aesKey = ByteArray(0),
                         codec = "mp3",
                         bitrate = 128,
-                        totalSizeBytes = hlsBytes.size.toLong(),
+                        totalSizeBytes = totalSize,
                     )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = "${selected.protocol}: ${e.message}"
+                    CoreLogger.w("SoundCloudClient", "Transcoding ${selected.protocol} для sc:$scTrackId не сработал: ${e.message}")
                 }
-
-                val totalSize = probeContentLength(resolvedUrl)
-                if (totalSize <= 0L) {
-                    lastError = "не удалось определить размер (${selected.protocol})"
-                    continue
-                }
-
-                CoreLogger.i("SoundCloudClient", "Получен progressive MP3 для sc:$scTrackId ($totalSize байт)")
-                return TrackStreamMeta(
-                    directUrl = resolvedUrl,
-                    aesKey = ByteArray(0),
-                    codec = "mp3",
-                    bitrate = 128,
-                    totalSizeBytes = totalSize,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = "${selected.protocol}: ${e.message}"
-                CoreLogger.w("SoundCloudClient", "Transcoding ${selected.protocol} для sc:$scTrackId не сработал: ${e.message}")
             }
         }
 
@@ -316,17 +322,29 @@ class SoundCloudClient(
     private suspend fun resolveTranscodingStreamUrl(info: TranscodingInfo): String {
         for (attempt in 1..2) {
             val clientId = ensureClientId(forceRefresh = attempt > 1)
-            val response = getHttpClient().get(info.url) {
-                header(HttpHeaders.UserAgent, WEB_USER_AGENT)
-                parameter("client_id", clientId)
+            val queryParts = buildList {
+                add("client_id=$clientId")
                 info.trackAuthorization?.takeIf { it.isNotBlank() }?.let {
-                    parameter("track_authorization", it)
+                    add("track_authorization=$it")
                 }
+            }.joinToString("&")
+            val sep = if ('?' in info.url) '&' else '?'
+            val fullUrl = "${info.url}$sep$queryParts"
+
+            val response = getHttpClient().get(fullUrl) {
+                header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+                header(HttpHeaders.Origin, "https://soundcloud.com")
+                header(HttpHeaders.Referrer, "https://soundcloud.com/")
             }
             if ((response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) && attempt == 1) {
                 continue
             }
             if (!response.status.isSuccess()) {
+                val errBody = runCatching { response.bodyAsText().take(200) }.getOrDefault("")
+                CoreLogger.w(
+                    "SoundCloudClient",
+                    "Transcoding HTTP ${response.status.value} для ${info.url} (auth=${!info.trackAuthorization.isNullOrBlank()}): $errBody"
+                )
                 throw Exception("SoundCloud transcoding вернул HTTP ${response.status.value}")
             }
             val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
