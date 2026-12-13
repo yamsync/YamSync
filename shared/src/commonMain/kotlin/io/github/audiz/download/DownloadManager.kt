@@ -184,6 +184,7 @@ class DownloadManager(
 
                 AppLogger.d("DownloadManager", "Saving to: $basePath / $cleanArtist / $fullFileName (size: ${taggedBytes.size} bytes)")
                 saveTrackFile(basePath, cleanArtist, fullFileName, taggedBytes)
+                localTrackResolver.invalidateCache()
                 downloadVersion++
 
                 if (getPlayingTrackId() == trackId) {
@@ -332,6 +333,8 @@ class DownloadManager(
     }
 
     fun getDownloadedTrackPath(artistName: String, trackTitle: String): String? {
+        @Suppress("UNUSED_VARIABLE")
+        val version = downloadVersion
         return localTrackResolver.getDownloadedTrackPath(artistName, trackTitle)
     }
 
@@ -461,6 +464,7 @@ class DownloadManager(
                 )
 
                 saveTrackFile(basePath, cleanArtist, fullFileName, taggedBytes)
+                localTrackResolver.invalidateCache()
                 downloadVersion++
 
                 if (getPlayingTrackId() == trackId) {

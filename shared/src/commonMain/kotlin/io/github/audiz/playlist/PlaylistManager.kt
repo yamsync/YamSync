@@ -893,13 +893,15 @@ class PlaylistManager(
     }
 
     fun isTrackInAnyPlaylist(track: FullTrackInfo): Boolean {
-        val cleanTrackId = (track.realId?.ifBlank { null } ?: track.id).removePrefix("local:").substringBefore(":")
-        val rawTrackId = track.id.removePrefix("local:").substringBefore(":")
+        if (!io.github.audiz.external.isExternalTrackId(track.id)) {
+            val cleanTrackId = (track.realId?.ifBlank { null } ?: track.id).removePrefix("local:").substringBefore(":")
+            val rawTrackId = track.id.removePrefix("local:").substringBefore(":")
 
-        if (userPlaylistsTrackIds.values.any { ids ->
-            ids.contains(cleanTrackId) || ids.contains(rawTrackId) || ids.contains(track.id)
-        }) {
-            return true
+            if (userPlaylistsTrackIds.values.any { ids ->
+                ids.contains(cleanTrackId) || ids.contains(rawTrackId) || ids.contains(track.id)
+            }) {
+                return true
+            }
         }
 
         return localPlaylists.any { isTrackInLocalPlaylist(it, track) }
