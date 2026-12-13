@@ -64,14 +64,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.audiz.SearchViewModel
-import io.github.audiz.TracksListOrigin
 import io.github.audiz.isPlatformPickerSupported
 import io.github.audiz.launchDirectoryPicker
 import kotlinx.coroutines.CancellationException
 import io.github.audiz.models.ChartCollection
+import io.github.audiz.models.CustomMediaSource
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.models.LastPlaybackSession
 import io.github.audiz.models.LastPlaybackType
+import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.LocalSourceType
 import io.github.audiz.models.NewReleaseAlbum
 import io.github.audiz.models.PersonalPlaylistInfo
@@ -80,6 +81,7 @@ import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.sync.YamSyncConnectionState
 import io.github.audiz.ui.playlists.formatTrackPlural
+import io.github.audiz.wave.WaveDisplayInfo
 
 @Composable
 internal fun HomeHeroCoverBackdrop(
@@ -170,9 +172,61 @@ internal fun HomeHeroCoverBackdrop(
 internal val LocalHomeRowCoversEnabled = compositionLocalOf { true }
 internal val LocalHeroTextShadow = compositionLocalOf<Shadow?> { null }
 
+internal data class HomeHubUiState(
+    val homeLayout: HomeLayout,
+    val homeFreshSourceKey: String?,
+    val homeFreshSources: List<HomeFreshSource>,
+    val editorialCharts: List<ChartCollection>,
+    val editorialNewReleases: List<NewReleaseAlbum>,
+    val lastSession: LastPlaybackSession?,
+    val isHomeRowCoversEnabled: Boolean,
+    val isHomeRowCoversPinned: Boolean,
+    val pinnedHomeQuickCoverUri: String?,
+    val pinnedHomeSecondaryCoverUri: String?,
+    val latestHistoryCoverUri: String?,
+    val musicStoragePath: String,
+    val likedTracksCount: Int,
+    val playerTrackId: String?,
+    val playerIsPlaying: Boolean,
+    val playerIsPaused: Boolean,
+    val playerCoverUri: String?,
+    val isCurrentTrackLiked: Boolean,
+    val isWaveMode: Boolean,
+    val isWaveLoading: Boolean,
+    val isPlayingUpNextTrack: Boolean,
+    val currentWaveTrack: FullTrackInfo?,
+    val currentWaveSeeds: List<String>,
+    val currentWaveDisplay: WaveDisplayInfo?,
+    val currentWaveTitle: String?,
+    val yamSyncConnectionState: YamSyncConnectionState,
+    val customMediaSources: List<CustomMediaSource>,
+    val localPlaylists: List<LocalPlaylist>,
+)
+
+internal data class HomeHubActions(
+    val onFetchPlaylistTracksForHome: suspend (uuid: String?, uid: Long, kind: Long, limit: Int) -> List<FullTrackInfo>,
+    val onResolveCurrentLikesCoverUri: suspend () -> String?,
+    val onResolveCachedHistoryCoverUri: suspend () -> String?,
+    val onResumeLastSession: (LastPlaybackSession) -> Unit,
+    val onLoadChart: (ChartCollection) -> Unit,
+    val onLoadPlaylist: (PlaylistInfo) -> Unit,
+    val onLoadAlbumTracks: (albumId: Long, title: String) -> Unit,
+    val onTogglePlayPause: () -> Unit,
+    val onPlayHomeFreshTrack: (FullTrackInfo, HomeFreshSource) -> Unit,
+    val onAddToUpNext: (FullTrackInfo) -> Unit,
+    val onLoadDownloadedTracksPlaylist: () -> Unit,
+    val onLoadLikesPlaylist: () -> Unit,
+    val onLoadHistory: () -> Unit,
+    val onOpenFolderPlaylist: (path: String, name: String, source: CustomMediaSource) -> Unit,
+    val onOpenCustomSource: (CustomMediaSource) -> Unit,
+    val onOpenLocalPlaylist: (LocalPlaylist) -> Unit,
+    val onAddCustomSource: (path: String) -> Unit,
+)
+
 @Composable
 internal fun HomeHub(
-    viewModel: SearchViewModel,
+    state: HomeHubUiState,
+    actions: HomeHubActions,
     scrollState: ScrollState,
     onOpenMediaLibrary: () -> Unit,
     onOpenDevices: () -> Unit,
@@ -183,12 +237,16 @@ internal fun HomeHub(
     onQuickAccessTopInRoot: (Float?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val layout = viewModel.homeLayout
-    val freshTracks = rememberHomeFreshTracks(viewModel, layout.isVisible(HomeSection.FRESH_TRACKS))
-    val lastSession = viewModel.playbackSessionManager.currentSession
-    val hasContinue = lastSession != null && lastSession.type != LastPlaybackType.WAVE && !viewModel.playerIsPlaying
-    val hasNewReleases = viewModel.editorialNewReleases.any { !it.coverUri.isNullOrBlank() }
-    val hasLocalLibrary = viewModel.localPlaylists.isNotEmpty() || viewModel.customMediaSources.isNotEmpty() ||
+    val layout = state.homeLayout
+    val freshTracks = rememberHomeFreshTracks(
+        state = state,
+        fetchPlaylistTracks = actions.onFetchPlaylistTracksForHome,
+        enabled = layout.isVisible(HomeSection.FRESH_TRACKS),
+    )
+    val lastSession = state.lastSession
+    val hasContinue = lastSession != null && lastSession.type != LastPlaybackType.WAVE && !state.playerIsPlaying
+    val hasNewReleases = state.editorialNewReleases.any { !it.coverUri.isNullOrBlank() }
+    val hasLocalLibrary = state.localPlaylists.isNotEmpty() || state.customMediaSources.isNotEmpty() ||
         isPlatformPickerSupported
 
     val sections = layout.visibleSections.filter {
@@ -229,7 +287,7 @@ internal fun HomeHub(
     }
 
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        CompositionLocalProvider(LocalHomeRowCoversEnabled provides viewModel.isHomeRowCoversEnabled) {
+        CompositionLocalProvider(LocalHomeRowCoversEnabled provides state.isHomeRowCoversEnabled) {
             Column(
                 modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(scrollState)
                     .padding(bottom = 10.dp),
@@ -249,27 +307,39 @@ internal fun HomeHub(
                         ) {
                             when (section) {
                                 HomeSection.WAVE -> HomeWaveSection(
-                                    viewModel = viewModel,
+                                    state = state,
                                     hasHeroCover = hasHeroCover,
                                     onOpenThemes = onOpenWaveThemes,
                                     modifier = positionModifier,
                                 )
                                 HomeSection.NEW_RELEASES -> HomeNewReleasesShelf(
-                                    viewModel = viewModel,
+                                    editorialNewReleases = state.editorialNewReleases,
+                                    onOpenAlbum = actions.onLoadAlbumTracks,
                                     onOpenAll = onOpenCollections,
                                     modifier = positionModifier,
                                 )
                                 HomeSection.QUICK_ACCESS -> QuickAccessSection(
-                                    viewModel = viewModel,
+                                    state = state,
+                                    onResolveLikesCoverUri = actions.onResolveCurrentLikesCoverUri,
+                                    onLoadDownloaded = actions.onLoadDownloadedTracksPlaylist,
+                                    onLoadLikes = actions.onLoadLikesPlaylist,
                                     onOpenCollections = onOpenCollections,
                                     modifier = positionModifier,
                                 )
                                 HomeSection.FRESH_TRACKS -> freshTracks?.let {
-                                    HomeFreshTracksSection(viewModel, it, onAddToPlaylist, modifier = positionModifier)
+                                    HomeFreshTracksSection(
+                                        state = state,
+                                        actions = actions,
+                                        fresh = it,
+                                        onAddToPlaylist = onAddToPlaylist,
+                                        modifier = positionModifier,
+                                    )
                                 }
                                 HomeSection.LIBRARY -> Box(positionModifier) {
                                     SecondaryAccessSection(
-                                        viewModel = viewModel,
+                                        state = state,
+                                        onResolveCachedHistoryCoverUri = actions.onResolveCachedHistoryCoverUri,
+                                        onLoadHistory = actions.onLoadHistory,
                                         onOpenMediaLibrary = onOpenMediaLibrary,
                                         onOpenDevices = onOpenDevices,
                                     )
@@ -281,12 +351,21 @@ internal fun HomeHub(
                                                 title = "Продолжить: ${lastSession.title ?: "Последний плейлист"}",
                                                 subtitle = lastSession.lastTrackTitle?.takeIf { it.isNotBlank() },
                                                 icon = Icons.Filled.History,
-                                                onClick = { viewModel.resumeLastSession(lastSession) },
+                                                onClick = { actions.onResumeLastSession(lastSession) },
                                             )
                                         }
                                     }
                                 }
-                                HomeSection.LOCAL_LIBRARY -> Box(positionModifier) { LocalLibrarySection(viewModel) }
+                                HomeSection.LOCAL_LIBRARY -> Box(positionModifier) {
+                                    LocalLibrarySection(
+                                        customMediaSources = state.customMediaSources,
+                                        localPlaylists = state.localPlaylists,
+                                        onOpenFolderPlaylist = actions.onOpenFolderPlaylist,
+                                        onOpenCustomSource = actions.onOpenCustomSource,
+                                        onOpenLocalPlaylist = actions.onOpenLocalPlaylist,
+                                        onAddCustomSource = actions.onAddCustomSource,
+                                    )
+                                }
                             }
                         }
                     }
@@ -298,13 +377,15 @@ internal fun HomeHub(
 
 private class HomeFreshTracks(val source: HomeFreshSource, val tracks: List<FullTrackInfo>)
 
-/** Три последних трека выбранного источника; null — блок не показывать. */
 @Composable
-private fun rememberHomeFreshTracks(viewModel: SearchViewModel, enabled: Boolean): HomeFreshTracks? {
-    val key = viewModel.homeFreshSourceKey.takeIf { enabled }
-    val sources = viewModel.homeFreshSources()
-    val source = key?.let { k -> sources.firstOrNull { it.key == k } }
-    val chart = source?.chartId?.let { id -> viewModel.editorialCharts.firstOrNull { it.chartId == id } }
+private fun rememberHomeFreshTracks(
+    state: HomeHubUiState,
+    fetchPlaylistTracks: suspend (uuid: String?, uid: Long, kind: Long, limit: Int) -> List<FullTrackInfo>,
+    enabled: Boolean,
+): HomeFreshTracks? {
+    val key = state.homeFreshSourceKey.takeIf { enabled }
+    val source = key?.let { k -> state.homeFreshSources.firstOrNull { it.key == k } }
+    val chart = source?.chartId?.let { id -> state.editorialCharts.firstOrNull { it.chartId == id } }
     val result by produceState<List<FullTrackInfo>?>(initialValue = null, source?.key, chart?.tracks?.size) {
         if (source == null) {
             value = null
@@ -314,7 +395,7 @@ private fun rememberHomeFreshTracks(viewModel: SearchViewModel, enabled: Boolean
             if (chart != null && chart.tracks.isNotEmpty()) {
                 chart.tracks.take(3).map { it.track }
             } else {
-                viewModel.fetchPlaylistTracksForHome(source.uuid, source.uid, source.kind, limit = 3)
+                fetchPlaylistTracks(source.uuid, source.uid, source.kind, 3)
             }
         } catch (e: CancellationException) {
             throw e
@@ -328,18 +409,19 @@ private fun rememberHomeFreshTracks(viewModel: SearchViewModel, enabled: Boolean
 
 @Composable
 private fun HomeFreshTracksSection(
-    viewModel: SearchViewModel,
+    state: HomeHubUiState,
+    actions: HomeHubActions,
     fresh: HomeFreshTracks,
     onAddToPlaylist: ((FullTrackInfo) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val source = fresh.source
     fun open() {
-        val chart = source.chartId?.let { id -> viewModel.editorialCharts.firstOrNull { it.chartId == id } }
+        val chart = source.chartId?.let { id -> state.editorialCharts.firstOrNull { it.chartId == id } }
         if (chart != null) {
-            viewModel.loadChart(chart, origin = TracksListOrigin.HOME)
+            actions.onLoadChart(chart)
         } else {
-            viewModel.loadPlaylist(source.toPlaylistInfo(), origin = TracksListOrigin.HOME)
+            actions.onLoadPlaylist(source.toPlaylistInfo())
         }
     }
     Column(modifier = modifier) {
@@ -357,8 +439,8 @@ private fun HomeFreshTracksSection(
                 fresh.tracks.forEachIndexed { index, track ->
                     key(track.id) {
                         val artists = track.artists.joinToString(", ") { it.name }
-                        val isActive = (viewModel.playerIsPlaying || viewModel.playerIsPaused) &&
-                            PlaybackQueueManager.isSameTrack(track, viewModel.playerTrackId)
+                        val isActive = (state.playerIsPlaying || state.playerIsPaused) &&
+                            PlaybackQueueManager.isSameTrack(track, state.playerTrackId)
                         PlaylistTrackRow(
                             track = track,
                             artists = artists,
@@ -366,15 +448,15 @@ private fun HomeFreshTracksSection(
                             isFirst = index == 0,
                             isLast = index == fresh.tracks.lastIndex,
                             isActive = isActive,
-                            isPlaying = isActive && viewModel.playerIsPlaying && !viewModel.playerIsPaused,
+                            isPlaying = isActive && state.playerIsPlaying && !state.playerIsPaused,
                             chartPosition = null,
                             narrow = narrow,
                             onActivate = {
-                                if (isActive) viewModel.togglePlayPause()
-                                else viewModel.playHomeFreshTrack(track, source)
+                                if (isActive) actions.onTogglePlayPause()
+                                else actions.onPlayHomeFreshTrack(track, source)
                             },
                             onAddToPlaylist = onAddToPlaylist?.let { add -> { add(track) } },
-                            onQueue = { viewModel.addToUpNext(track) },
+                            onQueue = { actions.onAddToUpNext(track) },
                             onRemove = null,
                         )
                     }
@@ -386,7 +468,7 @@ private fun HomeFreshTracksSection(
 
 @Composable
 private fun HomeWaveSection(
-    viewModel: SearchViewModel,
+    state: HomeHubUiState,
     hasHeroCover: Boolean,
     onOpenThemes: () -> Unit,
     modifier: Modifier = Modifier,
@@ -394,18 +476,18 @@ private fun HomeWaveSection(
     val colors = MaterialTheme.colorScheme
     val isDark = colors.surface.luminance() < 0.5f
     val accent = lerp(colors.primary, colors.onSurfaceVariant, 0.20f)
-    val isCurrentTrackFromWave = viewModel.isWaveMode && !viewModel.playbackManager.isPlayingUpNextTrack &&
-        viewModel.currentWaveTrack?.let { PlaybackQueueManager.isSameTrack(it, viewModel.playerTrackId) } == true
-    val isWavePaused = isCurrentTrackFromWave && viewModel.playerIsPaused
+    val isCurrentTrackFromWave = state.isWaveMode && !state.isPlayingUpNextTrack &&
+        state.currentWaveTrack?.let { PlaybackQueueManager.isSameTrack(it, state.playerTrackId) } == true
+    val isWavePaused = isCurrentTrackFromWave && state.playerIsPaused
     val personalWaveTitle = "Персональная"
-    val hasThematicWave = viewModel.currentWaveSeeds.isNotEmpty()
-    val activeWaveDisplay = if (hasThematicWave) viewModel.currentWaveDisplay else null
+    val hasThematicWave = state.currentWaveSeeds.isNotEmpty()
+    val activeWaveDisplay = if (hasThematicWave) state.currentWaveDisplay else null
     val themeTitle = activeWaveDisplay?.compactTitle?.takeIf { it.isNotBlank() }
-        ?: viewModel.currentWaveTitle?.takeIf { hasThematicWave && it.isNotBlank() }
+        ?: state.currentWaveTitle?.takeIf { hasThematicWave && it.isNotBlank() }
         ?: personalWaveTitle
     val activeTags = activeWaveDisplay?.tags.orEmpty()
     val eyebrowText = when {
-        viewModel.isWaveLoading -> "МОЯ ВОЛНА · ЗАГРУЗКА…"
+        state.isWaveLoading -> "МОЯ ВОЛНА · ЗАГРУЗКА…"
         isWavePaused -> "МОЯ ВОЛНА · НА ПАУЗЕ"
         else -> "МОЯ ВОЛНА"
     }
@@ -611,15 +693,16 @@ private fun WaveEqualizerIcon(
 
 @Composable
 private fun HomeNewReleasesShelf(
-    viewModel: SearchViewModel,
+    editorialNewReleases: List<NewReleaseAlbum>,
+    onOpenAlbum: (albumId: Long, title: String) -> Unit,
     onOpenAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     var shuffleSeed by remember { mutableIntStateOf(0) }
 
-    val candidates = remember(viewModel.editorialNewReleases.size) {
-        val withCovers = viewModel.editorialNewReleases.filter { !it.coverUri.isNullOrBlank() }
+    val candidates = remember(editorialNewReleases.size) {
+        val withCovers = editorialNewReleases.filter { !it.coverUri.isNullOrBlank() }
         val topPool = withCovers.take(15)
         if (topPool.size >= 3) topPool else withCovers
     }
@@ -696,13 +779,7 @@ private fun HomeNewReleasesShelf(
                         HomeReleaseMiniCard(
                             release = release,
                             compactCoverHeight = isWide,
-                            onClick = {
-                                viewModel.loadAlbumTracks(
-                                    release.id,
-                                    release.title,
-                                    origin = TracksListOrigin.HOME,
-                                )
-                            },
+                            onClick = { onOpenAlbum(release.id, release.title) },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -785,14 +862,17 @@ private fun HomeReleaseMiniCard(
 
 @Composable
 private fun QuickAccessSection(
-    viewModel: SearchViewModel,
+    state: HomeHubUiState,
+    onResolveLikesCoverUri: suspend () -> String?,
+    onLoadDownloaded: () -> Unit,
+    onLoadLikes: () -> Unit,
     onOpenCollections: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val storagePath = viewModel.musicStoragePath
-    val likedCount = viewModel.likedTrackIds.size
-    val isRowCoversPinned = viewModel.isHomeRowCoversPinned
-    val pinnedQuickCoverUri = viewModel.pinnedHomeQuickCoverUri?.takeIf { it.isNotBlank() }
+    val storagePath = state.musicStoragePath
+    val likedCount = state.likedTracksCount
+    val isRowCoversPinned = state.isHomeRowCoversPinned
+    val pinnedQuickCoverUri = state.pinnedHomeQuickCoverUri?.takeIf { it.isNotBlank() }
 
     val resolvedLikesCoverUri by produceState<String?>(
         initialValue = null,
@@ -804,13 +884,13 @@ private fun QuickAccessSection(
             value = null
             return@produceState
         }
-        value = viewModel.resolveCurrentLikesCoverUri()
+        value = onResolveLikesCoverUri()
     }
     val quickCoverUri = if (isRowCoversPinned) {
         pinnedQuickCoverUri
     } else {
         resolvedLikesCoverUri
-            ?: viewModel.playerCoverUri?.takeIf { it.isNotBlank() && viewModel.isCurrentTrackLiked }
+            ?: state.playerCoverUri?.takeIf { it.isNotBlank() && state.isCurrentTrackLiked }
     }
 
     Column(modifier = modifier) {
@@ -820,14 +900,14 @@ private fun QuickAccessSection(
                 title = "Скачанное",
                 icon = Icons.Filled.Download,
                 iconTint = homeIconTint(Color(0xFF8AC8AB)),
-                onClick = { viewModel.loadDownloadedTracksPlaylist() },
+                onClick = onLoadDownloaded,
             )
             HomeListDivider()
             HomeNavigationRow(
                 title = "Любимые",
                 icon = Icons.Filled.Favorite,
                 iconTint = homeIconTint(Color(0xFFE0A4B9)),
-                onClick = { viewModel.loadLikesPlaylist() },
+                onClick = onLoadLikes,
             )
             HomeListDivider()
             HomeNavigationRow(
@@ -842,19 +922,21 @@ private fun QuickAccessSection(
 
 @Composable
 private fun SecondaryAccessSection(
-    viewModel: SearchViewModel,
+    state: HomeHubUiState,
+    onResolveCachedHistoryCoverUri: suspend () -> String?,
+    onLoadHistory: () -> Unit,
     onOpenMediaLibrary: () -> Unit,
     onOpenDevices: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val storagePath = viewModel.musicStoragePath
-    val deviceStateColor = when (viewModel.yamSyncManager.connectionState) {
+    val storagePath = state.musicStoragePath
+    val deviceStateColor = when (state.yamSyncConnectionState) {
         is YamSyncConnectionState.Connected, is YamSyncConnectionState.Syncing -> colors.primary
         is YamSyncConnectionState.Hosting, is YamSyncConnectionState.Connecting -> colors.tertiary
         is YamSyncConnectionState.Disconnected -> colors.onSurfaceVariant.copy(alpha = 0.4f)
     }
 
-    val isRowCoversPinned = viewModel.isHomeRowCoversPinned
+    val isRowCoversPinned = state.isHomeRowCoversPinned
     val cachedHistoryCoverUri by produceState<String?>(
         initialValue = null,
         key1 = storagePath,
@@ -864,12 +946,12 @@ private fun SecondaryAccessSection(
             value = null
             return@produceState
         }
-        value = viewModel.resolveCachedHistoryCoverUri()
+        value = onResolveCachedHistoryCoverUri()
     }
     val historyCoverUri = if (isRowCoversPinned) {
-        viewModel.pinnedHomeSecondaryCoverUri?.takeIf { it.isNotBlank() }
+        state.pinnedHomeSecondaryCoverUri?.takeIf { it.isNotBlank() }
     } else {
-        viewModel.latestHistoryCoverUri?.takeIf(String::isNotBlank) ?: cachedHistoryCoverUri
+        state.latestHistoryCoverUri?.takeIf(String::isNotBlank) ?: cachedHistoryCoverUri
     }
 
     HomeListSurface(coverUri = historyCoverUri) {
@@ -880,7 +962,7 @@ private fun SecondaryAccessSection(
         HomeListDivider()
         HomeNavigationRow(
             "История", Icons.Filled.History, iconTint = homeIconTint(Color(0xFFD3B88C)),
-            onClick = { viewModel.loadHistory() },
+            onClick = onLoadHistory,
         )
         HomeListDivider()
         HomeNavigationRow(
@@ -898,14 +980,21 @@ private fun homeIconTint(color: Color): Color {
 }
 
 @Composable
-private fun LocalLibrarySection(viewModel: SearchViewModel) {
+private fun LocalLibrarySection(
+    customMediaSources: List<CustomMediaSource>,
+    localPlaylists: List<LocalPlaylist>,
+    onOpenFolderPlaylist: (path: String, name: String, source: CustomMediaSource) -> Unit,
+    onOpenCustomSource: (CustomMediaSource) -> Unit,
+    onOpenLocalPlaylist: (LocalPlaylist) -> Unit,
+    onAddCustomSource: (path: String) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val folderTint = lerp(colors.onSurfaceVariant, colors.primary, 0.42f)
     val folderBackground = lerp(colors.surfaceContainerLow, colors.primary, 0.065f)
     Column {
         HomeSectionHeading("Папки и плейлисты")
         HomeListSurface {
-            viewModel.customMediaSources.forEachIndexed { index, source ->
+            customMediaSources.forEachIndexed { index, source ->
                 key(source.type, source.id) {
                     if (index > 0) HomeListDivider()
                     val isFolder = source.type == LocalSourceType.FOLDER
@@ -921,35 +1010,33 @@ private fun LocalLibrarySection(viewModel: SearchViewModel) {
                         background = if (isFolder) folderBackground else Color.Transparent,
                         onClick = {
                             if (isFolder) {
-                                viewModel.openFolderPlaylist(
-                                    source.path, source.name, source, isRecursive = true, origin = TracksListOrigin.HOME,
-                                )
+                                onOpenFolderPlaylist(source.path, source.name, source)
                             } else {
-                                viewModel.openCustomSource(source)
+                                onOpenCustomSource(source)
                             }
                         },
                     )
                 }
             }
-            viewModel.localPlaylists.forEachIndexed { index, playlist ->
+            localPlaylists.forEachIndexed { index, playlist ->
                 key(playlist.id) {
-                    if (index > 0 || viewModel.customMediaSources.isNotEmpty()) HomeListDivider()
+                    if (index > 0 || customMediaSources.isNotEmpty()) HomeListDivider()
                     HomeNavigationRow(
                         title = playlist.title,
                         icon = Icons.AutoMirrored.Filled.QueueMusic,
                         count = playlist.trackCount,
-                        onClick = { viewModel.openLocalPlaylist(playlist) },
+                        onClick = { onOpenLocalPlaylist(playlist) },
                     )
                 }
             }
             if (isPlatformPickerSupported) {
-                if (viewModel.customMediaSources.isNotEmpty() || viewModel.localPlaylists.isNotEmpty()) HomeListDivider()
+                if (customMediaSources.isNotEmpty() || localPlaylists.isNotEmpty()) HomeListDivider()
                 HomeNavigationRow(
                     title = "Добавить папку",
                     icon = Icons.Filled.Add,
                     onClick = {
                         launchDirectoryPicker { path ->
-                            if (!path.isNullOrBlank()) viewModel.addCustomSource(path)
+                            if (!path.isNullOrBlank()) onAddCustomSource(path)
                         }
                     },
                 )

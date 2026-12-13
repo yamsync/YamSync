@@ -48,12 +48,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.ui.text.font.FontWeight
 import io.github.audiz.ui.AppDialog
-import io.github.audiz.ui.homeFreshSources
+import io.github.audiz.ui.buildHomeFreshSources
 import io.github.audiz.ui.rememberAppNavigationState
 import io.github.audiz.ui.SearchInputField
 import io.github.audiz.ui.SearchResultsList
 import io.github.audiz.ui.ArtistTracksList
 import io.github.audiz.ui.HomeHub
+import io.github.audiz.ui.HomeHubActions
+import io.github.audiz.ui.HomeHubUiState
 import io.github.audiz.ui.HomeHeroCoverBackdrop
 import io.github.audiz.ui.rememberSystemInDarkTheme
 import io.github.audiz.ui.rememberCoverBitmap
@@ -461,8 +463,66 @@ fun App() {
                                             )
                                             Spacer(modifier = Modifier.height(12.dp))
                                         }
+                                        val homeFreshSources = buildHomeFreshSources(
+                                            editorialPlaylists = searchViewModel.editorialPlaylists,
+                                            editorialCharts = searchViewModel.editorialCharts,
+                                            personalPlaylists = searchViewModel.personalPlaylists,
+                                            userPlaylists = searchViewModel.userPlaylists,
+                                        )
                                         HomeHub(
-                                            viewModel = searchViewModel,
+                                            state = HomeHubUiState(
+                                                homeLayout = searchViewModel.homeLayout,
+                                                homeFreshSourceKey = searchViewModel.homeFreshSourceKey,
+                                                homeFreshSources = homeFreshSources,
+                                                editorialCharts = searchViewModel.editorialCharts,
+                                                editorialNewReleases = searchViewModel.editorialNewReleases,
+                                                lastSession = searchViewModel.playbackSessionManager.currentSession,
+                                                isHomeRowCoversEnabled = searchViewModel.isHomeRowCoversEnabled,
+                                                isHomeRowCoversPinned = searchViewModel.isHomeRowCoversPinned,
+                                                pinnedHomeQuickCoverUri = searchViewModel.pinnedHomeQuickCoverUri,
+                                                pinnedHomeSecondaryCoverUri = searchViewModel.pinnedHomeSecondaryCoverUri,
+                                                latestHistoryCoverUri = searchViewModel.latestHistoryCoverUri,
+                                                musicStoragePath = searchViewModel.musicStoragePath,
+                                                likedTracksCount = searchViewModel.likedTrackIds.size,
+                                                playerTrackId = searchViewModel.playerTrackId,
+                                                playerIsPlaying = searchViewModel.playerIsPlaying,
+                                                playerIsPaused = searchViewModel.playerIsPaused,
+                                                playerCoverUri = searchViewModel.playerCoverUri,
+                                                isCurrentTrackLiked = searchViewModel.isCurrentTrackLiked,
+                                                isWaveMode = searchViewModel.isWaveMode,
+                                                isWaveLoading = searchViewModel.isWaveLoading,
+                                                isPlayingUpNextTrack = searchViewModel.playbackManager.isPlayingUpNextTrack,
+                                                currentWaveTrack = searchViewModel.currentWaveTrack,
+                                                currentWaveSeeds = searchViewModel.currentWaveSeeds,
+                                                currentWaveDisplay = searchViewModel.currentWaveDisplay,
+                                                currentWaveTitle = searchViewModel.currentWaveTitle,
+                                                yamSyncConnectionState = searchViewModel.yamSyncManager.connectionState,
+                                                customMediaSources = searchViewModel.customMediaSources,
+                                                localPlaylists = searchViewModel.localPlaylists,
+                                            ),
+                                            actions = HomeHubActions(
+                                                onFetchPlaylistTracksForHome = searchViewModel::fetchPlaylistTracksForHome,
+                                                onResolveCurrentLikesCoverUri = searchViewModel::resolveCurrentLikesCoverUri,
+                                                onResolveCachedHistoryCoverUri = searchViewModel::resolveCachedHistoryCoverUri,
+                                                onResumeLastSession = searchViewModel::resumeLastSession,
+                                                onLoadChart = { chart -> searchViewModel.loadChart(chart, origin = TracksListOrigin.HOME) },
+                                                onLoadPlaylist = { playlist -> searchViewModel.loadPlaylist(playlist, origin = TracksListOrigin.HOME) },
+                                                onLoadAlbumTracks = { id, title -> searchViewModel.loadAlbumTracks(id, title, origin = TracksListOrigin.HOME) },
+                                                onTogglePlayPause = searchViewModel::togglePlayPause,
+                                                onPlayHomeFreshTrack = searchViewModel::playHomeFreshTrack,
+                                                onAddToUpNext = { track -> searchViewModel.addToUpNext(track) },
+                                                onLoadDownloadedTracksPlaylist = { searchViewModel.loadDownloadedTracksPlaylist() },
+                                                onLoadLikesPlaylist = { searchViewModel.loadLikesPlaylist() },
+                                                onLoadHistory = { searchViewModel.loadHistory() },
+                                                onOpenFolderPlaylist = { path, name, source ->
+                                                    searchViewModel.openFolderPlaylist(
+                                                        path, name, source, isRecursive = true, origin = TracksListOrigin.HOME,
+                                                    )
+                                                },
+                                                onOpenCustomSource = searchViewModel::openCustomSource,
+                                                onOpenLocalPlaylist = searchViewModel::openLocalPlaylist,
+                                                onAddCustomSource = { path -> searchViewModel.addCustomSource(path) },
+                                            ),
                                             scrollState = homeScrollState,
                                             hasHeroCover = showHeroCoverBackdrop,
                                             onAddToPlaylist = { track -> dialog = AppDialog.AddToPlaylist(track) },
@@ -916,7 +976,12 @@ fun App() {
                     isHomeRowCoversPinned = searchViewModel.isHomeRowCoversPinned,
                     homeLayout = searchViewModel.homeLayout,
                     homeFreshSourceKey = searchViewModel.homeFreshSourceKey,
-                    homeFreshSources = searchViewModel.homeFreshSources(),
+                    homeFreshSources = buildHomeFreshSources(
+                        editorialPlaylists = searchViewModel.editorialPlaylists,
+                        editorialCharts = searchViewModel.editorialCharts,
+                        personalPlaylists = searchViewModel.personalPlaylists,
+                        userPlaylists = searchViewModel.userPlaylists,
+                    ),
                 ),
                 actions = SettingsActions(
                     onClose = { nav.settingsExpanded = false },
