@@ -1,13 +1,21 @@
 package io.github.audiz.api
 
+import io.github.audiz.external.youtube.YouTubeMusicClient
 import io.github.audiz.models.*
+import io.github.audiz.network.ExternalHttpClientHolder
 import io.github.audiz.network.ProxySettings
 
 class MusicRepository(
     val context: ApiSessionContext = ApiSessionContext(),
+    val externalHttpClientHolder: ExternalHttpClientHolder = ExternalHttpClientHolder(),
+    val youTubeMusicClient: YouTubeMusicClient = YouTubeMusicClient { externalHttpClientHolder.client },
     val searchClient: SearchClient = SearchClient(context),
     val playlistsClient: PlaylistsClient = PlaylistsClient(context, searchClient),
-    val mediaStreamClient: MediaStreamClient = MediaStreamClient(context),
+    val mediaStreamClient: MediaStreamClient = MediaStreamClient(
+        context = context,
+        getExternalClient = { externalHttpClientHolder.client },
+        youTubeClient = youTubeMusicClient,
+    ),
     val ynisonService: YnisonService = YnisonService { context.client },
     val waveClient: WaveClient = WaveClient(context, ynisonService),
     val lyricsClient: LyricsClient = LyricsClient(context),
@@ -16,8 +24,12 @@ class MusicRepository(
     },
 ) {
     fun updateProxy(settings: ProxySettings) {
+        externalHttpClientHolder.updateProxy(settings)
         context.updateProxy(settings)
     }
+
+    suspend fun searchYouTubeTracks(query: String, limit: Int = 25): List<TrackInfo> =
+        youTubeMusicClient.searchTracks(query, limit)
     fun getAccessToken(): String = context.accessToken
 
     fun getSessionToken(): String = context.accessToken

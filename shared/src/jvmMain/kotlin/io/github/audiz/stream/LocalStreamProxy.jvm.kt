@@ -353,7 +353,8 @@ actual object LocalStreamProxy {
             val queryParams = parseQueryParams(query)
 
             val trackIdWithExt = pathWithoutQuery.removePrefix("/stream/")
-            val trackId = if (trackIdWithExt.contains(".")) trackIdWithExt.substringBeforeLast(".") else trackIdWithExt
+            val rawTrackId = if (trackIdWithExt.contains(".")) trackIdWithExt.substringBeforeLast(".") else trackIdWithExt
+            val trackId = decodeParam(rawTrackId)
             val requestedExt = if (trackIdWithExt.contains(".")) trackIdWithExt.substringAfterLast(".") else null
             val quality = queryParams["quality"] ?: (if (requestedExt?.equals("flac", ignoreCase = true) == true) "2" else "1")
             val title = queryParams["title"]?.let { decodeParam(it) } ?: "Track"

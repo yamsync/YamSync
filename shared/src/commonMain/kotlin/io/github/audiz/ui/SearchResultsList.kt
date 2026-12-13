@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.audiz.external.isYouTubeTrackId
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
 import io.github.audiz.models.WaveSearchResultInfo
@@ -31,6 +32,7 @@ import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.isLocal
 import io.github.audiz.player.PlaybackQueueManager
+import io.github.audiz.search.SearchSource
 
 @Composable
 fun SearchResultsList(
@@ -55,6 +57,8 @@ fun SearchResultsList(
     isTrackInPlaylist: ((FullTrackInfo) -> Boolean)? = null,
     onDeleteTrack: ((trackId: String, trackTitle: String, artistName: String) -> Unit)? = null,
     onAddToPlaylist: ((FullTrackInfo) -> Unit)? = null,
+    searchSource: SearchSource = SearchSource.YANDEX,
+    onSelectSearchSource: ((SearchSource) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -94,6 +98,35 @@ fun SearchResultsList(
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val narrowRows = maxWidth < 360.dp
+        if (searchItems.isEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = if (searchSource == SearchSource.YOUTUBE) {
+                        "В YouTube Music ничего не найдено"
+                    } else {
+                        "В Яндекс Музыке ничего не найдено"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (searchSource == SearchSource.YANDEX && onSelectSearchSource != null) {
+                    FilledTonalButton(
+                        onClick = {
+                            dismissKeyboard()
+                            onSelectSearchSource(SearchSource.YOUTUBE)
+                        },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Text("Искать в YouTube Music", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            return@BoxWithConstraints
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -203,6 +236,13 @@ private fun ResultCard(
     if (item.type == "track" && track != null) {
         val fullTrack = remember(track) { track.toFullTrackInfo().copy(albums = track.albums) }
         val artistsString = remember(fullTrack) { fullTrack.artists.joinToString { it.name } }
+        val displayArtists = remember(fullTrack.id, artistsString) {
+            if (isYouTubeTrackId(fullTrack.id)) {
+                if (artistsString.isNotBlank()) "$artistsString · YouTube" else "YouTube"
+            } else {
+                artistsString
+            }
+        }
         val isCurrentTrackDownloading = isTrackDownloading && downloadingTrackId == fullTrack.id
         val isCurrentTrackActive = (isPlaying || isPaused) &&
             PlaybackQueueManager.isSameTrack(fullTrack, playingTrackId)
@@ -212,7 +252,7 @@ private fun ResultCard(
 
         SearchTrackRow(
             track = fullTrack,
-            artists = artistsString,
+            artists = displayArtists,
             isFirst = firstTrack,
             isLast = lastTrack,
             narrow = narrowTrack,

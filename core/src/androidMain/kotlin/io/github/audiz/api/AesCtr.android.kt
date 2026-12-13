@@ -5,7 +5,7 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 actual fun decryptAesCtr(ciphertext: ByteArray, key: ByteArray, iv: ByteArray): ByteArray {
-    if (ciphertext.isEmpty()) return ByteArray(0)
+    if (ciphertext.isEmpty() || key.isEmpty()) return ciphertext
     val cipher = Cipher.getInstance("AES/CTR/NoPadding")
     val secretKey = SecretKeySpec(key, "AES")
     val ivSpec = IvParameterSpec(iv)
@@ -14,7 +14,7 @@ actual fun decryptAesCtr(ciphertext: ByteArray, key: ByteArray, iv: ByteArray): 
 }
 
 actual fun decryptAesCtrChunk(ciphertext: ByteArray, key: ByteArray, byteOffset: Long): ByteArray {
-    if (ciphertext.isEmpty()) return ByteArray(0)
+    if (ciphertext.isEmpty() || key.isEmpty()) return ciphertext
 
     val blockIndex = byteOffset / 16
     val offsetInFirstBlock = (byteOffset % 16).toInt()

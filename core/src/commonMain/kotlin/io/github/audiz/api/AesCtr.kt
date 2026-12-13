@@ -5,6 +5,7 @@ expect fun decryptAesCtr(ciphertext: ByteArray, key: ByteArray, iv: ByteArray): 
 expect fun decryptAesCtrChunk(ciphertext: ByteArray, key: ByteArray, byteOffset: Long): ByteArray
 
 internal fun decryptAesCtrPureKotlin(ciphertext: ByteArray, key: ByteArray, iv: ByteArray): ByteArray {
+    if (ciphertext.isEmpty() || key.isEmpty()) return ciphertext
     val result = ByteArray(ciphertext.size)
     val counter = iv.copyOf()
     val rkeys = aesExpandKey128(key)
@@ -31,7 +32,7 @@ internal fun decryptAesCtrPureKotlin(ciphertext: ByteArray, key: ByteArray, iv: 
 }
 
 internal fun decryptAesCtrChunkPureKotlin(ciphertext: ByteArray, key: ByteArray, byteOffset: Long): ByteArray {
-    if (ciphertext.isEmpty()) return ByteArray(0)
+    if (ciphertext.isEmpty() || key.isEmpty()) return ciphertext
     val result = ByteArray(ciphertext.size)
     val rkeys = aesExpandKey128(key)
     val blockKeystream = ByteArray(16)

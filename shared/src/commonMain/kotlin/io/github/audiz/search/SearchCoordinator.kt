@@ -27,6 +27,11 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
+enum class SearchSource {
+    YANDEX,
+    YOUTUBE,
+}
+
 class SearchCoordinator(
     private val repository: MusicRepository,
     private val localMediaManager: LocalMediaManager,
@@ -43,8 +48,18 @@ class SearchCoordinator(
     var searchQuery by mutableStateOf("")
     var activeSearchQuery by mutableStateOf<String?>(null)
         private set
+    var searchSource by mutableStateOf(SearchSource.YANDEX)
+        private set
     var searchResult by mutableStateOf<SearchResults?>(null)
         private set
+
+    fun selectSearchSource(source: SearchSource) {
+        if (searchSource == source) return
+        searchSource = source
+        if (searchQuery.isNotBlank()) {
+            performSearch(force = true)
+        }
+    }
 
     private var searchJob: Job? = null
     private var cachedLocalTracks: List<FullTrackInfo> = emptyList()
@@ -150,9 +165,9 @@ class SearchCoordinator(
         }.flowOn(DispatcherIO)
     }
 
-    fun performSearch() {
+    fun performSearch(force: Boolean = false) {
         val query = searchQuery.trim()
-        if (query.isBlank() || query == activeSearchQuery) return
+        if (query.isBlank() || (!force && query == activeSearchQuery)) return
 
         cancelSearch()
         val linkTrackId = DeepLinkHandler.extractTrackId(query)
@@ -161,6 +176,7 @@ class SearchCoordinator(
             return
         }
 
+        val targetSource = searchSource
         searchResult = null
         onError(null)
         activeSearchQuery = query
@@ -173,7 +189,20 @@ class SearchCoordinator(
                     searchResult = SearchResults(query = query, items = localResults)
                 }
 
+                if (targetSource == SearchSource.YOUTUBE) {
+                    val ytTracks = withContext(DispatcherIO) {
+                        repository.searchYouTubeTracks(query)
+                    }
+                    val ytItems = ytTracks.map { TypedResult("track", track = it) }
+                    searchResult = SearchResults(
+                        query = query,
+                        items = localResults + ytItems,
+                    )
+                    return@launchSafe
+                }
+
                 if (getAccessToken().isBlank()) {
+                    searchResult = SearchResults(query = query, items = localResults)
                     if (localResults.isEmpty()) onError("На устройстве ничего не найдено.")
                     return@launchSafe
                 }
@@ -192,14 +221,25 @@ class SearchCoordinator(
                         query = query,
                         items = localResults + onlineResult.items,
                     )
-                } else if (localResults.isEmpty()) {
-                    onError("На устройстве ничего не найдено. Поиск в Яндекс Музыке недоступен.")
+                } else {
+                    searchResult = SearchResults(query = query, items = localResults)
+                    if (localResults.isEmpty()) {
+                        onError("На устройстве ничего не найдено. Поиск в Яндекс Музыке недоступен.")
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onError(e.message ?: e.toString())
-                AppLogger.e("SearchCoordinator", "Ошибка поиска: ${e.message}")
+                val msg = if (targetSource == SearchSource.YOUTUBE) {
+                    "YouTube Music недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Сеть и прокси»."
+                } else {
+                    e.message ?: e.toString()
+                }
+                if (searchResult == null) {
+                    searchResult = SearchResults(query = query, items = emptyList())
+                }
+                onError(msg)
+                AppLogger.e("SearchCoordinator", "Ошибка поиска ($targetSource): ${e.message}")
             } finally {
                 if (isActive) activeSearchQuery = null
             }

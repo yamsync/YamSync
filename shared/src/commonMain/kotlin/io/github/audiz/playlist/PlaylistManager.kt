@@ -1038,7 +1038,7 @@ class PlaylistManager(
             }
         }
 
-        if (isLocalTrackId(trackId) || getAccessToken().isBlank()) return
+        if (isLocalTrackId(trackId) || io.github.audiz.external.isExternalTrackId(trackId) || getAccessToken().isBlank()) return
 
         launchSafe {
             if (wasLiked) {
@@ -1100,7 +1100,7 @@ class PlaylistManager(
             }
         }
 
-        if (!isLocalTrackId(trackId) && getAccessToken().isNotBlank()) {
+        if (!isLocalTrackId(trackId) && !io.github.audiz.external.isExternalTrackId(trackId) && getAccessToken().isNotBlank()) {
             launchSafe {
                 if (wasDisliked) {
                     val success = repository.undislikeTrack(trackKey)
@@ -1157,7 +1157,7 @@ class PlaylistManager(
                 likedTrackIds.removeAll(legacyLikes)
             }
 
-            if (!isLocalTrackId(trackId) && getAccessToken().isNotBlank()) {
+            if (!isLocalTrackId(trackId) && !io.github.audiz.external.isExternalTrackId(trackId) && getAccessToken().isNotBlank()) {
                 launchSafe {
                     if (wasLiked) {
                         repository.unlikeTrack(trackKey)

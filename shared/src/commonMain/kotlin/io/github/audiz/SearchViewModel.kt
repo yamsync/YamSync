@@ -127,6 +127,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val searchResult: SearchResults?
         get() = searchCoordinator.searchResult
 
+    val searchSource: io.github.audiz.search.SearchSource
+        get() = searchCoordinator.searchSource
+
+    fun selectSearchSource(source: io.github.audiz.search.SearchSource) =
+        searchCoordinator.selectSearchSource(source)
+
     val loadedTracks: androidx.compose.runtime.snapshots.SnapshotStateList<FullTrackInfo>
         get() = trackListCoordinator.loadedTracks
 

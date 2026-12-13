@@ -2,21 +2,28 @@ package io.github.audiz.api
 
 import io.github.audiz.core.CoreLogger
 import io.github.audiz.core.parseTrackDownloadInfo
+import io.github.audiz.external.extractYouTubeVideoId
+import io.github.audiz.external.isExternalMediaUrl
+import io.github.audiz.external.youtube.YouTubeMusicClient
 import io.github.audiz.models.BatchDownloadResponse
 import io.github.audiz.models.BatchTrackDownloadInfo
 import io.github.audiz.models.DownloadedTrackAudio
 import io.github.audiz.models.TrackStreamMeta
+import io.ktor.client.*
 import io.ktor.client.call.*
 import io.ktor.client.plugins.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.isSuccess
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
 
 class MediaStreamClient(
-    private val context: ApiSessionContext
+    private val context: ApiSessionContext,
+    private val getExternalClient: () -> HttpClient = { context.client },
+    private val youTubeClient: YouTubeMusicClient = YouTubeMusicClient(getExternalClient),
 ) {
     private val client get() = context.client
 
@@ -29,6 +36,9 @@ class MediaStreamClient(
         quality: String = "1",
         customTimestamp: String? = null
     ): DownloadedTrackAudio {
+        extractYouTubeVideoId(trackId)?.let { videoId ->
+            return youTubeClient.downloadTrackAudio(videoId)
+        }
         val timestamp = customTimestamp ?: (io.ktor.util.date.getTimeMillis() / 1000).toString()
 
         var fileInfoUrl = context.trackSigner.signTrackUrl(trackId, quality, timestamp)
@@ -108,6 +118,9 @@ class MediaStreamClient(
         quality: String = "1",
         customTimestamp: String? = null
     ): TrackStreamMeta {
+        extractYouTubeVideoId(trackId)?.let { videoId ->
+            return youTubeClient.getTrackStreamMeta(videoId)
+        }
         val timestamp = customTimestamp ?: (io.ktor.util.date.getTimeMillis() / 1000).toString()
         var fileInfoUrl = context.trackSigner.signTrackUrl(trackId, quality, timestamp)
             ?: throw Exception("Не удалось получить ссылку на поток")
@@ -176,8 +189,13 @@ class MediaStreamClient(
     }
 
     suspend fun fetchEncryptedRange(directUrl: String, startByte: Long, endByte: Long): ByteArray {
-        val response = client.get(directUrl) {
+        val external = isExternalMediaUrl(directUrl)
+        val httpClient = if (external) getExternalClient() else client
+        val response = httpClient.get(directUrl) {
             header("Range", "bytes=$startByte-$endByte")
+            if (external) {
+                header(HttpHeaders.UserAgent, YouTubeMusicClient.CDN_USER_AGENT)
+            }
         }
         if (!response.status.isSuccess()) {
             CoreLogger.w("MediaStreamClient", "Range request failed with HTTP ${response.status.value} for bytes=$startByte-$endByte")
@@ -195,7 +213,8 @@ class MediaStreamClient(
     suspend fun fetchImageBytes(url: String): ByteArray? {
         return try {
             val cleanUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) "https://$url" else url
-            client.get(cleanUrl) {
+            val httpClient = if (isExternalMediaUrl(cleanUrl)) getExternalClient() else client
+            httpClient.get(cleanUrl) {
                 timeout {
                     requestTimeoutMillis = 6_000
                     connectTimeoutMillis = 4_000

@@ -61,6 +61,7 @@ import io.github.audiz.ui.rememberSystemInDarkTheme
 import io.github.audiz.ui.rememberCoverBitmap
 import io.github.audiz.ui.CollectionsShowcaseScreen
 import io.github.audiz.addons.AiFilterMode
+import io.github.audiz.search.SearchSource
 import io.github.audiz.ui.LocalAiBlacklist
 import io.github.audiz.ui.LocalBackgroundPattern
 import io.github.audiz.ui.LocalCustomWallpaper
@@ -628,6 +629,28 @@ fun App() {
                                 Spacer(modifier = Modifier.height(8.dp))
                             }
 
+                            if (searchViewModel.searchResult != null || searchViewModel.activeSearchQuery != null) {
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    FilterChip(
+                                        selected = searchViewModel.searchSource == SearchSource.YANDEX,
+                                        onClick = { searchViewModel.selectSearchSource(SearchSource.YANDEX) },
+                                        label = { Text("Яндекс", maxLines = 1, softWrap = false) },
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                    )
+                                    FilterChip(
+                                        selected = searchViewModel.searchSource == SearchSource.YOUTUBE,
+                                        onClick = { searchViewModel.selectSearchSource(SearchSource.YOUTUBE) },
+                                        label = { Text("YouTube Music", maxLines = 1, softWrap = false) },
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                    )
+                                }
+                            }
+
                             searchViewModel.searchResult?.let { response ->
                                 SearchResultsList(
                                     result = response,
@@ -665,7 +688,9 @@ fun App() {
                                     onDeleteTrack = { trackId, trackTitle, artistName ->
                                         dialog = AppDialog.DeleteTrack(trackId, trackTitle, artistName)
                                     },
-                                    onAddToPlaylist = { track -> dialog = AppDialog.AddToPlaylist(track) }
+                                    onAddToPlaylist = { track -> dialog = AppDialog.AddToPlaylist(track) },
+                                    searchSource = searchViewModel.searchSource,
+                                    onSelectSearchSource = searchViewModel::selectSearchSource,
                                 )
                             }
                         }

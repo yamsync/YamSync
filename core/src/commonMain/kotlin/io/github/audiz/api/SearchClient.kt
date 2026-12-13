@@ -180,12 +180,14 @@ class SearchClient(
     }
 
     suspend fun getTracksDetails(trackIds: List<String>): YandexTracksDetailsResponse {
+        val yandexIds = trackIds.filterNot { io.github.audiz.external.isExternalTrackId(it) }
+        if (yandexIds.isEmpty()) return YandexTracksDetailsResponse(result = emptyList())
         val response = client.post(ApiUrls.TRACKS_URL) {
             applyAuthHeaders()
 
             setBody(MultiPartFormDataContent(
                 formData {
-                    trackIds.forEach { id ->
+                    yandexIds.forEach { id ->
                         append("trackIds", id)
                     }
                     append("removeDuplicates", "false")

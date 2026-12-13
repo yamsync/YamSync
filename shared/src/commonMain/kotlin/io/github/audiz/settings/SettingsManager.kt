@@ -10,7 +10,6 @@ import io.github.audiz.DispatcherIO
 import io.github.audiz.YandexCookieService
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.dsp.AudioVisualizer
-import io.github.audiz.network.ExternalHttpClientHolder
 import io.github.audiz.network.ProxyConnectionTester
 import io.github.audiz.network.ProxySettings
 import io.github.audiz.network.ProxyTestResult
@@ -330,12 +329,8 @@ class SettingsManager(
     var proxyTestResult by mutableStateOf<ProxyTestResult?>(null)
         private set
 
-    val externalHttpClientHolder: ExternalHttpClientHolder = ExternalHttpClientHolder(proxySettings)
-
     init {
-        if (proxySettings.appliesToAll()) {
-            repository.updateProxy(proxySettings)
-        }
+        repository.updateProxy(proxySettings)
     }
 
     fun saveProxySettings(settings: ProxySettings) {
@@ -343,7 +338,6 @@ class SettingsManager(
         proxySettings = normalized
         proxyTestResult = null
         saveAppConfig(AppConfigKeys.PROXY_SETTINGS, settingsJson.encodeToString(normalized))
-        externalHttpClientHolder.updateProxy(normalized)
         repository.updateProxy(normalized)
     }
 

@@ -83,6 +83,7 @@ fun AddToPlaylistDialog(
     actions: AddToPlaylistActions,
     onDismiss: () -> Unit,
 ) {
+    val isExternalTrack = remember(track.id) { io.github.audiz.external.isExternalTrackId(track.id) }
     val tabs = remember {
         if (isPlatformPickerSupported) {
             listOf("Локальные", "Яндекс", "Файл")
@@ -90,8 +91,9 @@ fun AddToPlaylistDialog(
             listOf("Локальные", "Яндекс")
         }
     }
-    val initialTab = remember(state.initialTab, tabs.size) {
-        state.initialTab.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+    val initialTab = remember(state.initialTab, tabs.size, isExternalTrack) {
+        val clamped = state.initialTab.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+        if (isExternalTrack && clamped == 1) 0 else clamped
     }
     var selectedTab by remember { mutableStateOf(initialTab) }
 
@@ -465,6 +467,28 @@ fun AddToPlaylistDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                     )
                 }
+                } else if (selectedTab == 1 && isExternalTrack) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp, horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Трек из внешнего источника нельзя добавить в облачный плейлист Яндекса.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                selectedTab = 0
+                                actions.onTabSelected(0)
+                            },
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Text("Добавить в локальный плейлист", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 } else if (selectedTab == 1) {
                     PlaylistSectionHeader(
                         title = "Плейлисты Яндекс",
