@@ -101,6 +101,70 @@ class YouTubeMusicClientTest {
     }
 
     @Test
+    fun ignoresRussianCompositionLabelAndExtractsArtistAndAlbum() {
+        val sampleJson = """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicShelfRenderer": {
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "abc123XYZ00" },
+                                        "flexColumns": [
+                                          {
+                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                              "text": { "runs": [ { "text": "Nobody" } ] }
+                                            }
+                                          },
+                                          {
+                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                              "text": {
+                                                "runs": [
+                                                  { "text": "Композиция" },
+                                                  { "text": " • " },
+                                                  { "text": "Keep Shelly in Athens" },
+                                                  { "text": " • " },
+                                                  { "text": "Now I'm Ready" },
+                                                  { "text": " • " },
+                                                  { "text": "5:21" }
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val client = YouTubeMusicClient { HttpClient() }
+        val track = client.parseSearchResponse(sampleJson).single()
+        assertEquals("Nobody", track.title)
+        assertEquals("Keep Shelly in Athens", track.artists.first().name)
+        assertEquals("Now I'm Ready", track.albums.firstOrNull()?.title)
+        assertEquals(321_000L, track.durationMs)
+    }
+
+    @Test
     fun parsesDurationsAndExternalIds() {
         assertEquals(222_000L, YouTubeMusicClient.parseDurationMs("3:42"))
         assertEquals(3_735_000L, YouTubeMusicClient.parseDurationMs("1:02:15"))

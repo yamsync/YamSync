@@ -253,11 +253,13 @@ class YouTubeMusicClient(
                 ?.get("pageType")?.jsonPrimitive?.contentOrNull
             val browseId = browseEndpoint?.get("browseId")?.jsonPrimitive?.contentOrNull.orEmpty()
 
-            when (pageType) {
-                "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL" -> {
+            when {
+                pageType == "MUSIC_PAGE_TYPE_ARTIST" ||
+                    pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" ||
+                    browseId.startsWith("UC") -> {
                     artists.add(TrackArtistInfo(id = 0L, name = text))
                 }
-                "MUSIC_PAGE_TYPE_ALBUM" -> {
+                pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseId.startsWith("MPREb_") -> {
                     if (albumTitle == null) albumTitle = text
                 }
                 else -> {
@@ -270,6 +272,11 @@ class YouTubeMusicClient(
 
         if (artists.isEmpty() && fallbackCandidates.isNotEmpty()) {
             artists.add(TrackArtistInfo(id = 0L, name = fallbackCandidates.first()))
+            if (albumTitle == null && fallbackCandidates.size >= 2) {
+                albumTitle = fallbackCandidates[1]
+            }
+        } else if (albumTitle == null && fallbackCandidates.isNotEmpty()) {
+            albumTitle = fallbackCandidates.first()
         }
 
         return SubtitleMeta(artists = artists, albumTitle = albumTitle, durationMs = durationMs)
@@ -468,8 +475,10 @@ class YouTubeMusicClient(
             "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 
         private val TYPE_LABELS = setOf(
-            "song", "video", "album", "single", "ep", "playlist", "artist", "podcast", "episode",
-            "песня", "видео", "альбом", "сингл", "плейлист", "исполнитель", "подкаст", "выпуск",
+            "song", "track", "video", "music video", "audio", "album", "single", "ep",
+            "playlist", "artist", "podcast", "episode",
+            "песня", "композиция", "трек", "видео", "клип", "музыкальное видео", "аудио",
+            "альбом", "сингл", "плейлист", "исполнитель", "подкаст", "выпуск", "эпизод",
         )
 
         fun parseDurationMs(text: String): Long {

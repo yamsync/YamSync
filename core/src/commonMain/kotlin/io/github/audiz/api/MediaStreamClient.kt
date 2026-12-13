@@ -191,23 +191,49 @@ class MediaStreamClient(
     suspend fun fetchEncryptedRange(directUrl: String, startByte: Long, endByte: Long): ByteArray {
         val external = isExternalMediaUrl(directUrl)
         val httpClient = if (external) getExternalClient() else client
-        val response = httpClient.get(directUrl) {
-            header("Range", "bytes=$startByte-$endByte")
-            if (external) {
-                header(HttpHeaders.UserAgent, YouTubeMusicClient.CDN_USER_AGENT)
+        val maxAttempts = if (external) 3 else 1
+
+        for (attempt in 1..maxAttempts) {
+            try {
+                val response = httpClient.get(directUrl) {
+                    header("Range", "bytes=$startByte-$endByte")
+                    if (external) {
+                        header(HttpHeaders.UserAgent, YouTubeMusicClient.CDN_USER_AGENT)
+                    }
+                }
+                if (response.status.isSuccess()) {
+                    val bytes = response.bodyAsBytes()
+                    if (response.status == HttpStatusCode.OK && startByte > 0L) {
+                        val from = startByte.toInt().coerceAtMost(bytes.size)
+                        val to = (endByte + 1L).toInt().coerceIn(from, bytes.size)
+                        return if (from < to) bytes.copyOfRange(from, to) else ByteArray(0)
+                    }
+                    if (bytes.isNotEmpty() || attempt == maxAttempts) {
+                        return bytes
+                    }
+                } else {
+                    CoreLogger.w(
+                        "MediaStreamClient",
+                        "Range request failed (attempt $attempt/$maxAttempts) with HTTP ${response.status.value} for bytes=$startByte-$endByte"
+                    )
+                    if (response.status.value in 400..499 && response.status.value != 408 && response.status.value != 429) {
+                        return ByteArray(0)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CoreLogger.w(
+                    "MediaStreamClient",
+                    "Range request error (attempt $attempt/$maxAttempts) for bytes=$startByte-$endByte: ${e.message}"
+                )
+                if (attempt == maxAttempts) return ByteArray(0)
+            }
+            if (attempt < maxAttempts) {
+                kotlinx.coroutines.delay(200L * attempt)
             }
         }
-        if (!response.status.isSuccess()) {
-            CoreLogger.w("MediaStreamClient", "Range request failed with HTTP ${response.status.value} for bytes=$startByte-$endByte")
-            return ByteArray(0)
-        }
-        val bytes = response.bodyAsBytes()
-        if (response.status == HttpStatusCode.OK && startByte > 0L) {
-            val from = startByte.toInt().coerceAtMost(bytes.size)
-            val to = (endByte + 1L).toInt().coerceIn(from, bytes.size)
-            return if (from < to) bytes.copyOfRange(from, to) else ByteArray(0)
-        }
-        return bytes
+        return ByteArray(0)
     }
 
     suspend fun fetchImageBytes(url: String): ByteArray? {
