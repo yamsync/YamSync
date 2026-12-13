@@ -1,6 +1,9 @@
 package io.github.audiz.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -12,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -27,9 +31,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import io.github.audiz.models.ChartPositionInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.PlaybackQueueManager
@@ -92,6 +99,7 @@ fun ArtistTracksList(
     onQueuePlaylistTrack: ((FullTrackInfo) -> Unit)? = null,
     onManagePlaylistTrackRemoval: ((FullTrackInfo) -> Unit)? = null,
     onDownloadAllTracks: (() -> Unit)? = null,
+    onDownloadSelectedTracks: ((List<FullTrackInfo>) -> Unit)? = null,
     activeDownloadProgress: PlaylistDownloadProgress? = null,
     onCancelDownload: (() -> Unit)? = null,
     onDeleteLocalPlaylist: (() -> Unit)? = null,
@@ -102,7 +110,81 @@ fun ArtistTracksList(
     val listState = rememberLazyListState()
     val visibleTrackIndices by listState.rememberVisiblePlaylistTrackIndices()
     var showSortDialog by remember { mutableStateOf(false) }
+    var isSelectionMode by remember(title) { mutableStateOf(false) }
+    var selectedTrackIds by remember(title) { mutableStateOf<Set<String>>(emptySet()) }
+    var dragTargetState by remember { mutableStateOf<Boolean?>(null) }
+    var lastDragIndex by remember { mutableStateOf<Int?>(null) }
+    var activeDragY by remember { mutableStateOf<Float?>(null) }
     var lastAppliedSort by remember { mutableStateOf(sortOrder) }
+    val currentTracks by rememberUpdatedState(tracks)
+
+    fun exitSelectionMode() {
+        isSelectionMode = false
+        selectedTrackIds = emptySet()
+        dragTargetState = null
+        lastDragIndex = null
+        activeDragY = null
+    }
+
+    fun applySelectionRange(fromIndex: Int, toIndex: Int, select: Boolean) {
+        val list = currentTracks
+        if (list.isEmpty()) return
+        val start = minOf(fromIndex, toIndex).coerceIn(0, list.lastIndex)
+        val end = maxOf(fromIndex, toIndex).coerceIn(0, list.lastIndex)
+        val updated = selectedTrackIds.toMutableSet()
+        for (i in start..end) {
+            val id = list[i].id
+            if (select) updated.add(id) else updated.remove(id)
+        }
+        selectedTrackIds = updated
+    }
+
+    fun toggleTrackAtIndex(index: Int) {
+        val track = currentTracks.getOrNull(index) ?: return
+        val updated = selectedTrackIds.toMutableSet()
+        if (!updated.add(track.id)) {
+            updated.remove(track.id)
+        }
+        selectedTrackIds = updated
+    }
+
+    fun itemIndexAtY(y: Float): Int? {
+        val items = listState.layoutInfo.visibleItemsInfo
+        if (items.isEmpty()) return null
+        val exact = items.firstOrNull { y >= it.offset && y <= it.offset + it.size }
+        if (exact != null && exact.index in currentTracks.indices) return exact.index
+        val first = items.first()
+        if (y < first.offset && first.index in currentTracks.indices) return first.index
+        val last = items.lastOrNull { it.index in currentTracks.indices }
+        if (last != null && y > last.offset + last.size) return last.index
+        return null
+    }
+
+    val density = LocalDensity.current
+    LaunchedEffect(isSelectionMode, activeDragY, dragTargetState) {
+        val y = activeDragY ?: return@LaunchedEffect
+        val target = dragTargetState ?: return@LaunchedEffect
+        if (!isSelectionMode) return@LaunchedEffect
+        val edgePx = with(density) { 52.dp.toPx() }
+        while (true) {
+            val viewportH = listState.layoutInfo.viewportSize.height.toFloat()
+            val scrollDelta = when {
+                viewportH <= 0f -> 0f
+                y < edgePx -> -18f
+                y > viewportH - edgePx -> 18f
+                else -> 0f
+            }
+            if (scrollDelta != 0f) {
+                listState.scrollBy(scrollDelta)
+                itemIndexAtY(y)?.let { idx ->
+                    val prev = lastDragIndex ?: idx
+                    applySelectionRange(prev, idx, target)
+                    lastDragIndex = idx
+                }
+            }
+            delay(16L)
+        }
+    }
     LaunchedEffect(sortOrder) {
         if (sortOrder != lastAppliedSort) {
             lastAppliedSort = sortOrder
@@ -153,10 +235,12 @@ fun ArtistTracksList(
         ) {
             TopBarIconButton(
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Назад",
+                contentDescription = if (isSelectionMode) "Отменить выбор" else "Назад",
                 size = 40.dp,
                 outlined = true,
-                onClick = onBackClick,
+                onClick = {
+                    if (isSelectionMode) exitSelectionMode() else onBackClick()
+                },
             )
             Spacer(modifier = Modifier.width(8.dp))
             val total = if (totalTracksCount > tracks.size) totalTracksCount else tracks.size
@@ -209,7 +293,7 @@ fun ArtistTracksList(
             }
 
             val hasSortAction = onSelectSortField != null && tracks.size > 1
-            val hasDownloadAction = onDownloadAllTracks != null
+            val hasDownloadAction = onDownloadAllTracks != null || onDownloadSelectedTracks != null
             val hasArtistAction = commonArtist != null && onArtistClick != null
             val hasWaveAction = waveArtist != null && waveArtist.id > 0L && onStartArtistWave != null
             val hasRefreshAction = onRefresh != null
@@ -285,6 +369,29 @@ fun ArtistTracksList(
                                     }
                                 )
                             }
+                        }
+                        if (onDownloadSelectedTracks != null && !isDownloadingThisList) {
+                            val canSelectForDownload = tracks.isNotEmpty() && activeDownloadProgress == null
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isSelectionMode) "Выйти из выбора треков" else "Скачать выбранные треки",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Filled.Checklist, contentDescription = null) },
+                                enabled = isSelectionMode || canSelectForDownload,
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                onClick = {
+                                    menuExpanded = false
+                                    if (isSelectionMode) {
+                                        exitSelectionMode()
+                                    } else {
+                                        isSelectionMode = true
+                                    }
+                                }
+                            )
                         }
 
                         if (commonArtist != null && onArtistClick != null) {
@@ -448,6 +555,94 @@ fun ArtistTracksList(
 
         Spacer(modifier = Modifier.height(4.dp))
 
+        if (isSelectionMode && onDownloadSelectedTracks != null) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+            ) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Выбрано: ${selectedTrackIds.size}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (tracks.size > 1) {
+                        val firstBatchCount = minOf(20, tracks.size)
+                        TextButton(
+                            onClick = {
+                                selectedTrackIds = tracks.take(firstBatchCount).map { it.id }.toSet()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Text(
+                                text = "Первые $firstBatchCount",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (selectedTrackIds.isNotEmpty()) {
+                        TextButton(
+                            onClick = { selectedTrackIds = emptySet() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Text(
+                                text = "Сбросить",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            val selected = tracks.filter { it.id in selectedTrackIds }
+                            if (selected.isNotEmpty()) {
+                                onDownloadSelectedTracks(selected)
+                                exitSelectionMode()
+                            }
+                        },
+                        enabled = selectedTrackIds.isNotEmpty() && activeDownloadProgress == null,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Text(
+                            text = "Скачать (${selectedTrackIds.size})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(
+                        onClick = { exitSelectionMode() },
+                        modifier = Modifier
+                            .size(32.dp)
+                            .pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Закрыть выбор треков",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         BoxWithConstraints(modifier = Modifier.fillMaxWidth().weight(1f)) {
             val narrowRows = maxWidth < 360.dp
             if (tracks.isEmpty()) {
@@ -486,7 +681,42 @@ fun ArtistTracksList(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(isSelectionMode, tracks.size) {
+                            if (!isSelectionMode || tracks.isEmpty()) return@pointerInput
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { offset ->
+                                    val startIdx = itemIndexAtY(offset.y) ?: return@detectDragGesturesAfterLongPress
+                                    val target = tracks[startIdx].id !in selectedTrackIds
+                                    dragTargetState = target
+                                    lastDragIndex = startIdx
+                                    activeDragY = offset.y
+                                    applySelectionRange(startIdx, startIdx, target)
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    activeDragY = change.position.y
+                                    val idx = itemIndexAtY(change.position.y) ?: return@detectDragGesturesAfterLongPress
+                                    val target = dragTargetState ?: (tracks[idx].id !in selectedTrackIds).also {
+                                        dragTargetState = it
+                                    }
+                                    val prev = lastDragIndex ?: idx
+                                    applySelectionRange(prev, idx, target)
+                                    lastDragIndex = idx
+                                },
+                                onDragEnd = {
+                                    dragTargetState = null
+                                    lastDragIndex = null
+                                    activeDragY = null
+                                },
+                                onDragCancel = {
+                                    dragTargetState = null
+                                    lastDragIndex = null
+                                    activeDragY = null
+                                },
+                            )
+                        },
                     contentPadding = contentPadding,
                 ) {
                     itemsIndexed(tracks, key = { index, track -> "${track.id}_$index" }) { index, track ->
@@ -495,6 +725,7 @@ fun ArtistTracksList(
                             PlaybackQueueManager.isSameTrack(track, playingTrackId)
                         val isCurrentTrackPlaying = isCurrentTrackActive && isPlaying && !isPaused && isPlaybackQueue
                         val isHighlighted = highlightedTrackId != null && PlaybackQueueManager.isSameTrack(track, highlightedTrackId)
+                        val isSelected = isSelectionMode && track.id in selectedTrackIds
                         val chartPos = chartPositions[track.id] ?: chartPositions[track.id.substringBefore(":")]
                         val loadThumbnail by remember(index, listState) {
                             derivedStateOf { index in visibleTrackIndices }
@@ -505,17 +736,30 @@ fun ArtistTracksList(
                             loadThumbnail = loadThumbnail,
                             isFirst = index == 0,
                             isLast = index == tracks.lastIndex,
-                            isActive = isCurrentTrackActive || isHighlighted,
-                            isPlaying = isCurrentTrackPlaying,
+                            isActive = isCurrentTrackActive || isHighlighted || isSelected,
+                            isPlaying = isCurrentTrackPlaying && !isSelectionMode,
                             chartPosition = chartPos,
                             narrow = narrowRows,
+                            leadingContent = if (isSelectionMode) {
+                                {
+                                    Checkbox(
+                                        checked = isSelected,
+                                        onCheckedChange = { toggleTrackAtIndex(index) },
+                                    )
+                                }
+                            } else null,
                             onActivate = {
-                                if (isCurrentTrackActive && isPlaybackQueue) onTogglePlayPause()
-                                else onPlayTrack(track.id, track.title, artistsString)
+                                if (isSelectionMode) {
+                                    toggleTrackAtIndex(index)
+                                } else if (isCurrentTrackActive && isPlaybackQueue) {
+                                    onTogglePlayPause()
+                                } else {
+                                    onPlayTrack(track.id, track.title, artistsString)
+                                }
                             },
-                            onAddToPlaylist = onAddToPlaylist?.let { add -> { add(track) } },
-                            onQueue = onQueuePlaylistTrack?.let { enqueue -> { enqueue(track) } },
-                            onRemove = onManagePlaylistTrackRemoval?.let { remove -> { remove(track) } },
+                            onAddToPlaylist = if (isSelectionMode) null else onAddToPlaylist?.let { add -> { add(track) } },
+                            onQueue = if (isSelectionMode) null else onQueuePlaylistTrack?.let { enqueue -> { enqueue(track) } },
+                            onRemove = if (isSelectionMode) null else onManagePlaylistTrackRemoval?.let { remove -> { remove(track) } },
                         )
                     }
                     if (canLoadMore) {
@@ -525,6 +769,48 @@ fun ArtistTracksList(
                             }
                         }
                     }
+                }
+
+                if (isSelectionMode && tracks.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(48.dp)
+                            .fillMaxHeight()
+                            .pointerInput(isSelectionMode, tracks.size) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { offset ->
+                                        val startIdx = itemIndexAtY(offset.y) ?: return@detectVerticalDragGestures
+                                        val target = tracks[startIdx].id !in selectedTrackIds
+                                        dragTargetState = target
+                                        lastDragIndex = startIdx
+                                        activeDragY = offset.y
+                                        applySelectionRange(startIdx, startIdx, target)
+                                    },
+                                    onVerticalDrag = { change, _ ->
+                                        change.consume()
+                                        activeDragY = change.position.y
+                                        val idx = itemIndexAtY(change.position.y) ?: return@detectVerticalDragGestures
+                                        val target = dragTargetState ?: (tracks[idx].id !in selectedTrackIds).also {
+                                            dragTargetState = it
+                                        }
+                                        val prev = lastDragIndex ?: idx
+                                        applySelectionRange(prev, idx, target)
+                                        lastDragIndex = idx
+                                    },
+                                    onDragEnd = {
+                                        dragTargetState = null
+                                        lastDragIndex = null
+                                        activeDragY = null
+                                    },
+                                    onDragCancel = {
+                                        dragTargetState = null
+                                        lastDragIndex = null
+                                        activeDragY = null
+                                    },
+                                )
+                            }
+                    )
                 }
 
                 PlatformScrollbar(
