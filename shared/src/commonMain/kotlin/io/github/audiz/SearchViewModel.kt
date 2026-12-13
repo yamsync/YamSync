@@ -8,8 +8,6 @@ import io.github.audiz.api.MusicRepository
 import io.github.audiz.addons.AiBlacklist
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.ui.BackgroundPattern
-import androidx.compose.ui.graphics.ImageBitmap
-import org.jetbrains.compose.resources.decodeToImageBitmap
 import io.github.audiz.addons.loadBundledAiBlacklist
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
@@ -323,7 +321,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     var backgroundPattern by mutableStateOf(BackgroundPattern.Plain)
         private set
-    var customWallpaper by mutableStateOf<ImageBitmap?>(null)
+    var customWallpaperBytes by mutableStateOf<ByteArray?>(null)
         private set
     var isWallpaperImporting by mutableStateOf(false)
         private set
@@ -333,7 +331,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     private val backgroundPatternSaveLock = Mutex()
 
     fun saveBackgroundPattern(pattern: BackgroundPattern) {
-        if (isWallpaperImporting || (pattern == BackgroundPattern.CustomImage && customWallpaper == null)) return
+        if (isWallpaperImporting || (pattern == BackgroundPattern.CustomImage && customWallpaperBytes == null)) return
         wallpaperImportError = null
         backgroundPatternEdited = true
         backgroundPattern = pattern
@@ -355,16 +353,16 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         launchSafe {
             try {
                 backgroundPatternSaveLock.withLock {
-                    val image = withContext(DispatcherIO) {
-                        val bitmap = importCustomWallpaper(source)?.decodeToImageBitmap() ?: return@withContext null
+                    val bytes = withContext(DispatcherIO) {
+                        val imported = importCustomWallpaper(source) ?: return@withContext null
                         saveAppConfig(AppConfigKeys.BACKGROUND_PATTERN, BackgroundPattern.CustomImage.key)
-                        bitmap
+                        imported
                     }
-                    if (image == null) {
+                    if (bytes == null) {
                         wallpaperImportError = "Не удалось открыть изображение"
                     } else {
                         backgroundPatternEdited = true
-                        customWallpaper = image
+                        customWallpaperBytes = bytes
                         backgroundPattern = BackgroundPattern.CustomImage
                     }
                 }
@@ -1280,21 +1278,21 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     init {
         launchSafe {
             backgroundPatternSaveLock.withLock {
-                val (saved, image) = withContext(DispatcherIO) {
+                val (saved, bytes) = withContext(DispatcherIO) {
                     val pattern = BackgroundPattern.fromKey(loadAppConfig(AppConfigKeys.BACKGROUND_PATTERN))
-                    val image = try {
-                        loadCustomWallpaper()?.decodeToImageBitmap()
+                    val loaded = try {
+                        loadCustomWallpaper()
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
                         AppLogger.e("SearchViewModel", "Ошибка чтения изображения фона", error)
                         null
                     }
-                    pattern to image
+                    pattern to loaded
                 }
-                customWallpaper = image
+                customWallpaperBytes = bytes
                 if (!backgroundPatternEdited) {
-                    backgroundPattern = if (saved == BackgroundPattern.CustomImage && image == null) {
+                    backgroundPattern = if (saved == BackgroundPattern.CustomImage && bytes == null) {
                         BackgroundPattern.Plain
                     } else saved
                 }

@@ -66,6 +66,10 @@ import io.github.audiz.ui.LocalBackgroundPattern
 import io.github.audiz.ui.LocalCustomWallpaper
 import io.github.audiz.ui.appWallpaper
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import org.jetbrains.compose.resources.decodeToImageBitmap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import io.github.audiz.ui.PlayerBar
 import io.github.audiz.player.PlayerActions
 import io.github.audiz.ui.AppAccentColor
@@ -176,12 +180,29 @@ fun App() {
         }
     }
 
+    val customWallpaper by produceState<ImageBitmap?>(null, searchViewModel.customWallpaperBytes) {
+        val bytes = searchViewModel.customWallpaperBytes
+        value = if (bytes == null) {
+            null
+        } else {
+            withContext(DispatcherIO) {
+                try {
+                    bytes.decodeToImageBitmap()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+    }
+
     CompositionLocalProvider(
         LocalAiBlacklist provides searchViewModel.aiBlacklist.takeIf {
             searchViewModel.aiFilterMode != AiFilterMode.OFF
         },
         LocalBackgroundPattern provides searchViewModel.backgroundPattern,
-        LocalCustomWallpaper provides searchViewModel.customWallpaper,
+        LocalCustomWallpaper provides customWallpaper,
         io.github.audiz.ui.LocalTrackTitleMarqueeMode provides searchViewModel.trackTitleMarqueeMode,
         io.github.audiz.ui.LocalLikedTrackIds provides searchViewModel.likedTrackIds,
         io.github.audiz.ui.LocalPlaylistTrackKeys provides playlistTrackKeys,
@@ -920,6 +941,7 @@ fun App() {
 
             AppDialogsHost(
                 searchViewModel = searchViewModel,
+                customWallpaper = customWallpaper,
                 nav = nav,
                 dialog = dialog,
                 onDialogChange = { dialog = it },

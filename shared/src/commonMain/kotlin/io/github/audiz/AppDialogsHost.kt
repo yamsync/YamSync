@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +58,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun AppDialogsHost(
     searchViewModel: SearchViewModel,
+    customWallpaper: ImageBitmap?,
     nav: AppNavigationState,
     dialog: AppDialog?,
     onDialogChange: (AppDialog?) -> Unit,
@@ -83,7 +85,7 @@ internal fun AppDialogsHost(
             accentShade = searchViewModel.accentShade,
             accentTone = searchViewModel.accentTone,
             backgroundPattern = searchViewModel.backgroundPattern,
-            customWallpaper = searchViewModel.customWallpaper,
+            customWallpaper = customWallpaper,
             isWallpaperImporting = searchViewModel.isWallpaperImporting,
             wallpaperImportError = searchViewModel.wallpaperImportError,
             musicStoragePath = searchViewModel.musicStoragePath,
