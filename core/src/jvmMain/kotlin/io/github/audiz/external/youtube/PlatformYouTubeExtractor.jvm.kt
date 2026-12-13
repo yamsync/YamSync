@@ -15,6 +15,56 @@ actual object PlatformYouTubeExtractor {
     private var resolvedBinary: String? = null
     @Volatile
     private var binaryChecked: Boolean = false
+    @Volatile
+    private var resolvedJsRuntime: String? = null
+    @Volatile
+    private var jsRuntimeChecked: Boolean = false
+
+    private fun findJsRuntimeArg(): String? {
+        if (jsRuntimeChecked) return resolvedJsRuntime
+        synchronized(this) {
+            if (jsRuntimeChecked) return resolvedJsRuntime
+            val home = System.getProperty("user.home").orEmpty()
+            val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("win")
+
+            val denoCandidates = buildList {
+                if (home.isNotBlank()) add("$home/.deno/bin/${if (isWindows) "deno.exe" else "deno"}")
+                if (!isWindows) {
+                    add("/usr/local/bin/deno")
+                    add("/opt/homebrew/bin/deno")
+                    add("/usr/bin/deno")
+                }
+            }
+            denoCandidates.firstOrNull { File(it).let { f -> f.exists() && f.canExecute() } }?.let { path ->
+                resolvedJsRuntime = "deno:$path"
+                jsRuntimeChecked = true
+                return resolvedJsRuntime
+            }
+
+            val nodeCandidates = buildList {
+                if (home.isNotBlank() && !isWindows) {
+                    val nvmDir = File("$home/.nvm/versions/node")
+                    nvmDir.listFiles()
+                        ?.filter { it.isDirectory }
+                        ?.sortedByDescending { it.name }
+                        ?.forEach { add(File(it, "bin/node").absolutePath) }
+                }
+                if (!isWindows) {
+                    add("/usr/local/bin/node")
+                    add("/opt/homebrew/bin/node")
+                    add("/usr/bin/node")
+                }
+            }
+            nodeCandidates.firstOrNull { File(it).let { f -> f.exists() && f.canExecute() } }?.let { path ->
+                resolvedJsRuntime = "node:$path"
+                jsRuntimeChecked = true
+                return resolvedJsRuntime
+            }
+
+            jsRuntimeChecked = true
+            return null
+        }
+    }
 
     private fun findYtDlpBinary(): String? {
         if (binaryChecked) return resolvedBinary
@@ -65,6 +115,26 @@ actual object PlatformYouTubeExtractor {
 
     actual suspend fun downloadAudio(videoId: String, proxy: ProxySettings?): DownloadedTrackAudio? {
         val binary = findYtDlpBinary() ?: return null
+        val formatAttempts = listOf(
+            "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
+            "bestaudio[protocol^=m3u8]/bestaudio",
+        )
+        for ((index, formatSelector) in formatAttempts.withIndex()) {
+            val result = runYtDlpDownload(binary, videoId, proxy, formatSelector)
+            if (result != null) return result
+            if (index == 0) {
+                CoreLogger.i("PlatformYouTubeExtractor", "Пробуем HLS-формат через yt-dlp для $videoId")
+            }
+        }
+        return null
+    }
+
+    private suspend fun runYtDlpDownload(
+        binary: String,
+        videoId: String,
+        proxy: ProxySettings?,
+        formatSelector: String,
+    ): DownloadedTrackAudio? {
         return withContext(Dispatchers.IO) {
             val tempDir = File(
                 System.getProperty("java.io.tmpdir"),
@@ -77,11 +147,15 @@ actual object PlatformYouTubeExtractor {
                 val command = buildList {
                     add(binary)
                     add("-f")
-                    add("bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio")
+                    add(formatSelector)
                     add("--no-playlist")
                     add("--no-warnings")
                     add("--no-part")
                     add("--no-progress")
+                    findJsRuntimeArg()?.let { runtimeArg ->
+                        add("--js-runtimes")
+                        add(runtimeArg)
+                    }
                     proxy?.toProxyUrl()?.let { proxyUrl ->
                         add("--proxy")
                         add(proxyUrl)
