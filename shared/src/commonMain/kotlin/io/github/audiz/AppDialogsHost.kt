@@ -72,8 +72,8 @@ internal fun AppDialogsHost(
     starPromptManager: StarPromptManager,
 ) {
     val chooseWallpaper = rememberWallpaperPicker(
-        onResult = searchViewModel::setCustomWallpaper,
-        onUnavailable = searchViewModel::showWallpaperPickerUnavailable,
+        onResult = searchViewModel.wallpaperCoordinator::setCustomWallpaper,
+        onUnavailable = searchViewModel.wallpaperCoordinator::showWallpaperPickerUnavailable,
     )
     SettingsDialog(
         visible = nav.settingsExpanded,
@@ -84,10 +84,10 @@ internal fun AppDialogsHost(
             accentColor = searchViewModel.accentColor,
             accentShade = searchViewModel.accentShade,
             accentTone = searchViewModel.accentTone,
-            backgroundPattern = searchViewModel.backgroundPattern,
+            backgroundPattern = searchViewModel.wallpaperCoordinator.backgroundPattern,
             customWallpaper = customWallpaper,
-            isWallpaperImporting = searchViewModel.isWallpaperImporting,
-            wallpaperImportError = searchViewModel.wallpaperImportError,
+            isWallpaperImporting = searchViewModel.wallpaperCoordinator.isWallpaperImporting,
+            wallpaperImportError = searchViewModel.wallpaperCoordinator.wallpaperImportError,
             musicStoragePath = searchViewModel.musicStoragePath,
             currentAccessToken = searchViewModel.currentAccessToken,
             authStatusMessage = searchViewModel.authStatusMessage,
@@ -129,7 +129,7 @@ internal fun AppDialogsHost(
             onSaveAccentColor = { searchViewModel.saveAccentColor(it) },
             onChangeAccentShade = { shade, persist -> searchViewModel.updateAccentShade(shade, persist) },
             onChangeAccentTone = { tone, persist -> searchViewModel.updateAccentTone(tone, persist) },
-            onSaveBackgroundPattern = searchViewModel::saveBackgroundPattern,
+            onSaveBackgroundPattern = searchViewModel.wallpaperCoordinator::saveBackgroundPattern,
             onChooseWallpaper = chooseWallpaper,
             onSaveMusicPath = { searchViewModel.saveMusicPath(it) },
             onSaveToken = { token, onComplete -> searchViewModel.saveNewToken(token, onComplete) },
@@ -158,10 +158,10 @@ internal fun AppDialogsHost(
             onSaveTrackTitleMarqueeMode = searchViewModel::saveTrackTitleMarqueeMode,
             onToggleHomeHeroBackdrop = searchViewModel::toggleHomeHeroBackdrop,
             onToggleHomeHeroCoverPinned = { pinned ->
-                searchViewModel.toggleHomeHeroCoverPinned(pinned, playerState.coverUri)
+                searchViewModel.homeMediaCoordinator.toggleHomeHeroCoverPinned(pinned, playerState.coverUri)
             },
             onToggleHomeRowCovers = searchViewModel::toggleHomeRowCovers,
-            onToggleHomeRowCoversPinned = searchViewModel::toggleHomeRowCoversPinned,
+            onToggleHomeRowCoversPinned = searchViewModel.homeMediaCoordinator::toggleHomeRowCoversPinned,
             onSaveHomeLayout = searchViewModel::saveHomeLayout,
             onSaveHomeFreshSource = searchViewModel::saveHomeFreshSource,
         )

@@ -319,63 +319,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val accentTone: Float
         get() = settingsManager.accentTone
 
-    var backgroundPattern by mutableStateOf(BackgroundPattern.Plain)
-        private set
-    var customWallpaperBytes by mutableStateOf<ByteArray?>(null)
-        private set
-    var isWallpaperImporting by mutableStateOf(false)
-        private set
-    var wallpaperImportError by mutableStateOf<String?>(null)
-        private set
-    private var backgroundPatternEdited = false
-    private val backgroundPatternSaveLock = Mutex()
-
-    fun saveBackgroundPattern(pattern: BackgroundPattern) {
-        if (isWallpaperImporting || (pattern == BackgroundPattern.CustomImage && customWallpaperBytes == null)) return
-        wallpaperImportError = null
-        backgroundPatternEdited = true
-        backgroundPattern = pattern
-        launchSafe {
-            backgroundPatternSaveLock.withLock {
-                withContext(DispatcherIO) { saveAppConfig(AppConfigKeys.BACKGROUND_PATTERN, pattern.key) }
-            }
-        }
-    }
-
-    fun showWallpaperPickerUnavailable() {
-        wallpaperImportError = "Не удалось открыть системное окно выбора файла"
-    }
-
-    fun setCustomWallpaper(source: String) {
-        if (isWallpaperImporting) return
-        isWallpaperImporting = true
-        wallpaperImportError = null
-        launchSafe {
-            try {
-                backgroundPatternSaveLock.withLock {
-                    val bytes = withContext(DispatcherIO) {
-                        val imported = importCustomWallpaper(source) ?: return@withContext null
-                        saveAppConfig(AppConfigKeys.BACKGROUND_PATTERN, BackgroundPattern.CustomImage.key)
-                        imported
-                    }
-                    if (bytes == null) {
-                        wallpaperImportError = "Не удалось открыть изображение"
-                    } else {
-                        backgroundPatternEdited = true
-                        customWallpaperBytes = bytes
-                        backgroundPattern = BackgroundPattern.CustomImage
-                    }
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                wallpaperImportError = "Не удалось загрузить изображение"
-                AppLogger.e("SearchViewModel", "Ошибка загрузки изображения фона", error)
-            } finally {
-                isWallpaperImporting = false
-            }
-        }
-    }
+    val wallpaperCoordinator = io.github.audiz.settings.WallpaperCoordinator(launchSafe = ::launchSafe)
 
     fun saveQuality(quality: String) {
         settingsManager.saveQuality(quality)
@@ -422,20 +366,24 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun toggleLyricsTranslation(enabled: Boolean = !isLyricsTranslationEnabled) =
         settingsManager.toggleLyricsTranslation(enabled)
 
+    val homeMediaCoordinator: io.github.audiz.settings.HomeMediaCoordinator by lazy {
+        io.github.audiz.settings.HomeMediaCoordinator(
+            repository = repository,
+            settingsManager = settingsManager,
+            launchSafe = ::launchSafe,
+            getAccessToken = { currentAccessToken },
+            getPlayerCoverUri = { playerCoverUri },
+            isCurrentTrackLiked = { isCurrentTrackLiked },
+            getFirstLikedTrackId = { likedTrackIds.firstOrNull() },
+            getLatestHistoryCoverUri = { latestHistoryCoverUri },
+        )
+    }
+
     val isHomeHeroBackdropEnabled: Boolean get() = settingsManager.isHomeHeroBackdropEnabled
     fun toggleHomeHeroBackdrop(enabled: Boolean) = settingsManager.toggleHomeHeroBackdrop(enabled)
 
     val pinnedHomeHeroCoverUri: String? get() = settingsManager.pinnedHomeHeroCoverUri
     val isHomeHeroCoverPinned: Boolean get() = pinnedHomeHeroCoverUri != null
-    fun toggleHomeHeroCoverPinned(pinned: Boolean, currentCoverUri: String?) {
-        if (!pinned) {
-            settingsManager.savePinnedHomeHeroCover(null)
-        } else {
-            currentCoverUri?.takeIf { it.isNotBlank() }?.let { uri ->
-                settingsManager.savePinnedHomeHeroCover(uri)
-            }
-        }
-    }
 
     val isHomeRowCoversEnabled: Boolean get() = settingsManager.isHomeRowCoversEnabled
     fun toggleHomeRowCovers(enabled: Boolean) = settingsManager.toggleHomeRowCovers(enabled)
@@ -444,140 +392,11 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val pinnedHomeQuickCoverUri: String? get() = settingsManager.pinnedHomeQuickCoverUri
     val pinnedHomeSecondaryCoverUri: String? get() = settingsManager.pinnedHomeSecondaryCoverUri
 
-    private var pinHomeRowCoversJob: Job? = null
-
-    fun toggleHomeRowCoversPinned(pinned: Boolean) {
-        pinHomeRowCoversJob?.cancel()
-        if (!pinned) {
-            settingsManager.savePinnedHomeRowCovers(false, null, null)
-            return
-        }
-        pinHomeRowCoversJob = launchSafe {
-            val (quickCover, secondaryCover) = withContext(DispatcherIO) {
-                val likesCover = resolveCurrentLikesCoverUri()
-                val historyCover = resolveCurrentHistoryCoverUri()
-                likesCover to historyCover
-            }
-            settingsManager.savePinnedHomeRowCovers(true, quickCover, secondaryCover)
-        }
-    }
-
-    internal suspend fun resolveCurrentLikesCoverUri(): String? {
-        val storagePath = musicStoragePath
-        val activeLikedCover = playerCoverUri?.takeIf { it.isNotBlank() && isCurrentTrackLiked }
-        val accessToken = currentAccessToken
-        val firstLikedId = likedTrackIds.firstOrNull()?.takeIf { it.isNotBlank() }
-        return withContext(DispatcherIO) {
-            val cached = try {
-                loadPlaylistTracksCache(storagePath, "likes")
-                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-            if (cached != null) return@withContext cached
-            if (activeLikedCover != null) return@withContext activeLikedCover
-            if (accessToken.isBlank()) return@withContext null
-            if (firstLikedId != null) {
-                try {
-                    repository.getTracksDetails(listOf(firstLikedId)).result
-                        .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-                        ?.let { return@withContext it }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {}
-            }
-            try {
-                val uuid = repository.getLikesPlaylistUuid()
-                repository.getPlaylistWithTracksByUuid(uuid).second
-                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }
-    }
-
-    internal suspend fun resolveCachedHistoryCoverUri(): String? {
-        val storagePath = musicStoragePath
-        if (storagePath.isBlank()) return null
-        return withContext(DispatcherIO) {
-            try {
-                loadPlaylistTracksCache(storagePath, "history")
-                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }
-    }
-
-    private suspend fun resolveCurrentHistoryCoverUri(): String? {
-        latestHistoryCoverUri?.takeIf(String::isNotBlank)?.let { return it }
-        resolveCachedHistoryCoverUri()?.let { return it }
-        if (currentAccessToken.isBlank()) return null
-        return try {
-            repository.getLatestHistoryCoverUri()?.takeIf(String::isNotBlank)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     val homeLayout: io.github.audiz.ui.HomeLayout get() = settingsManager.homeLayout
     fun saveHomeLayout(layout: io.github.audiz.ui.HomeLayout) = settingsManager.saveHomeLayout(layout)
 
     val homeFreshSourceKey: String? get() = settingsManager.homeFreshSourceKey
     fun saveHomeFreshSource(key: String?) = settingsManager.saveHomeFreshSource(key)
-
-    suspend fun fetchPlaylistTracksForHome(
-        uuid: String?,
-        uid: Long,
-        kind: Long,
-        limit: Int = 3,
-    ): List<FullTrackInfo> = withContext(DispatcherIO) {
-        val (allIds, richTracks) = when {
-            uid > 0L && kind > 0L -> try {
-                repository.getPlaylistWithTracksByUidKind(uid, kind)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (!uuid.isNullOrBlank()) repository.getPlaylistWithTracksByUuid(uuid) else throw e
-            }
-            !uuid.isNullOrBlank() -> try {
-                repository.getPlaylistWithTracksByUuid(uuid)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (uid > 0L) repository.getPlaylistWithTracksByUidKind(uid, kind) else throw e
-            }
-            else -> return@withContext emptyList()
-        }
-        if (allIds.isEmpty()) return@withContext richTracks.take(limit)
-        val targetIds = allIds.take(limit)
-        val byId = HashMap<String, FullTrackInfo>(richTracks.size * 2)
-        for (t in richTracks) indexTrackByFullAndRawId(byId, t)
-        val missingIds = targetIds.filter { id ->
-            id !in byId && id.substringBefore(":") !in byId
-        }
-        if (missingIds.isNotEmpty()) {
-            for (t in repository.getTracksDetails(missingIds).result) {
-                indexTrackByFullAndRawId(byId, t)
-            }
-        }
-        targetIds.mapNotNull { id -> byId[id] ?: byId[id.substringBefore(":")] }
-            .ifEmpty { richTracks.take(limit) }
-    }
-
-    /** Индексирует трек по полному идентификатору и базовому ID до `:`, не перезаписывая первый вариант. */
-    private fun indexTrackByFullAndRawId(target: MutableMap<String, FullTrackInfo>, track: FullTrackInfo) {
-        target[track.id] = track
-        target.getOrPut(track.id.substringBefore(":")) { track }
-    }
 
     val trackTitleMarqueeMode: io.github.audiz.ui.TrackTitleMarqueeMode
         get() = settingsManager.trackTitleMarqueeMode
@@ -1276,28 +1095,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     }
 
     init {
-        launchSafe {
-            backgroundPatternSaveLock.withLock {
-                val (saved, bytes) = withContext(DispatcherIO) {
-                    val pattern = BackgroundPattern.fromKey(loadAppConfig(AppConfigKeys.BACKGROUND_PATTERN))
-                    val loaded = try {
-                        loadCustomWallpaper()
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Exception) {
-                        AppLogger.e("SearchViewModel", "Ошибка чтения изображения фона", error)
-                        null
-                    }
-                    pattern to loaded
-                }
-                customWallpaperBytes = bytes
-                if (!backgroundPatternEdited) {
-                    backgroundPattern = if (saved == BackgroundPattern.CustomImage && bytes == null) {
-                        BackgroundPattern.Plain
-                    } else saved
-                }
-            }
-        }
+        wallpaperCoordinator.loadInitial()
         viewModelScope.launch {
             snapshotFlow { Triple(playerActionTrack(), playlistsVersion, downloadManager.downloadVersion) }
                 .collectLatest { (track) ->

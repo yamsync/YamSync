@@ -180,8 +180,8 @@ fun App() {
         }
     }
 
-    val customWallpaper by produceState<ImageBitmap?>(null, searchViewModel.customWallpaperBytes) {
-        val bytes = searchViewModel.customWallpaperBytes
+    val customWallpaper by produceState<ImageBitmap?>(null, searchViewModel.wallpaperCoordinator.customWallpaperBytes) {
+        val bytes = searchViewModel.wallpaperCoordinator.customWallpaperBytes
         value = if (bytes == null) {
             null
         } else {
@@ -201,7 +201,7 @@ fun App() {
         LocalAiBlacklist provides searchViewModel.aiBlacklist.takeIf {
             searchViewModel.aiFilterMode != AiFilterMode.OFF
         },
-        LocalBackgroundPattern provides searchViewModel.backgroundPattern,
+        LocalBackgroundPattern provides searchViewModel.wallpaperCoordinator.backgroundPattern,
         LocalCustomWallpaper provides customWallpaper,
         io.github.audiz.ui.LocalTrackTitleMarqueeMode provides searchViewModel.trackTitleMarqueeMode,
         io.github.audiz.ui.LocalLikedTrackIds provides searchViewModel.likedTrackIds,
@@ -507,9 +507,9 @@ fun App() {
                                                 localPlaylists = searchViewModel.localPlaylists,
                                             ),
                                             actions = HomeHubActions(
-                                                onFetchPlaylistTracksForHome = searchViewModel::fetchPlaylistTracksForHome,
-                                                onResolveCurrentLikesCoverUri = searchViewModel::resolveCurrentLikesCoverUri,
-                                                onResolveCachedHistoryCoverUri = searchViewModel::resolveCachedHistoryCoverUri,
+                                                onFetchPlaylistTracksForHome = searchViewModel.homeMediaCoordinator::fetchPlaylistTracksForHome,
+                                                onResolveCurrentLikesCoverUri = searchViewModel.homeMediaCoordinator::resolveCurrentLikesCoverUri,
+                                                onResolveCachedHistoryCoverUri = searchViewModel.homeMediaCoordinator::resolveCachedHistoryCoverUri,
                                                 onResumeLastSession = searchViewModel::resumeLastSession,
                                                 onLoadChart = { chart -> searchViewModel.loadChart(chart, origin = TracksListOrigin.HOME) },
                                                 onLoadPlaylist = { playlist -> searchViewModel.loadPlaylist(playlist, origin = TracksListOrigin.HOME) },
