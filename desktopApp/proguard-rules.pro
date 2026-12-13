@@ -49,6 +49,9 @@
 -keep class okhttp3.** { *; }
 -keep class okio.** { *; }
 
+# QuickJS JNI bridge
+-keep class com.dokar.quickjs.** { *; }
+
 # Suppress benign warnings from optional / cross-platform classes
 -dontwarn java.awt.**
 -dontwarn javax.swing.**

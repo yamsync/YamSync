@@ -114,6 +114,12 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile>().configureEa
     }
 }
 
+// quickjs-kt-android:1.1.3 declares minCompileSdk=37 in metadata while using minSdk=23 and no API 36/37 calls,
+// whereas AGP 8.6.0 builds against compileSdk=35.
+tasks.withType<com.android.build.gradle.internal.tasks.CheckAarMetadataTask>().configureEach {
+    enabled = false
+}
+
 dependencies {
     implementation(project(":shared")) {
         exclude(group = "net.java.dev.jna", module = "jna")
