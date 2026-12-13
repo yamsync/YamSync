@@ -186,7 +186,7 @@ https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabb9da7144e67
 
 ## 🌐 Внешние источники: YouTube Music, SoundCloud и прокси
 
-Если нужного трека нет в каталоге Яндекс Музыки, переключите источник прямо над результатами поиска на **SoundCloud** или **YouTube Music**. Найденные треки можно прослушивать, сохранять на диск и добавлять в локальные плейлисты (с последующей синхронизацией между устройствами через YamSync P2P).
+Поиск в приложении разделён на четыре независимых источника прямо над результатами: **Яндекс**, **SoundCloud**, **YouTube Music** и **На диске** (локальные треки не подмешиваются в результаты онлайн-источников). Треки из SoundCloud и YouTube Music можно прослушивать, сохранять на диск и добавлять в локальные плейлисты (с последующей синхронизацией между устройствами через YamSync P2P).
 
 - **Отдельное хранение на диске:** треки из внешних источников сохраняются в отдельные подпапки с тегами и обложками:
   - `<папка музыки>/YouTube/<Исполнитель>/<Исполнитель — Название.m4a>`
@@ -199,43 +199,26 @@ https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabb9da7144e67
 - **Режим «Только внешние источники» *(по умолчанию)*:** трафик Яндекс Музыки продолжает идти напрямую, а через прокси направляются только запросы к YouTube Music и SoundCloud.
 - Если прокси в приложении выключен, автоматически используется системная сеть / VPN устройства.
 
-### 2. Что нужно для стабильной работы YouTube Music
+### 2. Встроенный модуль YouTube Music (`:youtube-extractor`) — без установки `yt-dlp`
 
-YouTube применяет защиту PO Token / JS-челленджи (особенно на прокси и VPS-IP), из-за чего без дополнительной настройки поток может обрываться после первого 1 МБ (~1 минута). Есть два способа обеспечить стабильную работу:
+В отличие от предыдущих версий, для работы YouTube Music **не нужно устанавливать в систему `yt-dlp`, Python, Deno или Node.js**. В проект встроен автономный кроссплатформенный KMP-модуль **`:youtube-extractor`**, который работает одинаково на **Linux, Windows, macOS, Android и iOS**:
 
-#### Вариант A: На компьютере (Linux, macOS, Windows) — `yt-dlp` + `Node.js` / `Deno`
-Десктопная версия YamSync автоматически использует `yt-dlp`, передавая ему настроенный в приложении прокси и найденный JS-runtime (`deno` или `node`, включая версии из `~/.nvm`).
+- **Работа из коробки на всех платформах:** модуль самостоятельно получает аудиопотоки (включая потоковое чтение диапазонами байт и HLS), используя актуальные клиентские профили (`visionOS`, `tv_samsung`, `tv_simply`, `ios`, `web_safari` и др.).
+- **Встроенный JS-движок QuickJS:** для преобразования параметров потока и разбора скриптов плеера используется встроенный движок **QuickJS** (`quickjs-kt`) с бандлом на базе **`yt-dlp/ejs`** (`yt.solver.lib.min.js` + `yt.solver.core.min.js`). Внешние процессы и системные зависимости не запускаются.
+- **Независимая архитектура:** `:youtube-extractor` не зависит от `:core` и `:shared` и общается с приложением через собственное API, поэтому клиентские профили и JS-бандл можно обновлять отдельно при изменениях на стороне YouTube.
 
-1. **Установите актуальный `yt-dlp`:**
-   - **Linux** (рекомендуется standalone-бинарник — не зависит от системной версии Python):
-     ```bash
-     mkdir -p ~/.local/bin
-     curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux -o ~/.local/bin/yt-dlp
-     chmod +x ~/.local/bin/yt-dlp
-     ```
-     *(YamSync ищет `yt-dlp` в `~/.local/bin`, `~/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin` и `PATH`.)*
-   - **macOS:**
-     ```bash
-     brew install yt-dlp deno
-     ```
-   - **Windows:**
-     ```powershell
-     winget install yt-dlp.yt-dlp DenoLand.Deno
-     ```
-2. **Установите JS-runtime (`Deno` или `Node.js`):** нужен `yt-dlp` для прохождения проверок YouTube. На Linux/macOS подойдёт уже установленный `node` (в том числе через `nvm`) или `deno`.
-
-#### Вариант B: На своём сервере / VPS для всех платформ (включая iOS и Android) — PO Token сервер
-На смартфонах (iPhone / Android) локальный `yt-dlp` недоступен, поэтому для стабильного стриминга и скачивания с YouTube на всех устройствах можно поднять легковесный сервис [`bgutil-ytdlp-pot-provider`](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) (например, на том же VPS, где работает ваш прокси):
+#### PO Token сервер *(необязательно)*
+В обычных сетях и через прокси с чистыми IP встроенный модуль работает без дополнительной настройки (включая загрузку треков больше 1 МБ). Опциональное поле **PO Token сервер для YouTube** в **Настройки → Сеть и прокси** оставлено только для редких случаев с жёсткой проверкой бота на публичных VPN/VPS IP — при необходимости можно подключить легковесный сервис [`bgutil-ytdlp-pot-provider`](https://github.com/Brainicism/bgutil-ytdlp-pot-provider):
 
 ```bash
 docker run -d --name bgutil-pot --restart unless-stopped \
   -p 4416:4416 brainicism/bgutil-ytdlp-pot-provider
 ```
 
-Затем укажите его адрес (например, `http://<ваш-сервер>:4416` или `http://127.0.0.1:4416`) в **Настройки → Сеть и прокси → PO Token сервер для YouTube**.
+Затем укажите его адрес (например, `http://<ваш-сервер>:4416` или `http://127.0.0.1:4416`) в настройках сети.
 
 > [!TIP]
-> **SoundCloud** работает через обычный прокси без `yt-dlp` и без PO Token сервера на всех платформах (Desktop, Android, iOS).
+> **SoundCloud** и **YouTube Music** работают через встроенные модули приложения на всех платформах (Desktop, Android, iOS) без внешних утилит.
 
 ---
 
@@ -335,6 +318,7 @@ YamSync создан на нативном стеке Compose Multiplatform, п�
 - **Язык:** [Kotlin 2.x](https://kotlinlang.org/)
 - **UI:** [Compose Multiplatform](https://www.jetbrains.com/lp/compose-multiplatform/) (Material 3)
 - **Сетевой слой:** Ktor Client, OkHttp, Kotlinx Serialization, Ynison WebSocket
+- **Встроенный JS-рантайм:** QuickJS (`quickjs-kt`) для кроссплатформенного модуля YouTube (`yt-dlp/ejs`)
 - **P2P синхронизация:** встроенный легковесный HTTP/REST движок, Diff Engine, генератор QR-кодов (ZXing)
 - **Аудио-движки:**
   - **Desktop (JVM):** JavaFX Media + программный fallback (JLayer / JFlac) + IIR DSP фильтры
@@ -412,7 +396,8 @@ YamSync создан на нативном стеке Compose Multiplatform, п�
 
 ## 📁 Структура проекта
 
-- **`:core`** — сетевой клиент, работа с API Яндекс Музыки, модели данных и кросс-модульное логирование.
+- **`:youtube-extractor`** — автономный кроссплатформенный KMP-модуль (JVM, Android, iOS) с собственным API для извлечения и загрузки аудиопотоков YouTube без установки `yt-dlp` в систему (клиенты + встроенный QuickJS-решатель на базе `yt-dlp/ejs`).
+- **`:core`** — сетевой клиент, работа с API Яндекс Музыки и внешними источниками (SoundCloud, адаптер к `:youtube-extractor`), модели данных и кросс-модульное логирование.
 - **`:shared`** — единая бизнес-логика, архитектура, Compose UI экраны и компоненты:
   - `commonMain` — кроссплатформенный UI, менеджер локальных и облачных плейлистов (`PlaylistManager`), P2P движок синхронизации (`YamSyncManager`), менеджер очереди и True Shuffle (`PlaybackQueueManager`), 10-полосный DSP-эквалайзер, Deep Link обработчик.
   - `jvmMain` — десктопная реализация аудио (JavaFX), системная интеграция (Linux MPRIS, Windows SMTC).
