@@ -44,6 +44,9 @@ class MusicRepository(
     suspend fun getYouTubeArtistTracks(artistId: String): Pair<List<String>, List<FullTrackInfo>> =
         youTubeMusicClient.getArtistTracks(artistId)
 
+    suspend fun getYouTubeRadioTracks(videoId: String, limit: Int = 25): List<FullTrackInfo> =
+        youTubeMusicClient.getRadioTracks(videoId, limit)
+
     suspend fun searchSoundCloudTracks(query: String, limit: Int = 25): List<TrackInfo> =
         soundCloudClient.searchTracks(query, limit)
     fun getAccessToken(): String = context.accessToken

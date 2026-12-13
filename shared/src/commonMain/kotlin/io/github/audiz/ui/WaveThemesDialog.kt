@@ -65,6 +65,7 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.models.WaveThemeCategory
 import io.github.audiz.models.WaveThemeOption
+import io.github.audiz.wave.OurWaveSeeds
 import io.github.audiz.wave.WaveCatalogOrganizer
 import io.github.audiz.wave.WaveGenreFamilyGroup
 import io.github.audiz.wave.WaveManager
@@ -164,6 +165,21 @@ internal fun WaveThemesDialog(
     val visibleCurrentTrack = currentTrackCandidate?.takeIf {
         !isSearching || WaveCatalogOrganizer.matchesQuery(it, trimmedQuery)
     }
+    val ourWaveOptions = remember {
+        OurWaveSeeds.PRESETS.map { preset ->
+            WaveThemeOption(
+                id = preset.seeds.first(),
+                title = preset.title,
+                seeds = preset.seeds,
+                categoryId = "our_wave",
+                subtitle = preset.subTitle,
+                isPersonal = true,
+            )
+        }
+    }
+    val visibleOurWaveOptions = remember(ourWaveOptions, trimmedQuery) {
+        if (trimmedQuery.isEmpty()) ourWaveOptions else filterAndRankOptions(ourWaveOptions, trimmedQuery)
+    }
 
     val visibleNonGenreByCatId = remember(categories, trimmedQuery) {
         categories.filter { it.id != "genre" }.associate { cat ->
@@ -177,6 +193,7 @@ internal fun WaveThemesDialog(
 
     val hasAnySearchResult = !isSearching ||
         showPersonalRow ||
+        visibleOurWaveOptions.isNotEmpty() ||
         visibleCurrentTrack != null ||
         visibleRecent.isNotEmpty() ||
         visiblePersonalStations.isNotEmpty() ||
@@ -293,6 +310,22 @@ internal fun WaveThemesDialog(
                                                 actions.onSelectWaveTheme(trackTheme)
                                                 onDismiss()
                                             },
+                                        )
+                                    }
+                                }
+
+                                if (visibleOurWaveOptions.isNotEmpty()) {
+                                    item(key = "our_wave_header") { WaveThemesHeading("Наша Волна") }
+                                    item(key = "our_wave_chips") {
+                                        WaveOptionFlowRow(
+                                            options = visibleOurWaveOptions,
+                                            icon = Icons.Filled.Waves,
+                                            isWaveLoading = state.isWaveLoading,
+                                            isSelected = { state.isWaveMode && state.currentWaveSeeds == it.seeds },
+                                            onOptionClick = { option ->
+                                                actions.onStartThematicWave(option.title, option.seeds)
+                                                onDismiss()
+                                            }
                                         )
                                     }
                                 }

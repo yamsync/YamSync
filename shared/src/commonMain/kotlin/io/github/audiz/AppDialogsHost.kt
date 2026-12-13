@@ -302,7 +302,7 @@ internal fun AppDialogsHost(
                 ),
                 actions = WaveThemesActions(
                     onLoadCatalog = { forceRefresh -> searchViewModel.loadWaveCatalog(forceRefresh = forceRefresh) },
-                    onStartThematicWave = searchViewModel::startThematicWave,
+                    onStartThematicWave = { title, seeds -> searchViewModel.startThematicWave(title, seeds) },
                     onSelectWaveTheme = searchViewModel::selectWaveTheme,
                 ),
                 onDismiss = { onDialogChange(null) },

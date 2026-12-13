@@ -54,7 +54,9 @@ class WaveManager(
     private val isRecentRepeat: (FullTrackInfo) -> Boolean = { false },
     private val awaitRecentHistory: suspend () -> Unit = {},
     private val getMusicStoragePath: () -> String = { "" },
+    private val ourWaveEngineProvider: (() -> OurWaveEngine)? = null,
 ) : WavePlaybackBridge {
+    private val ourWaveEngine: OurWaveEngine? by lazy { ourWaveEngineProvider?.invoke() }
     private var playbackManager: PlaybackManager? = null
 
     fun attachPlayback(playback: PlaybackManager) {
@@ -395,6 +397,10 @@ class WaveManager(
     private val trackStartTimestamps = mutableMapOf<String, String>()
     private val trackPlayIds = mutableMapOf<String, String>()
     private var replenishmentJob: Job? = null
+    private var ourWaveAnchorTrack: FullTrackInfo? = null
+
+    val isOurWaveActive: Boolean
+        get() = OurWaveSeeds.isOurWaveSeeds(currentWaveSeeds)
 
     /** Восстановить последний трек без автозапуска и загрузить продолжение волны. */
     fun restoreSession(session: LastPlaybackSession): Job? {
@@ -461,7 +467,18 @@ class WaveManager(
             AppLogger.e("WaveManager", "Ошибка сброса стиля волны: ${e.message}", e)
         }
         val token = getAccessToken()
-        if (token.isBlank()) return
+        if (token.isBlank()) {
+            if (ourWaveEngine != null) {
+                startOurWaveBatch(
+                    title = "Наша Волна",
+                    seeds = listOf(OurWaveSeeds.PERSONAL),
+                    autoPlay = autoPlay,
+                    source = source,
+                    restoredTrack = restoredTrack,
+                )
+            }
+            return
+        }
         if (autoPlay) {
             when (source) {
                 TrackPlaySource.NEXT -> playbackManager?.setLoadingFlags(next = true, prev = false, play = false)
@@ -550,13 +567,27 @@ class WaveManager(
         seeds: List<String>,
         autoPlay: Boolean = true,
         source: TrackPlaySource = TrackPlaySource.PLAY,
-        restoredTrack: FullTrackInfo? = null
+        restoredTrack: FullTrackInfo? = null,
+        anchorTrack: FullTrackInfo? = null,
     ) {
         if (seeds.isEmpty()) {
             initializeWave(autoPlay = autoPlay, source = source, restoredTrack = restoredTrack)
             return
         }
 
+        if (OurWaveSeeds.isOurWaveSeeds(seeds)) {
+            startOurWaveBatch(
+                title = title,
+                seeds = seeds,
+                autoPlay = autoPlay,
+                source = source,
+                restoredTrack = restoredTrack,
+                anchorTrack = anchorTrack,
+            )
+            return
+        }
+
+        ourWaveAnchorTrack = null
         currentWaveTitle = title
         currentWaveSeeds = seeds
         recordThematicWave(title, seeds)
@@ -569,7 +600,18 @@ class WaveManager(
         }
 
         val token = getAccessToken()
-        if (token.isBlank()) return
+        if (token.isBlank()) {
+            if (ourWaveEngine != null) {
+                startOurWaveBatch(
+                    title = title ?: "Наша Волна",
+                    seeds = listOf(OurWaveSeeds.PERSONAL),
+                    autoPlay = autoPlay,
+                    source = source,
+                    restoredTrack = restoredTrack,
+                )
+            }
+            return
+        }
 
         if (autoPlay) {
             when (source) {
@@ -653,6 +695,169 @@ class WaveManager(
                 } else if (autoPlay && waveTracks.isEmpty()) {
                     playbackManager?.resetLoadingFlags()
                 }
+            }
+        }
+    }
+
+    private fun startOurWaveBatch(
+        title: String?,
+        seeds: List<String>,
+        autoPlay: Boolean,
+        source: TrackPlaySource,
+        restoredTrack: FullTrackInfo?,
+        anchorTrack: FullTrackInfo? = null,
+    ) {
+        val engine = ourWaveEngine ?: return
+        val cleanTitle = title?.takeIf { it.isNotBlank() } ?: "Наша Волна"
+        currentWaveTitle = cleanTitle
+        currentWaveSeeds = seeds
+        ourWaveAnchorTrack = anchorTrack ?: ourWaveAnchorTrack?.takeIf {
+            OurWaveSeeds.extractAnchorTrackId(seeds) == it.id
+        } ?: restoredTrack
+        if (!OurWaveSeeds.extractAnchorTrackId(seeds).isNullOrBlank()) {
+            // Храним тематический стиль (кроме одноразового трека, если он без anchor при рестарте не загрузится — PERSONAL всегда подхватит)
+            recordThematicWave(cleanTitle, seeds)
+        } else {
+            recordThematicWave(cleanTitle, seeds)
+            try {
+                val jsonStr = waveJson.encodeToString(ThematicWavePreset(cleanTitle, seeds))
+                saveAppConfig(AppConfigKeys.LAST_WAVE_STYLE, jsonStr)
+            } catch (_: Throwable) {}
+        }
+
+        if (autoPlay) {
+            when (source) {
+                TrackPlaySource.NEXT -> playbackManager?.setLoadingFlags(next = true, prev = false, play = false)
+                TrackPlaySource.PREV -> playbackManager?.setLoadingFlags(next = false, prev = true, play = false)
+                TrackPlaySource.PLAY -> playbackManager?.setLoadingFlags(next = false, prev = false, play = true)
+            }
+        }
+
+        replenishmentJob?.cancel()
+        replenishmentJob = scope.launch {
+            isWaveLoading = true
+            try {
+                val resolvedAnchor = ourWaveAnchorTrack ?: restoredTrack
+                val generated = engine.generateBatch(
+                    seeds = seeds,
+                    anchorTrack = resolvedAnchor,
+                    excludedIds = emptySet(),
+                    recentPastTracks = wavePastTracks.toList(),
+                )
+                if (generated.isEmpty() && restoredTrack == null) {
+                    val mode = OurWaveSeeds.modeForSeeds(seeds)
+                    val msg = if (mode == OurWaveMode.OFFLINE) {
+                        "Для офлайн-волны нет подходящих треков на диске"
+                    } else {
+                        "Не удалось подобрать треки для Нашей Волны"
+                    }
+                    onError?.invoke(msg)
+                    if (autoPlay) playbackManager?.resetLoadingFlags()
+                    return@launch
+                }
+                if (restoredTrack != null && (!isWaveMode || currentWaveTrack?.id != restoredTrack.id)) return@launch
+                waveRadioSessionId = null
+                waveBatchId = null
+                trackStartTimestamps.clear()
+                trackPlayIds.clear()
+                waveTracks.clear()
+                wavePastTracks.clear()
+                waveFutureTracks.clear()
+                pendingWaveFeedbacks.clear()
+                waveTrackBatchMap.clear()
+
+                installInitialTracks(generated, restoredTrack)
+                AppLogger.i("WaveManager", "🌊 Наша Волна '$cleanTitle' запущена: ${waveTracks.size} треков")
+
+                if (autoPlay && waveTracks.isNotEmpty()) {
+                    playFirstRecommendation(source = source)
+                } else if (autoPlay) {
+                    playbackManager?.resetLoadingFlags()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.e("WaveManager", "Ошибка запуска Нашей Волны: ${e.message}", e)
+                onError?.invoke(if (looksLikeNetworkError(e)) NETWORK_ERROR_MESSAGE else "Ошибка запуска Нашей Волны: ${e.message}")
+                if (autoPlay) playbackManager?.resetLoadingFlags()
+            } finally {
+                isWaveLoading = false
+            }
+        }
+    }
+
+    private fun replenishOurWaveAhead(finishedTrack: FullTrackInfo?, currentPlayingTrack: FullTrackInfo) {
+        val engine = ourWaveEngine ?: return
+        if (replenishmentJob?.isActive == true) return
+        val seeds = currentWaveSeeds
+        replenishmentJob = scope.launch {
+            try {
+                val excluded = buildSet {
+                    addAll(waveTracks.map { it.id })
+                    addAll(wavePastTracks.map { it.id })
+                    finishedTrack?.let { add(it.id) }
+                    add(currentPlayingTrack.id)
+                }
+                val batch = engine.generateBatch(
+                    seeds = seeds,
+                    anchorTrack = ourWaveAnchorTrack ?: currentPlayingTrack,
+                    excludedIds = excluded,
+                    recentPastTracks = wavePastTracks.toList() + listOfNotNull(finishedTrack, currentPlayingTrack),
+                    batchSize = 14,
+                )
+                if (batch.isNotEmpty()) {
+                    val existing = waveTracks.mapTo(HashSet()) { it.id }
+                    val unique = batch.filter { it.id !in existing }
+                    waveTracks.addAll(unique)
+                    playbackManager?.onQueueUpdated()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.w("WaveManager", "Ошибка фонового пополнения Нашей Волны: ${e.message}")
+            }
+        }
+    }
+
+    private fun loadNextOurWaveBatch(lastFinishedTrack: FullTrackInfo?, crossfadeMs: Long, source: TrackPlaySource) {
+        val engine = ourWaveEngine ?: return
+        val seeds = currentWaveSeeds
+        playbackManager?.setLoadingFlags(
+            next = source == TrackPlaySource.NEXT,
+            prev = source == TrackPlaySource.PREV,
+            play = source == TrackPlaySource.PLAY,
+        )
+        replenishmentJob?.cancel()
+        replenishmentJob = scope.launch {
+            isWaveLoading = true
+            try {
+                val excluded = buildSet {
+                    lastFinishedTrack?.let { add(it.id) }
+                    addAll(wavePastTracks.map { it.id })
+                }
+                val batch = engine.generateBatch(
+                    seeds = seeds,
+                    anchorTrack = ourWaveAnchorTrack ?: lastFinishedTrack,
+                    excludedIds = excluded,
+                    recentPastTracks = wavePastTracks.toList() + listOfNotNull(lastFinishedTrack),
+                )
+                waveTracks.clear()
+                waveTracks.addAll(batch)
+                waveCurrentIndex = 0
+                isWaveMode = batch.isNotEmpty()
+                if (waveTracks.isNotEmpty()) {
+                    playFirstRecommendation(source = source, crossfadeMs = crossfadeMs)
+                } else {
+                    playbackManager?.resetLoadingFlags()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.e("WaveManager", "Ошибка продолжения Нашей Волны: ${e.message}", e)
+                onError?.invoke(if (looksLikeNetworkError(e)) NETWORK_ERROR_MESSAGE else "Ошибка продолжения Нашей Волны: ${e.message}")
+                playbackManager?.resetLoadingFlags()
+            } finally {
+                isWaveLoading = false
             }
         }
     }
@@ -744,6 +949,8 @@ class WaveManager(
         val playId = generatePlayUuid()
         trackStartTimestamps[track.id] = startTs
         trackPlayIds[track.id] = playId
+
+        if (isOurWaveActive) return
 
         val radioSessionId = waveRadioSessionId ?: ynisonWaveSessionId
         val bId = waveTrackBatchMap[track.id] ?: waveBatchId
@@ -898,7 +1105,15 @@ class WaveManager(
             playWaveTrack(nextIndex, source, crossfadeMs)
             val nextTrack = waveTracks[waveCurrentIndex]
 
-            val radioSessionId = waveRadioSessionId ?: ynisonWaveSessionId
+            if (isOurWaveActive) {
+                val remainingAhead = waveTracks.size - (waveCurrentIndex + 1)
+                if (remainingAhead <= 4) {
+                    replenishOurWaveAhead(oldTrack, nextTrack)
+                }
+                return
+            }
+
+        val radioSessionId = waveRadioSessionId ?: ynisonWaveSessionId
             val batchId = waveBatchId
             if (radioSessionId == null || batchId == null) {
                 return
@@ -972,6 +1187,19 @@ class WaveManager(
                     AppLogger.e("WaveManager", "Ошибка обновления очереди после skip: ${e.message}", e)
                 }
             }
+            return
+        }
+
+        if (isOurWaveActive) {
+            val current = currentWaveTrack
+            if (current != null && wavePastTracks.lastOrNull()?.id != current.id) {
+                wavePastTracks.add(current)
+                if (wavePastTracks.size > 5) {
+                    wavePastTracks.removeAt(0)
+                }
+            }
+            waveFutureTracks.clear()
+            loadNextOurWaveBatch(current, crossfadeMs = crossfadeMs, source = source)
             return
         }
 
@@ -1128,6 +1356,7 @@ class WaveManager(
                 wavePastTracks.removeAt(0)
             }
         }
+        if (isOurWaveActive) return
 
         val albumId = current.albums.firstOrNull()?.id ?: 0
         val trackIdWithAlbum = "${current.id}:$albumId"
@@ -1170,6 +1399,11 @@ class WaveManager(
     }
 
     private fun replenishWaveAhead(finishedTrack: FullTrackInfo?, currentPlayingTrack: FullTrackInfo) {
+        if (isOurWaveActive) {
+            replenishOurWaveAhead(finishedTrack, currentPlayingTrack)
+            return
+        }
+
         val radioSessionId = waveRadioSessionId ?: ynisonWaveSessionId ?: return
         if (replenishmentJob?.isActive == true) return
         replenishmentJob = scope.launch {
@@ -1204,6 +1438,11 @@ class WaveManager(
 
     fun loadNextWaveBatchAfterNaturalCompletion(lastFinishedTrack: FullTrackInfo? = null, crossfadeMs: Long = 0L) {
         if (!isWaveMode) return
+        if (isOurWaveActive) {
+            loadNextOurWaveBatch(lastFinishedTrack, crossfadeMs = crossfadeMs, source = TrackPlaySource.PLAY)
+            return
+        }
+
         val radioSessionId = waveRadioSessionId ?: ynisonWaveSessionId
         if (radioSessionId == null) {
             loadInitialWave(autoPlay = true, source = TrackPlaySource.PLAY)

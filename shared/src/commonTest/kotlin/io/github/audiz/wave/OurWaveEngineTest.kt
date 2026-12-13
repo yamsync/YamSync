@@ -1,0 +1,88 @@
+package io.github.audiz.wave
+
+import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.models.FullArtistInfo
+import io.github.audiz.models.FullTrackInfo
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+class OurWaveEngineTest {
+
+    @Test
+    fun seedsAndModesParseCleanly() {
+        assertTrue(OurWaveSeeds.isOurWaveSeeds(listOf(OurWaveSeeds.PERSONAL)))
+        assertEquals(OurWaveMode.DISCOVER, OurWaveSeeds.modeForSeeds(listOf(OurWaveSeeds.DISCOVER)))
+        assertEquals(OurWaveMode.OFFLINE, OurWaveSeeds.modeForSeeds(listOf(OurWaveSeeds.OFFLINE)))
+        val anchorSeed = OurWaveSeeds.trackSeed("local:/music/song.m4a")
+        assertEquals(OurWaveMode.TRACK, OurWaveSeeds.modeForSeeds(listOf(anchorSeed)))
+        assertEquals("local:/music/song.m4a", OurWaveSeeds.extractAnchorTrackId(listOf(anchorSeed)))
+    }
+
+    @Test
+    fun tasteProfileAndRankerAvoidArtistClusteringAndRespectDiscoverMode() {
+        val now = 1_765_000_000_000L
+        val likes = listOf(
+            LikedTrackEntry(
+                key = "favorite band::loved track",
+                artist = "Favorite Band",
+                title = "Loved Track",
+                genre = "synthwave",
+                sourceIds = mapOf("ym" to "101"),
+                likedAt = now - 86_400_000L,
+            ),
+            LikedTrackEntry(
+                key = "indie duo::sunlight",
+                artist = "Indie Duo",
+                title = "Sunlight",
+                genre = "indie",
+                sourceIds = mapOf("yt" to "vid_indie"),
+                likedAt = now - 5 * 86_400_000L,
+            ),
+        )
+        val profile = OurWaveRanker.buildTasteProfile(
+            likes = likes,
+            implicitArtistScores = mapOf("favorite band" to 1.0f, "skipped band" to -2.0f),
+            nowMs = now,
+        )
+        assertTrue((profile.artistWeights["favorite band"] ?: 0f) > (profile.artistWeights["skipped band"] ?: 0f))
+
+        val candidates = listOf(
+            FullTrackInfo(id = "101", title = "Loved Track", artists = listOf(FullArtistInfo(1L, "Favorite Band"))),
+            FullTrackInfo(id = "yt:fb1", title = "Fresh Synth 1", artists = listOf(FullArtistInfo(0L, "Favorite Band"))),
+            FullTrackInfo(id = "yt:fb2", title = "Fresh Synth 2", artists = listOf(FullArtistInfo(0L, "Favorite Band"))),
+            FullTrackInfo(id = "yt:fb3", title = "Fresh Synth 3", artists = listOf(FullArtistInfo(0L, "Favorite Band"))),
+            FullTrackInfo(id = "yt:id1", title = "Moonlight", artists = listOf(FullArtistInfo(0L, "Indie Duo"))),
+            FullTrackInfo(id = "yt:new1", title = "Stranger", artists = listOf(FullArtistInfo(0L, "Newcomer"))),
+        )
+
+        val discoverRanked = OurWaveRanker.rankAndDiversify(
+            candidates = candidates,
+            profile = profile,
+            mode = OurWaveMode.DISCOVER,
+            limit = 6,
+            random = Random(42),
+        )
+        // В режиме «Открытия» уже лайкнутый трек ("101") опускается в конец списка.
+        assertEquals("101", discoverRanked.last().id)
+        // Артист Favorite Band не должен идти 3 раза подряд при наличии других кандидатов.
+        val firstTwoArtists = discoverRanked.take(2).map { it.artists.first().name }
+        assertNotEquals(listOf("Favorite Band", "Favorite Band"), firstTwoArtists)
+    }
+
+    @Test
+    fun selectsDiverseArtistsAsSeedTracks() {
+        val now = 1_765_000_000_000L
+        val likes = listOf(
+            LikedTrackEntry(key = "a::1", artist = "Alpha", title = "Song 1", likedAt = now),
+            LikedTrackEntry(key = "a::2", artist = "Alpha", title = "Song 2", likedAt = now - 1000L),
+            LikedTrackEntry(key = "b::1", artist = "Beta", title = "Song 3", likedAt = now - 2000L),
+            LikedTrackEntry(key = "c::1", artist = "Gamma", title = "Song 4", likedAt = now - 3000L),
+        )
+        val seeds = OurWaveRanker.selectDiverseSeeds(likes, emptyList(), maxSeeds = 3, nowMs = now, random = Random(1))
+        assertEquals(3, seeds.size)
+        assertEquals(3, seeds.map { it.artists.first().name }.distinct().size)
+    }
+}

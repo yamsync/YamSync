@@ -673,12 +673,27 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
+    private val ourWaveEngine: io.github.audiz.wave.OurWaveEngine by lazy {
+        io.github.audiz.wave.OurWaveEngine(
+            repository = repository,
+            likedTracksStore = playlistManager.likedTracksStore,
+            recentPlaybackHistory = recentPlaybackHistory,
+            getDownloadedTracks = { scanDownloadedTracks(settingsManager.musicStoragePath) },
+            isTrackDisliked = { track -> playlistManager.isTrackDisliked(track.id) },
+            shouldSkipTrack = { track -> aiFilterCoordinator.shouldSkipInWave(track) { playlistManager.isTrackLiked(track) } },
+            isRecentRepeat = { track ->
+                val limit = waveLoopHistoryLimit
+                waveLoopProtectionEnabled && recentPlaybackHistory.wasTrackPlayedRecently(track, limit)
+            },
+        )
+    }
+
     val waveManager = WaveManager(
         scope = viewModelScope,
         repository = repository,
         getAccessToken = { settingsManager.currentAccessToken },
         shouldSkipRecommendedTrack = { track ->
-            aiFilterCoordinator.shouldSkipInWave(track) { playlistManager.isTrackLiked(track.id) }
+            aiFilterCoordinator.shouldSkipInWave(track) { playlistManager.isTrackLiked(track) }
         },
         isRecentRepeat = { track ->
             val limit = waveLoopHistoryLimit
@@ -690,7 +705,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         },
         onTrackLiked = { trackId -> playlistManager.likedTrackIds.add(trackId.removePrefix("local:").substringBefore(":")) },
         onError = { playbackErrorEvents.trySend(it) },
-        getMusicStoragePath = { settingsManager.musicStoragePath }
+        getMusicStoragePath = { settingsManager.musicStoragePath },
+        ourWaveEngineProvider = { ourWaveEngine },
     )
 
     val localMediaManager = LocalMediaManager()
@@ -1219,11 +1235,21 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         waveManager.skipWaveTrack()
     }
 
-    fun startThematicWave(title: String?, seeds: List<String>, autoPlay: Boolean = true) {
+    fun startThematicWave(
+        title: String?,
+        seeds: List<String>,
+        autoPlay: Boolean = true,
+        anchorTrack: FullTrackInfo? = null,
+    ) {
         aiFilterCoordinator.syncLikedArtists()
         if (autoPlay) playbackManager.clearUpNextForSelection()
         playbackSessionManager.recordWave(title, seeds)
-        waveManager.startThematicWave(title, seeds, autoPlay = autoPlay)
+        val resolvedAnchor = anchorTrack
+            ?: io.github.audiz.wave.OurWaveSeeds.extractAnchorTrackId(seeds)?.let { anchorId ->
+                playbackManager.findTrackInfo(anchorId)
+                    ?: getCurrentPlayingTrackInfo()?.takeIf { it.id == anchorId || it.realId == anchorId }
+            }
+        waveManager.startThematicWave(title, seeds, autoPlay = autoPlay, anchorTrack = resolvedAnchor)
     }
 
     fun selectWaveTheme(theme: ThematicWavePreset? = null) {
@@ -1252,14 +1278,18 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     private fun buildCurrentTrackWaveCandidate(): WaveThemeOption? {
         val track = getCurrentPlayingTrackInfo() ?: return null
-        if (track.isLocal) return null
-        val cleanId = track.id.substringBefore(':').trim()
-        if (cleanId.isBlank() || cleanId.toLongOrNull() == null) return null
         val artist = track.artists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() }
+        val cleanId = track.id.substringBefore(':').trim()
+        val isYandexNumeric = !track.isLocal && cleanId.isNotBlank() && cleanId.toLongOrNull() != null
+        val seed = if (isYandexNumeric && currentAccessToken.isNotBlank()) {
+            "track:$cleanId"
+        } else {
+            io.github.audiz.wave.OurWaveSeeds.trackSeed(track.id)
+        }
         return WaveThemeOption(
-            id = "track:$cleanId",
+            id = seed,
             title = "Похожее на «${track.title}»",
-            seeds = listOf("track:$cleanId"),
+            seeds = listOf(seed),
             categoryId = "track",
             subtitle = artist,
             isPersonal = true

@@ -411,4 +411,71 @@ class YouTubeMusicClientTest {
         assertEquals(185_000L, track.durationMs)
         assertEquals("https://lh3.googleusercontent.com/cover=w600-h600-l90-rj", track.coverUri)
     }
+
+    @Test
+    fun parsesRadioNextTracksExcludingSeedVideo() {
+        val radioJson = """
+            {
+              "contents": {
+                "singleColumnMusicWatchNextResultsRenderer": {
+                  "tabbedRenderer": {
+                    "watchNextTabbedResultsRenderer": {
+                      "tabs": [
+                        {
+                          "tabRenderer": {
+                            "content": {
+                              "musicQueueRenderer": {
+                                "content": {
+                                  "playlistPanelRenderer": {
+                                    "contents": [
+                                      {
+                                        "playlistPanelVideoRenderer": {
+                                          "videoId": "seedVid1",
+                                          "title": { "runs": [ { "text": "Seed Song" } ] },
+                                          "longBylineText": { "runs": [ { "text": "Artist A" } ] }
+                                        }
+                                      },
+                                      {
+                                        "playlistPanelVideoRenderer": {
+                                          "videoId": "recVid2",
+                                          "title": { "runs": [ { "text": "Night Glow" } ] },
+                                          "longBylineText": {
+                                            "runs": [
+                                              { "text": "Synth Artist", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCxyz" } } },
+                                              { "text": " • " },
+                                              { "text": "Afterhours", "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_123" } } },
+                                              { "text": " • " },
+                                              { "text": "2023" }
+                                            ]
+                                          },
+                                          "lengthText": { "runs": [ { "text": "4:12" } ] },
+                                          "thumbnail": { "thumbnails": [ { "url": "https://lh3.googleusercontent.com/rec=w120-h120", "width": 120, "height": 120 } ] }
+                                        }
+                                      }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val client = YouTubeMusicClient(getHttpClient = { HttpClient() })
+        val tracks = client.parseRadioResponse(radioJson, seedVideoId = "seedVid1", limit = 20)
+        assertEquals(1, tracks.size)
+        val rec = tracks.single()
+        assertEquals("yt:recVid2", rec.id)
+        assertEquals("Night Glow", rec.title)
+        assertEquals("Synth Artist", rec.artists.first().name)
+        assertEquals("Afterhours", rec.albums.firstOrNull()?.title)
+        assertEquals(252_000L, rec.durationMs)
+        assertEquals("https://lh3.googleusercontent.com/rec=w600-h600-l90-rj", rec.coverUri)
+    }
 }

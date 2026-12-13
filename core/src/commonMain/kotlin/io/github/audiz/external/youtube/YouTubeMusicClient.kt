@@ -158,6 +158,109 @@ class YouTubeMusicClient(
         put("browseId", browseId)
     }
 
+    private fun buildNextPayload(videoId: String): JsonObject = buildJsonObject {
+        putJsonObject("context") {
+            putJsonObject("client") {
+                put("clientName", "WEB_REMIX")
+                put("clientVersion", "1.20250310.01.00")
+                put("hl", "ru")
+                put("gl", "US")
+            }
+        }
+        put("videoId", videoId)
+        put("playlistId", "RDAMVM$videoId")
+        put("isAudioOnly", true)
+    }
+
+    suspend fun getRadioTracks(videoId: String, limit: Int = 25): List<FullTrackInfo> {
+        val cleanVideoId = videoId.removePrefix("yt:").substringBefore(":").trim()
+        if (cleanVideoId.isEmpty()) return emptyList()
+        val bodyText = executeYouTubeMusicPost(NEXT_URL, buildNextPayload(cleanVideoId))
+        return parseRadioResponse(bodyText, seedVideoId = cleanVideoId, limit = limit)
+    }
+
+    fun parseRadioResponse(
+        bodyText: String,
+        seedVideoId: String = "",
+        limit: Int = 25,
+    ): List<FullTrackInfo> {
+        val root = json.parseToJsonElement(bodyText).jsonObject
+        val collected = mutableListOf<FullTrackInfo>()
+        val seenIds = HashSet<String>()
+        if (seedVideoId.isNotBlank()) seenIds.add(seedVideoId)
+
+        fun collectFromElement(element: JsonElement) {
+            if (collected.size >= limit) return
+            when (element) {
+                is JsonObject -> {
+                    element["playlistPanelVideoRenderer"]?.jsonObject?.let { renderer ->
+                        parseRadioPanelTrack(renderer)?.let { track ->
+                            val rawVid = track.id.removePrefix("yt:")
+                            if (seenIds.add(rawVid)) {
+                                collected.add(track)
+                            }
+                        }
+                    }
+                    for ((key, value) in element) {
+                        if (key != "playlistPanelVideoRenderer") {
+                            collectFromElement(value)
+                        }
+                    }
+                }
+                is JsonArray -> {
+                    for (item in element) {
+                        collectFromElement(item)
+                        if (collected.size >= limit) break
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        collectFromElement(root)
+        return collected.take(limit)
+    }
+
+    private fun parseRadioPanelTrack(renderer: JsonObject): FullTrackInfo? {
+        val videoId = renderer["videoId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val title = renderer["title"]?.jsonObject?.get("runs")?.jsonArray
+            ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+
+        val bylineRuns = renderer["longBylineText"]?.jsonObject?.get("runs")?.jsonArray
+            ?: renderer["shortBylineText"]?.jsonObject?.get("runs")?.jsonArray
+        val meta = extractSubtitleMeta(bylineRuns)
+        val lengthDuration = renderer["lengthText"]?.jsonObject?.get("runs")?.jsonArray
+            ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
+            ?.let(::parseDurationMs)
+            ?: 0L
+        val durationMs = if (meta.durationMs > 0L) meta.durationMs else lengthDuration
+
+        val thumbnails = renderer["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
+            ?: renderer["thumbnail"]?.jsonObject
+                ?.get("musicThumbnailRenderer")?.jsonObject
+                ?.get("thumbnail")?.jsonObject
+                ?.get("thumbnails")?.jsonArray
+        val coverUri = thumbnails
+            ?.mapNotNull { it.jsonObject["url"]?.jsonPrimitive?.contentOrNull }
+            ?.lastOrNull()
+            ?.let(::upscaleThumbnailUrl)
+
+        return FullTrackInfo(
+            id = makeYouTubeTrackId(videoId),
+            title = title,
+            available = true,
+            durationMs = durationMs,
+            artists = meta.artists.map { FullArtistInfo(id = it.id, name = it.name) }
+                .ifEmpty { listOf(FullArtistInfo(id = 0L, name = "YouTube Music")) },
+            albums = meta.albumTitle?.let { listOf(FullAlbumInfo(id = 0L, title = it)) } ?: emptyList(),
+            coverUri = coverUri,
+        )
+    }
+
     suspend fun searchTracks(query: String, limit: Int = 25): List<TrackInfo> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return emptyList()
@@ -898,6 +1001,7 @@ class YouTubeMusicClient(
     companion object {
         private const val SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
         private const val BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
+        private const val NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
         private const val SONGS_FILTER_PARAMS = "EgWKAQIIAWoQEAUQCRADEAQQChAVEBAQEQ%3D%3D"
         const val HLS_URL_PREFIX = "yt-hls:"
         private const val WEB_USER_AGENT =
