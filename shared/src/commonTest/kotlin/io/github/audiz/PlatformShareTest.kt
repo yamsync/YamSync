@@ -1,0 +1,79 @@
+package io.github.audiz
+
+import kotlin.test.Test
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class PlatformShareTest {
+
+    @Test
+    fun buildsCleanLinksForYandexTrackWithAndWithoutAlbumSuffix() {
+        val caption = buildTrackShareCaption(
+            title = "Track",
+            artist = "Artist",
+            trackId = "51990337:25442",
+            includeLocalLink = true,
+        )
+        assertTrue("http://127.0.0.1:48293/track/51990337\n" in caption)
+        assertTrue("yamsync://track/51990337\n" in caption)
+        assertTrue("https://music.yandex.ru/track/51990337\n" in caption)
+        assertFalse(":25442" in caption)
+    }
+
+    @Test
+    fun omitsLocalPathsForDownloadedYouTubeOrPlainLocalTracks() {
+        val caption = buildTrackShareCaption(
+            title = "I Love You but I Don't Like You",
+            artist = "Keep Shelly in Athens",
+            trackId = "local:/home/nout/Music/YandexDownloader/YouTube/Keep Shelly in Athens/Keep Shelly in Athens — I Love You but I Don't Like You.m4a",
+            includeLocalLink = true,
+        )
+        assertTrue(caption.startsWith("🎵 Keep Shelly in Athens — I Love You but I Don't Like You\n\n"))
+        assertFalse("local:" in caption)
+        assertFalse("/home/nout" in caption)
+        assertFalse("127.0.0.1" in caption)
+        assertFalse("yamsync://track/" in caption)
+        assertFalse("music.yandex.ru" in caption)
+        assertTrue("Слушайте вместе с YamSync" in caption)
+    }
+
+    @Test
+    fun extractsYandexIdFromDownloadedFileWithSuffix() {
+        val caption = buildTrackShareCaption(
+            title = "Song",
+            artist = "Artist",
+            trackId = "local:/home/nout/Music/YandexDownloader/HQ/Artist/Artist — Song [51990337].mp3",
+            includeLocalLink = false,
+        )
+        assertTrue("yamsync://track/51990337\n" in caption)
+        assertTrue("https://music.yandex.ru/track/51990337\n" in caption)
+        assertFalse("local:" in caption)
+    }
+
+    @Test
+    fun buildsYouTubeMusicUrlInsteadOfBrokenYandexUrl() {
+        val caption = buildTrackShareCaption(
+            title = "Song",
+            artist = "Artist",
+            trackId = "yt:dQw4w9WgXcQ",
+            includeLocalLink = true,
+        )
+        assertTrue("https://music.youtube.com/watch?v=dQw4w9WgXcQ\n" in caption)
+        assertFalse("music.yandex.ru" in caption)
+        assertFalse("yamsync://track/" in caption)
+        assertFalse("127.0.0.1" in caption)
+    }
+
+    @Test
+    fun omitsBrokenUrlsForSoundCloudTrack() {
+        val caption = buildTrackShareCaption(
+            title = "Song",
+            artist = "Artist",
+            trackId = "sc:123456789",
+            includeLocalLink = true,
+        )
+        assertFalse("music.yandex.ru" in caption)
+        assertFalse("yamsync://track/" in caption)
+        assertFalse("127.0.0.1" in caption)
+    }
+}

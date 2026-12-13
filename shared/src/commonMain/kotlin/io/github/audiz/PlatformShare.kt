@@ -1,5 +1,10 @@
 package io.github.audiz
 
+import io.github.audiz.external.extractYouTubeVideoId
+import io.github.audiz.external.isYouTubeTrackId
+import io.github.audiz.models.isLocalTrackId
+import io.github.audiz.player.LocalTrackResolver
+
 expect fun shareTrackFile(
     filePath: String,
     title: String,
@@ -14,12 +19,40 @@ internal fun buildTrackShareCaption(
     trackId: String,
     includeLocalLink: Boolean = false
 ): String = buildString {
-    append("🎵 ").append(if (artist.isNotBlank()) "$artist — $title" else title).append("\n")
-    if (includeLocalLink) {
-        append("▶️ Открыть в YamSync: http://127.0.0.1:48293/track/$trackId\n")
+    val cleanTrackTitle = if (artist.isNotBlank()) "$artist — $title" else title
+    append("🎵 ").append(cleanTrackTitle).append("\n")
+
+    val trimmedId = trackId.trim()
+    val resolvedYandexId = when {
+        trimmedId.isBlank() -> null
+        isLocalTrackId(trimmedId) || trimmedId.contains('/') || trimmedId.contains('\\') -> {
+            val fileName = trimmedId.removePrefix("local:")
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .substringBeforeLast('.')
+            LocalTrackResolver.extractTrackIdSuffix(fileName)
+        }
+        isYouTubeTrackId(trimmedId) -> null
+        else -> trimmedId.substringBefore(":").takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
     }
-    append("🔗 Открыть в YamSync: yamsync://track/$trackId\n")
-    append("🌐 Яндекс Музыка: https://music.yandex.ru/track/$trackId\n\n")
+    val youtubeVideoId = extractYouTubeVideoId(trimmedId)
+        ?.substringBefore(":")
+        ?.takeIf { it.isNotBlank() }
+
+    when {
+        resolvedYandexId != null -> {
+            if (includeLocalLink) {
+                append("▶️ Открыть в YamSync: http://127.0.0.1:48293/track/$resolvedYandexId\n")
+            }
+            append("🔗 Открыть в YamSync: yamsync://track/$resolvedYandexId\n")
+            append("🌐 Яндекс Музыка: https://music.yandex.ru/track/$resolvedYandexId\n")
+        }
+        youtubeVideoId != null -> {
+            append("🌐 YouTube Music: https://music.youtube.com/watch?v=$youtubeVideoId\n")
+        }
+    }
+
+    append("\n")
     append("Слушайте вместе с YamSync 🎧\n")
     append("Скачать приложение: https://github.com/yamsync/YamSync/releases/latest")
 }
