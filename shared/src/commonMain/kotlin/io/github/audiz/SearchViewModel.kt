@@ -11,8 +11,7 @@ import io.github.audiz.ui.BackgroundPattern
 import androidx.compose.ui.graphics.ImageBitmap
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import io.github.audiz.addons.loadBundledAiBlacklist
-import io.github.audiz.models.YandexMusicResponse
-import io.github.audiz.models.SearchResult
+import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
 import io.github.audiz.models.toTrackInfo
 import io.github.audiz.models.FullTrackInfo
@@ -126,7 +125,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     var isLoading by mutableStateOf(false)
         private set
     var errorMessage by mutableStateOf<String?>(null)
-    var searchResult by mutableStateOf<YandexMusicResponse?>(null)
+    var searchResult by mutableStateOf<SearchResults?>(null)
         private set
 
     val loadedTracks: androidx.compose.runtime.snapshots.SnapshotStateList<FullTrackInfo>
@@ -1010,7 +1009,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         queueSource = object : PlaybackQueueSource {
             override fun getLoadedTracks(): List<FullTrackInfo> = trackListNavigation.active.loadedTracks
             override fun getSearchTracks(): List<FullTrackInfo> =
-                searchResult?.result?.results?.filter { it.type == "track" }?.mapNotNull { it.track?.toFullTrackInfo() } ?: emptyList()
+                searchResult?.items?.filter { it.type == "track" }?.mapNotNull { it.track?.toFullTrackInfo() } ?: emptyList()
             override suspend fun loadMoreTracks(): Boolean = trackListNavigation.active.loadNextPageChunk()
         },
         waveBridge = waveManager,
@@ -1069,7 +1068,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             playlistManager = playlistManager,
             localMediaManager = localMediaManager,
             getMusicStoragePath = { settingsManager.musicStoragePath },
-            getSearchResult = { searchResult },
+            hasActiveSearch = { searchResult != null },
             onPlayTrack = { trackId, trackTitle, artistName, albumId, isManual, isWave, source ->
                 playTrack(trackId, trackTitle, artistName, albumId, isManual, isWave, source)
             },
@@ -1681,7 +1680,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
             if (currentAccessToken.isNotBlank()) {
                 val onlineResults = try {
-                    repository.searchSuggestions(text).result?.results.orEmpty()
+                    repository.searchSuggestions(text).items
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -1801,7 +1800,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                     findMatchingLocalTracks(query).map { TypedResult("track", track = it.toTrackInfo()) }
                 }
                 if (localResults.isNotEmpty()) {
-                    searchResult = YandexMusicResponse(result = SearchResult(text = query, results = localResults))
+                    searchResult = SearchResults(query = query, items = localResults)
                 }
 
                 if (currentAccessToken.isBlank()) {
@@ -1818,10 +1817,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                         null
                     }
                 }
-                val result = onlineResult?.result
-                if (result != null) {
-                    searchResult = onlineResult.copy(
-                        result = result.copy(text = query, results = localResults + result.results)
+                if (onlineResult != null) {
+                    searchResult = SearchResults(
+                        query = query,
+                        items = localResults + onlineResult.items,
                     )
                 } else if (localResults.isEmpty()) {
                     errorMessage = "На устройстве ничего не найдено. Поиск в Яндекс Музыке недоступен."
@@ -1936,7 +1935,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                         fallbackName = artistName,
                         getTrackDetails = { repository.getTracksDetails(listOf(it)).result.firstOrNull() },
                         searchArtists = { name ->
-                            repository.searchInstant(name).result?.results?.mapNotNull { it.artist }.orEmpty()
+                            repository.searchInstant(name).items.mapNotNull { it.artist }
                         },
                         preferredArtist = artist,
                     )
@@ -2396,7 +2395,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             it.id.removePrefix("local:") == cleanId ||
             it.realId?.removePrefix("local:") == cleanId
         }?.coverUri
-            ?: searchResult?.result?.results?.firstOrNull {
+            ?: searchResult?.items?.firstOrNull {
                 it.track?.id == trackId || it.track?.id?.removePrefix("local:") == cleanId
             }?.track?.coverUri
             ?: waveManager.currentWaveTrack?.takeIf {

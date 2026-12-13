@@ -24,7 +24,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.audiz.models.YandexMusicResponse
+import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
 import io.github.audiz.models.WaveSearchResultInfo
 import io.github.audiz.models.PlaylistInfo
@@ -34,7 +34,7 @@ import io.github.audiz.player.PlaybackQueueManager
 
 @Composable
 fun SearchResultsList(
-    result: YandexMusicResponse,
+    result: SearchResults,
     onArtistClick: (String) -> Unit,
     onPlaylistClick: (PlaylistInfo) -> Unit,
     onAlbumClick: ((albumId: Long, albumTitle: String) -> Unit)? = null,
@@ -74,7 +74,7 @@ fun SearchResultsList(
     }
 
     val searchItems = remember(result) {
-        result.result?.results?.filter { item ->
+        result.items.filter { item ->
             when (item.type) {
                 "track" -> item.track != null
                 "artist" -> item.artist != null
@@ -83,10 +83,10 @@ fun SearchResultsList(
                 "wave" -> item.wave != null
                 else -> false
             }
-        } ?: emptyList()
+        }
     }
 
-    LaunchedEffect(result.result?.text) {
+    LaunchedEffect(result.query) {
         if (searchItems.isNotEmpty()) {
             listState.scrollToItem(0)
         }

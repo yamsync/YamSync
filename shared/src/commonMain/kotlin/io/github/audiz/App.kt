@@ -559,7 +559,7 @@ fun App() {
                                 SearchResultsList(
                                     result = response,
                                     onArtistClick = { artistId ->
-                                        val artistName = response.result?.results?.firstOrNull { it.artist?.id == artistId }?.artist?.name
+                                        val artistName = response.items.firstOrNull { it.artist?.id == artistId }?.artist?.name
                                         searchViewModel.loadArtistTracks(artistId, artistName)
                                     },
                                     onPlaylistClick = { playlist ->

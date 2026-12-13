@@ -783,11 +783,13 @@ class PlaylistManager(
                     val query = "${track.artists.firstOrNull()?.name ?: ""} ${track.title}".trim()
                     if (query.isNotBlank()) {
                         val searchResp = repository.searchInstant(query)
-                        val foundTrack = searchResp.result?.results?.firstOrNull { it.type == "track" }?.track
+                        val foundTrack = searchResp.items.firstOrNull { it.type == "track" }?.track
                         if (foundTrack != null) {
                             cleanTrackId = foundTrack.id
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     AppLogger.e("PlaylistManager", "Ошибка сопоставления локального трека в Яндекс Музыке: ${e.message}", e)
                 }
@@ -845,7 +847,7 @@ class PlaylistManager(
                     val query = "${track.artists.firstOrNull()?.name ?: ""} ${track.title}".trim()
                     if (query.isNotBlank()) {
                         val searchResp = repository.searchInstant(query)
-                        val foundTrack = searchResp.result?.results?.firstOrNull { it.type == "track" }?.track
+                        val foundTrack = searchResp.items.firstOrNull { it.type == "track" }?.track
                         if (foundTrack != null) {
                             cleanTrackId = foundTrack.id
                         }

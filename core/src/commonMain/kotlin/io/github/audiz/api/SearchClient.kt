@@ -23,7 +23,7 @@ class SearchClient(
         query: String,
         pageSize: Int = 36,
         types: String = "album,artist,playlist,track,wave,podcast,podcast_episode,clip,concert"
-    ): YandexMusicResponse {
+    ): SearchResults {
         val response = client.get(ApiUrls.SEARCH_URL) {
             applyAuthHeaders()
 
@@ -88,8 +88,10 @@ class SearchClient(
         } else {
             parsed.result.results
         }
-        val finalResult = parsed.result.copy(results = allResults)
-        return parsed.copy(result = finalResult)
+        return SearchResults(
+            query = parsed.result.text.ifBlank { query },
+            items = allResults,
+        )
     }
 
     private fun parseBestResultItem(element: JsonElement): TypedResult? {
