@@ -2,6 +2,7 @@ package io.github.audiz.settings
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.audiz.AppConfigKeys
@@ -137,6 +138,16 @@ class SettingsManager(
 
     var homeFreshSourceKey by mutableStateOf(
         loadAppConfig(AppConfigKeys.HOME_FRESH_SOURCE)?.takeIf { it.isNotBlank() }
+    )
+        private set
+
+    var isMobilePlayerExpanded by mutableStateOf(
+        loadAppConfig(AppConfigKeys.MOBILE_PLAYER_EXPANDED) == "true"
+    )
+        private set
+
+    var lastAddToPlaylistTab by mutableIntStateOf(
+        loadAppConfig(AppConfigKeys.LAST_ADD_TO_PLAYLIST_TAB)?.toIntOrNull() ?: 0
     )
         private set
 
@@ -289,5 +300,15 @@ class SettingsManager(
     fun saveHomeFreshSource(key: String?) {
         homeFreshSourceKey = key
         saveAppConfig(AppConfigKeys.HOME_FRESH_SOURCE, key.orEmpty())
+    }
+
+    fun saveMobilePlayerExpanded(expanded: Boolean) {
+        isMobilePlayerExpanded = expanded
+        saveAppConfig(AppConfigKeys.MOBILE_PLAYER_EXPANDED, expanded.toString())
+    }
+
+    fun saveLastAddToPlaylistTab(index: Int) {
+        lastAddToPlaylistTab = index
+        saveAppConfig(AppConfigKeys.LAST_ADD_TO_PLAYLIST_TAB, index.toString())
     }
 }

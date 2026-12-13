@@ -46,12 +46,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-import io.github.audiz.AppConfigKeys
 import io.github.audiz.isPlatformPickerSupported
-import io.github.audiz.loadAppConfig
 import io.github.audiz.pickSaveFile
 import io.github.audiz.sanitizeKeepSpaces
-import io.github.audiz.saveAppConfig
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.PlaylistInfo
@@ -61,9 +58,11 @@ data class AddToPlaylistUiState(
     val localPlaylists: List<LocalPlaylist>,
     val userPlaylists: List<PlaylistInfo>,
     val userPlaylistsTrackIds: Map<Long, Set<String>>,
+    val initialTab: Int = 0,
 )
 
 data class AddToPlaylistActions(
+    val onTabSelected: (Int) -> Unit = {},
     val onAddToUpNext: (track: FullTrackInfo, first: Boolean) -> Unit,
     val onCreateLocalPlaylist: (title: String) -> LocalPlaylist,
     val onIsTrackInLocalPlaylist: (playlist: LocalPlaylist, track: FullTrackInfo) -> Boolean,
@@ -91,9 +90,8 @@ fun AddToPlaylistDialog(
             listOf("Локальные", "Яндекс")
         }
     }
-    val initialTab = remember {
-        val saved = loadAppConfig(AppConfigKeys.LAST_ADD_TO_PLAYLIST_TAB)?.toIntOrNull() ?: 0
-        saved.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+    val initialTab = remember(state.initialTab, tabs.size) {
+        state.initialTab.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
     }
     var selectedTab by remember { mutableStateOf(initialTab) }
 
@@ -281,7 +279,7 @@ fun AddToPlaylistDialog(
                             selected = selectedTab == index,
                             onClick = {
                                 selectedTab = index
-                                saveAppConfig(AppConfigKeys.LAST_ADD_TO_PLAYLIST_TAB, index.toString())
+                                actions.onTabSelected(index)
                             },
                             text = {
                                 Text(

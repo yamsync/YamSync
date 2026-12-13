@@ -60,14 +60,6 @@ import io.github.audiz.ui.HomeHeroCoverBackdrop
 import io.github.audiz.ui.rememberSystemInDarkTheme
 import io.github.audiz.ui.rememberCoverBitmap
 import io.github.audiz.ui.CollectionsShowcaseScreen
-import io.github.audiz.ui.PlaylistsDialog
-import io.github.audiz.ui.PlaylistsDialogActions
-import io.github.audiz.ui.PlaylistsDialogUiState
-import io.github.audiz.ui.UpNextDialog
-import io.github.audiz.ui.AddToPlaylistActions
-import io.github.audiz.ui.AddToPlaylistDialog
-import io.github.audiz.ui.AddToPlaylistUiState
-import io.github.audiz.ui.LogsDialog
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.ui.LocalAiBlacklist
 import io.github.audiz.ui.LocalBackgroundPattern
@@ -76,22 +68,12 @@ import io.github.audiz.ui.appWallpaper
 import androidx.compose.ui.graphics.Color
 import io.github.audiz.ui.PlayerBar
 import io.github.audiz.player.PlayerActions
-import io.github.audiz.ui.SettingsDialog
-import io.github.audiz.ui.SettingsState
-import io.github.audiz.ui.SettingsActions
 import io.github.audiz.ui.AppAccentColor
 import io.github.audiz.ui.buildAppColorScheme
-import io.github.audiz.ui.EqualizerDialog
 import io.github.audiz.ui.CarPlayerLayout
 import io.github.audiz.ui.SplitPlayerLayout
 import io.github.audiz.ui.MobileFullPlayerSheet
 import io.github.audiz.ui.clipAboveMiniPlayer
-import io.github.audiz.ui.PlayerTrackRemovalDialog
-import io.github.audiz.ui.LyricsDialog
-import io.github.audiz.ui.TrackInfoDialog
-import io.github.audiz.ui.WaveThemesActions
-import io.github.audiz.ui.WaveThemesDialog
-import io.github.audiz.ui.WaveThemesUiState
 import io.github.audiz.ui.BackHandler
 import io.github.audiz.dsp.EqualizerEngine
 import kotlinx.coroutines.flow.collectLatest
@@ -220,7 +202,10 @@ fun App() {
             val showTracksScreen = searchViewModel.isTracksListVisible &&
                 (searchViewModel.isPreviewingTrackList || isWaveQueue || displayedTracks.isNotEmpty() || searchViewModel.isLoading)
             val isSearchVisible = searchViewModel.searchResult != null || searchViewModel.activeSearchQuery != null
-            val nav = rememberAppNavigationState()
+            val nav = rememberAppNavigationState(
+                initialMobilePlayerExpanded = searchViewModel.settingsManager.isMobilePlayerExpanded,
+                onPersistMobilePlayerExpanded = searchViewModel.settingsManager::saveMobilePlayerExpanded,
+            )
             var appTopInRoot by remember { mutableFloatStateOf(0f) }
             var miniPlayerTopInRoot by remember { mutableStateOf<Float?>(null) }
             val homeScrollState = rememberScrollState()
@@ -933,480 +918,23 @@ fun App() {
                 }
             }
 
-            val chooseWallpaper = rememberWallpaperPicker(
-                onResult = searchViewModel::setCustomWallpaper,
-                onUnavailable = searchViewModel::showWallpaperPickerUnavailable,
+            AppDialogsHost(
+                searchViewModel = searchViewModel,
+                nav = nav,
+                dialog = dialog,
+                onDialogChange = { dialog = it },
+                showYamSyncDialog = showYamSyncDialog,
+                onShowYamSyncDialogChange = { showYamSyncDialog = it },
+                playerState = playerState,
+                playerActions = playerActions,
+                isLandscapeMobile = isLandscapeMobile,
+                openPlayingPlaylist = openPlayingPlaylist,
+                supportScope = supportScope,
+                starPromptManager = starPromptManager,
             )
-            SettingsDialog(
-                visible = nav.settingsExpanded,
-                state = SettingsState(
-                    isRecordToDiskActive = searchViewModel.isRecordToDiskActive,
-                    selectedQuality = searchViewModel.selectedQuality,
-                    appTheme = searchViewModel.appTheme,
-                    accentColor = searchViewModel.accentColor,
-                    accentShade = searchViewModel.accentShade,
-                    accentTone = searchViewModel.accentTone,
-                    backgroundPattern = searchViewModel.backgroundPattern,
-                    customWallpaper = searchViewModel.customWallpaper,
-                    isWallpaperImporting = searchViewModel.isWallpaperImporting,
-                    wallpaperImportError = searchViewModel.wallpaperImportError,
-                    musicStoragePath = searchViewModel.musicStoragePath,
-                    currentAccessToken = searchViewModel.currentAccessToken,
-                    authStatusMessage = searchViewModel.authStatusMessage,
-                    isFetchingYnison = searchViewModel.isFetchingYnison,
-                    ynisonWaveSessionId = searchViewModel.ynisonWaveSessionId,
-                    ynisonHost = searchViewModel.ynisonHost,
-                    ynisonError = searchViewModel.ynisonError,
-                    storageStatusMessage = searchViewModel.storageStatusMessage,
-                    uiMode = searchViewModel.uiMode,
-                    crossfadeSeconds = searchViewModel.playerCrossfadeSeconds,
-                    isUiWatchdogActive = searchViewModel.isUiWatchdogActive,
-                    hasPlusSubscription = searchViewModel.hasPlusSubscription,
-                    aiFilterMode = searchViewModel.aiFilterMode,
-                    aiBlacklistVersion = searchViewModel.aiBlacklist?.version,
-                    waveLoopProtectionEnabled = searchViewModel.waveLoopProtectionEnabled,
-                    waveLoopHistoryLimit = searchViewModel.waveLoopHistoryLimit,
-                    isSpectrumVisualizerEnabled = searchViewModel.isSpectrumVisualizerEnabled,
-                    isLyricsTranslationEnabled = searchViewModel.isLyricsTranslationEnabled,
-                    trackTitleMarqueeMode = searchViewModel.trackTitleMarqueeMode,
-                    isHomeHeroBackdropEnabled = searchViewModel.isHomeHeroBackdropEnabled,
-                    isHomeHeroCoverPinned = searchViewModel.isHomeHeroCoverPinned,
-                    canPinHomeHeroCover = searchViewModel.isHomeHeroCoverPinned || !playerState.coverUri.isNullOrBlank(),
-                    isHomeRowCoversEnabled = searchViewModel.isHomeRowCoversEnabled,
-                    isHomeRowCoversPinned = searchViewModel.isHomeRowCoversPinned,
-                    homeLayout = searchViewModel.homeLayout,
-                    homeFreshSourceKey = searchViewModel.homeFreshSourceKey,
-                    homeFreshSources = buildHomeFreshSources(
-                        editorialPlaylists = searchViewModel.editorialPlaylists,
-                        editorialCharts = searchViewModel.editorialCharts,
-                        personalPlaylists = searchViewModel.personalPlaylists,
-                        userPlaylists = searchViewModel.userPlaylists,
-                    ),
-                ),
-                actions = SettingsActions(
-                    onClose = { nav.settingsExpanded = false },
-                    onToggleRecordToDisk = { searchViewModel.toggleRecordToDisk(it) },
-                    onSaveQuality = { searchViewModel.saveQuality(it) },
-                    onSaveTheme = { searchViewModel.saveTheme(it) },
-                    onSaveAccentColor = { searchViewModel.saveAccentColor(it) },
-                    onChangeAccentShade = { shade, persist -> searchViewModel.updateAccentShade(shade, persist) },
-                    onChangeAccentTone = { tone, persist -> searchViewModel.updateAccentTone(tone, persist) },
-                    onSaveBackgroundPattern = searchViewModel::saveBackgroundPattern,
-                    onChooseWallpaper = chooseWallpaper,
-                    onSaveMusicPath = { searchViewModel.saveMusicPath(it) },
-                    onSaveToken = { token, onComplete -> searchViewModel.saveNewToken(token, onComplete) },
-                    onClearAuthStatus = { searchViewModel.authStatusMessage = null },
-                    onFetchYnisonSession = { searchViewModel.fetchYnisonSession() },
-                    onClearPlaylistsCache = { searchViewModel.clearPlaylistsCache() },
-                    onClearAllDownloadedMusic = { searchViewModel.clearAllDownloadedMusic() },
-                    onOpenEqualizer = { tab ->
-                        nav.settingsExpanded = false
-                        dialog = AppDialog.Equalizer(initialTab = tab)
-                    },
-                    onOpenLogs = {
-                        nav.settingsExpanded = false
-                        dialog = AppDialog.Logs
-                    },
-                    onSaveUiMode = { searchViewModel.saveUiMode(it) },
-                    onSaveCrossfade = { searchViewModel.changeCrossfade(it) },
-                    onToggleUiWatchdog = { searchViewModel.toggleUiWatchdog(it) },
-                    onRefreshPlusSubscription = { searchViewModel.refreshPlusSubscription() },
-                    onProjectOpened = { supportScope.launch { starPromptManager.complete() } },
-                    onSaveAiFilterMode = searchViewModel::saveAiFilterMode,
-                    onToggleWaveLoopProtection = searchViewModel::setWaveLoopProtection,
-                    onSaveWaveLoopHistoryLimit = searchViewModel::saveWaveLoopHistoryLimit,
-                    onToggleSpectrumVisualizer = searchViewModel::toggleSpectrumVisualizer,
-                    onToggleLyricsTranslation = searchViewModel::toggleLyricsTranslation,
-                    onSaveTrackTitleMarqueeMode = searchViewModel::saveTrackTitleMarqueeMode,
-                    onToggleHomeHeroBackdrop = searchViewModel::toggleHomeHeroBackdrop,
-                    onToggleHomeHeroCoverPinned = { pinned ->
-                        searchViewModel.toggleHomeHeroCoverPinned(pinned, playerState.coverUri)
-                    },
-                    onToggleHomeRowCovers = searchViewModel::toggleHomeRowCovers,
-                    onToggleHomeRowCoversPinned = searchViewModel::toggleHomeRowCoversPinned,
-                    onSaveHomeLayout = searchViewModel::saveHomeLayout,
-                    onSaveHomeFreshSource = searchViewModel::saveHomeFreshSource,
-                )
-            )
-
-            when (val current = dialog) {
-                null -> Unit
-
-                is AppDialog.Equalizer -> EqualizerDialog(
-                    initialTab = current.initialTab,
-                    onDismissRequest = { dialog = null }
-                )
-
-                is AppDialog.UpNext -> UpNextDialog(
-                    state = searchViewModel.upNextState,
-                    currentTrackTitle = searchViewModel.playerTrackTitle,
-                    continuationTitle = searchViewModel.upNextContinuationTitle,
-                    hasPlaybackQueue = searchViewModel.hasPlaybackQueue,
-                    onMoveTo = { from, to -> searchViewModel.moveUpNextTo(from, to, refreshPreload = false) },
-                    onFinishReorder = searchViewModel::finishUpNextReorder,
-                    onMoveBy = searchViewModel::moveUpNext,
-                    onRemove = searchViewModel::removeFromUpNext,
-                    onClear = searchViewModel::clearUpNext,
-                    onDismiss = {
-                        dialog = null
-                        if (current.openedFromPlayer) nav.updateMobilePlayerExpanded(true)
-                    },
-                    onOpenPlaylist = openPlayingPlaylist
-                )
-
-                AppDialog.MediaLibrary -> PlaylistsDialog(
-                    state = PlaylistsDialogUiState(
-                        activeBrowsedFolderSource = searchViewModel.activeBrowsedFolderSource,
-                        activeBrowsedFolderPath = searchViewModel.activeBrowsedFolderPath,
-                        customMediaSources = searchViewModel.customMediaSources,
-                        localPlaylists = searchViewModel.localPlaylists,
-                        localMediaStatusMessage = searchViewModel.localMediaStatusMessage,
-                        isMobileUi = searchViewModel.isMobileUi,
-                        isAuthorized = searchViewModel.currentAccessToken.isNotBlank(),
-                        isUserPlaylistsLoading = searchViewModel.isUserPlaylistsLoading,
-                        userPlaylists = searchViewModel.userPlaylists,
-                        activePlaylistDownloadProgress = searchViewModel.activePlaylistDownloadProgress,
-                        playerTrackId = searchViewModel.playerTrackId,
-                        playerIsPlaying = searchViewModel.playerIsPlaying,
-                        playerIsPaused = searchViewModel.playerIsPaused,
-                    ),
-                    actions = PlaylistsDialogActions(
-                        onResetBrowsedFolder = searchViewModel::resetBrowsedFolder,
-                        onUpdateBrowsedFolder = { source, path ->
-                            searchViewModel.activeBrowsedFolderSource = source
-                            searchViewModel.activeBrowsedFolderPath = path
-                        },
-                        onBrowseFolder = searchViewModel.localMediaManager::browseFolderAsync,
-                        onPlayFolder = { path, name, source, recursive ->
-                            searchViewModel.playFolder(
-                                folderPath = path,
-                                folderName = name,
-                                source = source,
-                                isRecursive = recursive,
-                            )
-                        },
-                        onTogglePlayPause = searchViewModel::togglePlayPause,
-                        onPlaySingleLocalTrack = { track, tracks, folderName, folderPath, source ->
-                            searchViewModel.playSingleLocalTrack(
-                                track = track,
-                                folderTracks = tracks,
-                                folderName = folderName,
-                                folderPath = folderPath,
-                                source = source,
-                            )
-                        },
-                        onAddToUpNext = { track -> searchViewModel.addToUpNext(track) },
-                        onAddCustomSource = searchViewModel::addCustomSource,
-                        onRemoveCustomSource = searchViewModel::removeCustomSource,
-                        onOpenCustomSource = searchViewModel::openCustomSource,
-                        onCountAvailableTracks = searchViewModel.localMediaManager::countAvailableTracks,
-                        onExportLocalPlaylist = searchViewModel::exportLocalPlaylist,
-                        onOpenLocalPlaylist = { playlist ->
-                            searchViewModel.openLocalPlaylist(playlist)
-                            searchViewModel.tracksListOrigin = TracksListOrigin.MEDIA_LIBRARY
-                        },
-                        onCreateLocalPlaylist = { title, desc -> searchViewModel.createLocalPlaylist(title, desc) },
-                        onRenameLocalPlaylist = searchViewModel::renameLocalPlaylist,
-                        onApplyLocalPlaylistRemoval = searchViewModel::applyLocalPlaylistRemoval,
-                        onOpenYandexPlaylist = { playlist ->
-                            searchViewModel.loadPlaylist(playlist)
-                            searchViewModel.tracksListOrigin = TracksListOrigin.MEDIA_LIBRARY
-                        },
-                        onDownloadYandexPlaylist = searchViewModel::downloadYandexPlaylistToLocal,
-                        onCancelPlaylistDownload = searchViewModel::cancelPlaylistDownload,
-                        onRenameYandexPlaylist = searchViewModel::renameYandexPlaylist,
-                    ),
-                    onDismiss = { dialog = null },
-                    selectedTab = nav.mediaLibraryTab,
-                    onTabSelected = { nav.mediaLibraryTab = it },
-                    onOpenSync = {
-                        dialog = null
-                        showYamSyncDialog = true
-                    }
-                )
-
-                AppDialog.Logs -> LogsDialog(
-                    onDismiss = { dialog = null }
-                )
-
-                AppDialog.WaveThemes -> {
-                    val currentTrackCandidate = searchViewModel.currentWaveTrackCandidate
-                    val recentKey = searchViewModel.recentThematicWaves.map { it.seeds }
-                    val personalKey = searchViewModel.personalWaveStations.toList()
-                    val genreAffinity = remember(
-                        recentKey,
-                        personalKey,
-                        searchViewModel.loadedTracks.size,
-                        searchViewModel.likedTrackIds.size,
-                        searchViewModel.wavePastTracks.size,
-                        currentTrackCandidate?.id,
-                    ) {
-                        searchViewModel.collectGenreAffinityWeights()
-                    }
-                    WaveThemesDialog(
-                        state = WaveThemesUiState(
-                            recentThematicWaves = searchViewModel.recentThematicWaves,
-                            personalWaveStations = searchViewModel.personalWaveStations,
-                            suggestedWaveArtists = searchViewModel.suggestedWaveArtists,
-                            currentWaveTrackCandidate = currentTrackCandidate,
-                            waveCategories = searchViewModel.waveCategories,
-                            currentWaveSeeds = searchViewModel.currentWaveSeeds,
-                            isWaveMode = searchViewModel.isWaveMode,
-                            isWaveLoading = searchViewModel.isWaveLoading,
-                            isWaveCatalogLoading = searchViewModel.isWaveCatalogLoading,
-                            canLoadCatalog = searchViewModel.currentAccessToken.isNotBlank(),
-                            genreAffinity = genreAffinity,
-                        ),
-                        actions = WaveThemesActions(
-                            onLoadCatalog = { forceRefresh -> searchViewModel.loadWaveCatalog(forceRefresh = forceRefresh) },
-                            onStartThematicWave = searchViewModel::startThematicWave,
-                            onSelectWaveTheme = searchViewModel::selectWaveTheme,
-                        ),
-                        onDismiss = { dialog = null },
-                    )
-                }
-
-                AppDialog.Lyrics -> LyricsDialog(
-                    state = playerState,
-                    positionProvider = { searchViewModel.playerPositionMs },
-                    isTranslationEnabled = searchViewModel.isLyricsTranslationEnabled,
-                    loadLyricsVariants = searchViewModel::loadTrackLyricsVariants,
-                    translateLyrics = searchViewModel::translateTrackLyrics,
-                    getSavedOffsetMs = searchViewModel::getLyricsOffsetMs,
-                    onOffsetChange = searchViewModel::setLyricsOffsetMs,
-                    getSavedVariantIndex = searchViewModel::getLyricsVariantIndex,
-                    onVariantIndexChange = searchViewModel::setLyricsVariantIndex,
-                    onSeek = playerActions.onSeek,
-                    onPlayPause = playerActions.onPlayPause,
-                    onDismiss = { dialog = null },
-                )
-
-                AppDialog.TrackInfo -> TrackInfoDialog(
-                    state = playerState,
-                    loadTrackInfo = searchViewModel::loadTrackExtendedInfo,
-                    onOpenArtist = playerActions.onOpenArtist,
-                    onOpenAlbum = { albumId, albumTitle ->
-                        if (!isLandscapeMobile) nav.updateMobilePlayerExpanded(false)
-                        searchViewModel.loadAlbumTracks(albumId, albumTitle)
-                    },
-                    onPlaySimilarTrack = { simTrack ->
-                        searchViewModel.playTrack(
-                            trackId = simTrack.id,
-                            trackTitle = simTrack.title,
-                            artistName = simTrack.artists.joinToString(", ") { it.name },
-                            albumId = simTrack.albums.firstOrNull()?.id,
-                        )
-                    },
-                    onQueueSimilarTrack = { simTrack ->
-                        searchViewModel.addToUpNext(simTrack)
-                    },
-                    onAddSimilarTrackToPlaylist = { simTrack ->
-                        dialog = AppDialog.AddToPlaylist(simTrack)
-                    },
-                    onDismiss = { dialog = null },
-                )
-
-                is AppDialog.AddToPlaylist -> AddToPlaylistDialog(
-                    track = current.track,
-                    state = AddToPlaylistUiState(
-                        localPlaylists = searchViewModel.localPlaylists,
-                        userPlaylists = searchViewModel.userPlaylists,
-                        userPlaylistsTrackIds = searchViewModel.userPlaylistsTrackIds,
-                    ),
-                    actions = AddToPlaylistActions(
-                        onAddToUpNext = { track, first -> searchViewModel.addToUpNext(track, first = first) },
-                        onCreateLocalPlaylist = { title -> searchViewModel.createLocalPlaylist(title) },
-                        onIsTrackInLocalPlaylist = searchViewModel::isTrackInLocalPlaylist,
-                        onAddTrackToLocalPlaylist = { id, track -> searchViewModel.addTrackToLocalPlaylist(id, track) },
-                        onRemoveTrackFromLocalPlaylist = { id, track -> searchViewModel.removeTrackFromLocalPlaylist(id, track) },
-                        onCreateYandexPlaylist = { title, cb -> searchViewModel.createYandexPlaylist(title, cb) },
-                        onLoadYandexPlaylistDetails = searchViewModel::loadYandexPlaylistDetails,
-                        onAddTrackToYandexPlaylist = { pl, track, cb -> searchViewModel.addTrackToYandexPlaylist(pl, track, cb) },
-                        onRemoveTrackFromYandexPlaylist = { pl, track, cb -> searchViewModel.removeTrackFromYandexPlaylist(pl, track, cb) },
-                        onSaveTrackToFilePath = { track, path, cb -> searchViewModel.saveTrackToFilePath(track, path) { cb() } },
-                    ),
-                    onDismiss = { dialog = null }
-                )
-
-                is AppDialog.PlayerTrackRemoval -> PlayerTrackRemovalDialog(
-                    track = current.track,
-                    loadOptions = { searchViewModel.preparePlayerTrackRemoval(current.track) },
-                    onDismiss = { dialog = null },
-                    onConfirm = { target, selection ->
-                        dialog = null
-                        searchViewModel.applyPlayerTrackRemoval(target, selection)
-                    }
-                )
-
-                is AppDialog.DeleteLocalPlaylist -> io.github.audiz.ui.playlists.DeletePlaylistConfirmDialog(
-                    playlist = current.playlist,
-                    onDismiss = { dialog = null },
-                    onConfirm = { deletePlaylist, deleteAllTracks ->
-                        dialog = null
-                        searchViewModel.applyLocalPlaylistRemoval(
-                            playlistId = current.playlist.id,
-                            deletePlaylist = deletePlaylist,
-                            deleteDownloadedTracks = deleteAllTracks
-                        )
-                        if (deletePlaylist && searchViewModel.isDownloadedTracksScreen &&
-                            searchViewModel.currentScreenTitle == current.playlist.title
-                        ) {
-                            searchViewModel.closeArtistTracks()
-                        } else if (!deletePlaylist && deleteAllTracks &&
-                            searchViewModel.isDownloadedTracksScreen &&
-                            searchViewModel.currentScreenTitle == current.playlist.title
-                        ) {
-                            searchViewModel.openLocalPlaylist(current.playlist.copy(trackPaths = emptyList()))
-                        }
-                    }
-                )
-
-                is AppDialog.DeleteTrack -> DeleteTrackConfirmDialog(
-                    target = current,
-                    onDismiss = { dialog = null },
-                    onConfirm = {
-                        dialog = null
-                        searchViewModel.deleteTrack(
-                            trackId = current.trackId,
-                            trackTitle = current.title,
-                            artistName = current.artist
-                        )
-                    }
-                )
-            }
-
-            if (showYamSyncDialog) {
-                io.github.audiz.ui.sync.YamSyncDialog(
-                    syncManager = searchViewModel.yamSyncManager,
-                    onDismiss = { showYamSyncDialog = false }
-                )
-            }
-
-            val downloadReport = searchViewModel.lastPlaylistDownloadReport
-            if (downloadReport != null && downloadReport.failedTracks.isNotEmpty()) {
-                PlaylistDownloadReportDialog(
-                    report = downloadReport,
-                    onDismiss = { searchViewModel.dismissPlaylistDownloadReport() }
-                )
-            }
             }
         }
         }
     }
 }
-}
-
-@Composable
-private fun PlaylistDownloadReportDialog(
-    report: io.github.audiz.playlist.PlaylistDownloadReport,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Не удалось скачать: ${report.failedTracks.size}",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Плейлист «${report.playlistTitle}»: скачано ${report.newlyDownloadedCount}, уже на диске ${report.alreadyOnDiskCount}, недоступно ${report.failedTracks.size} из ${report.totalCount}.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                HorizontalDivider()
-                report.failedTracks.forEach { item ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        val label = if (item.artist.isNotBlank()) "${item.artist} — ${item.title}" else item.title
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = item.reason,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-            ) {
-                Text("Понятно")
-            }
-        }
-    )
-}
-
-@Composable
-private fun DeleteTrackConfirmDialog(
-    target: AppDialog.DeleteTrack,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit
-) {
-    val trackDesc = buildString {
-        append("«${target.title.ifBlank { "Без названия" }}»")
-        if (target.artist.isNotBlank()) {
-            append(" (${target.artist})")
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Filled.DeleteOutline,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error
-            )
-        },
-        title = {
-            Text(
-                text = "Удаление файла с диска",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Text(
-                text = "Вы действительно хотите удалить аудиофайл $trackDesc из памяти устройства? Это действие нельзя отменить.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError
-                )
-            ) {
-                Text("Удалить")
-            }
-        },
-        dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("Отмена")
-            }
-        }
-    )
 }
