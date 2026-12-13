@@ -328,7 +328,7 @@ class SoundCloudClient(
         }
 
         CoreLogger.i("SoundCloudClient", "Трек sc:$scTrackId полностью загружен ($total байт)")
-        return DownloadedTrackAudio(result = output, type = "mp3", bitrate = 128)
+        return DownloadedTrackAudio(result = output, type = meta.codec, bitrate = meta.bitrate)
     }
 
     private suspend fun fetchTrackTranscodings(scTrackId: String): List<TranscodingInfo> {
@@ -437,7 +437,105 @@ class SoundCloudClient(
             chunk.copyInto(result, destinationOffset = pos)
             pos += chunk.size
         }
+        val manifestDurationMs = parseManifestDurationMs(manifestText)
+        if (manifestDurationMs > 0L) {
+            patchEmptyMp4MvhdDuration(result, manifestDurationMs)
+        }
         return result
+    }
+
+    fun parseManifestDurationMs(manifestText: String): Long {
+        var totalSec = 0.0
+        for (line in manifestText.lineSequence()) {
+            val trimmed = line.trim()
+            if (!trimmed.startsWith("#EXTINF:")) continue
+            val sec = trimmed.removePrefix("#EXTINF:")
+                .substringBefore(',')
+                .trim()
+                .toDoubleOrNull()
+                ?: continue
+            if (sec > 0.0) totalSec += sec
+        }
+        return (totalSec * 1000.0).toLong()
+    }
+
+    fun patchEmptyMp4MvhdDuration(data: ByteArray, durationMs: Long) {
+        if (durationMs <= 0L || data.size < 32) return
+        var pos = 0
+        while (pos + 8 <= data.size) {
+            val boxSize = readUint32Be(data, pos)
+            if (boxSize < 8L || pos + boxSize > data.size) break
+            val sizeInt = boxSize.toInt()
+            if (data[pos + 4] == 'm'.code.toByte() &&
+                data[pos + 5] == 'o'.code.toByte() &&
+                data[pos + 6] == 'o'.code.toByte() &&
+                data[pos + 7] == 'v'.code.toByte()
+            ) {
+                var childPos = pos + 8
+                val moovEnd = pos + sizeInt
+                while (childPos + 8 <= moovEnd) {
+                    val childSize = readUint32Be(data, childPos)
+                    if (childSize < 8L || childPos + childSize > moovEnd) break
+                    if (data[childPos + 4] == 'm'.code.toByte() &&
+                        data[childPos + 5] == 'v'.code.toByte() &&
+                        data[childPos + 6] == 'h'.code.toByte() &&
+                        data[childPos + 7] == 'd'.code.toByte()
+                    ) {
+                        val content = childPos + 8
+                        val childEnd = childPos + childSize.toInt()
+                        if (content + 20 <= childEnd) {
+                            val version = data[content].toInt() and 0xFF
+                            if (version == 0 && content + 20 <= childEnd) {
+                                val timescale = readUint32Be(data, content + 12)
+                                val currentDur = readUint32Be(data, content + 16)
+                                if (timescale > 0L && currentDur == 0L) {
+                                    val newDur = (durationMs * timescale) / 1000L
+                                    writeUint32Be(data, content + 16, newDur)
+                                }
+                            } else if (version == 1 && content + 32 <= childEnd) {
+                                val timescale = readUint32Be(data, content + 20)
+                                val currentDur = readInt64Be(data, content + 24)
+                                if (timescale > 0L && currentDur == 0L) {
+                                    val newDur = (durationMs * timescale) / 1000L
+                                    writeInt64Be(data, content + 24, newDur)
+                                }
+                            }
+                        }
+                        return
+                    }
+                    childPos += childSize.toInt()
+                }
+                return
+            }
+            pos += sizeInt
+        }
+    }
+
+    private fun readUint32Be(data: ByteArray, offset: Int): Long =
+        ((data[offset].toLong() and 0xFF) shl 24) or
+            ((data[offset + 1].toLong() and 0xFF) shl 16) or
+            ((data[offset + 2].toLong() and 0xFF) shl 8) or
+            (data[offset + 3].toLong() and 0xFF)
+
+    private fun writeUint32Be(data: ByteArray, offset: Int, value: Long) {
+        data[offset] = ((value ushr 24) and 0xFF).toByte()
+        data[offset + 1] = ((value ushr 16) and 0xFF).toByte()
+        data[offset + 2] = ((value ushr 8) and 0xFF).toByte()
+        data[offset + 3] = (value and 0xFF).toByte()
+    }
+
+    private fun readInt64Be(data: ByteArray, offset: Int): Long {
+        var v = 0L
+        for (i in 0 until 8) {
+            v = (v shl 8) or (data[offset + i].toLong() and 0xFF)
+        }
+        return v
+    }
+
+    private fun writeInt64Be(data: ByteArray, offset: Int, value: Long) {
+        for (i in 0 until 8) {
+            data[offset + i] = ((value ushr ((7 - i) * 8)) and 0xFF).toByte()
+        }
     }
 
     private fun resolveRelativeUrl(baseUrl: String, ref: String): String {
