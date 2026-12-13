@@ -12,6 +12,8 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 class YouTubeMusicClient(
@@ -33,9 +35,29 @@ class YouTubeMusicClient(
     )
 
     private var cachedVisitorData: String? = null
+    private val stateMutex = Mutex()
     private val urlUserAgents = mutableMapOf<String, String>()
+    private val urlToVideoId = mutableMapOf<String, String>()
+    private val activeUrlByVideoId = mutableMapOf<String, String>()
 
     fun userAgentForUrl(url: String): String = urlUserAgents[url] ?: CDN_USER_AGENT
+
+    fun resolveCurrentUrl(originalUrl: String): String {
+        val videoId = urlToVideoId[originalUrl] ?: return originalUrl
+        return activeUrlByVideoId[videoId] ?: originalUrl
+    }
+
+    suspend fun refreshStreamUrl(failedUrl: String): String? {
+        val videoId = urlToVideoId[failedUrl] ?: return null
+        return stateMutex.withLock {
+            val latest = activeUrlByVideoId[videoId]
+            if (latest != null && latest != failedUrl) {
+                return@withLock latest
+            }
+            val meta = runCatching { getTrackStreamMeta(videoId) }.getOrNull() ?: return@withLock null
+            meta.directUrl
+        }
+    }
 
     private val playerProfiles = listOf(
         PlayerClientProfile(
@@ -419,15 +441,13 @@ class YouTubeMusicClient(
                     continue
                 }
 
-                // Some clients (notably IOS without PO token) return 200 for the first 1 MB and 403 past byte 1048576.
-                if (totalSize > ONE_MEGABYTE && !verifyStreamPastOneMb(selected.url, profile.userAgent)) {
-                    lastError = "${profile.name}/${profile.version}: HTTP 403 после 1 МБ"
-                    CoreLogger.w("YouTubeMusicClient", "Профиль $lastError для $videoId — пробуем следующий")
-                    continue
+                if (urlUserAgents.size >= 64) {
+                    urlUserAgents.clear()
+                    urlToVideoId.clear()
                 }
-
-                if (urlUserAgents.size >= 32) urlUserAgents.clear()
                 urlUserAgents[selected.url] = profile.userAgent
+                urlToVideoId[selected.url] = videoId
+                activeUrlByVideoId[videoId] = selected.url
 
                 CoreLogger.i(
                     "YouTubeMusicClient",
@@ -449,20 +469,6 @@ class YouTubeMusicClient(
         }
 
         throw Exception("Не удалось получить аудиопоток YouTube Music${lastError?.let { ": $it" }.orEmpty()}")
-    }
-
-    private suspend fun verifyStreamPastOneMb(url: String, userAgent: String): Boolean {
-        return try {
-            val probeUrl = appendRangeQuery(url, ONE_MEGABYTE, ONE_MEGABYTE + 63L)
-            val response = getHttpClient().get(probeUrl) {
-                header(HttpHeaders.UserAgent, userAgent)
-            }
-            response.status.isSuccess()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false
-        }
     }
 
     private data class SelectedAudioFormat(
@@ -522,19 +528,32 @@ class YouTubeMusicClient(
         val output = ByteArray(total.toInt())
         var offset = 0L
 
+        var currentUrl = meta.directUrl
         while (offset < total) {
             val end = minOf(offset + DOWNLOAD_CHUNK_BYTES - 1L, total - 1L)
-            val chunkUrl = appendRangeQuery(meta.directUrl, offset, end)
-            val response = getHttpClient().get(chunkUrl) {
-                header(HttpHeaders.UserAgent, userAgentForUrl(meta.directUrl))
-            }
-            if (!response.status.isSuccess()) {
+            var chunk: ByteArray? = null
+            for (attempt in 1..2) {
+                val chunkUrl = appendRangeQuery(currentUrl, offset, end)
+                val response = getHttpClient().get(chunkUrl) {
+                    header(HttpHeaders.UserAgent, userAgentForUrl(currentUrl))
+                }
+                if (response.status.isSuccess()) {
+                    chunk = response.bodyAsBytes()
+                    break
+                }
+                if (response.status == HttpStatusCode.Forbidden && attempt == 1) {
+                    val refreshed = refreshStreamUrl(currentUrl)
+                    if (refreshed != null) {
+                        currentUrl = refreshed
+                        continue
+                    }
+                }
                 throw Exception("Ошибка загрузки чанка YouTube: HTTP ${response.status.value}")
             }
-            val chunk = response.bodyAsBytes()
-            if (chunk.isEmpty()) break
-            val copyLen = minOf(chunk.size, (total - offset).toInt())
-            chunk.copyInto(output, destinationOffset = offset.toInt(), startIndex = 0, endIndex = copyLen)
+            val bytes = chunk ?: break
+            if (bytes.isEmpty()) break
+            val copyLen = minOf(bytes.size, (total - offset).toInt())
+            bytes.copyInto(output, destinationOffset = offset.toInt(), startIndex = 0, endIndex = copyLen)
             offset += copyLen
         }
 

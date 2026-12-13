@@ -191,22 +191,23 @@ class MediaStreamClient(
     suspend fun fetchEncryptedRange(directUrl: String, startByte: Long, endByte: Long): ByteArray {
         val external = isExternalMediaUrl(directUrl)
         val isGoogleVideo = "googlevideo.com" in directUrl.lowercase()
-        val requestUrl = if (isGoogleVideo) {
-            YouTubeMusicClient.appendRangeQuery(directUrl, startByte, endByte)
-        } else {
-            directUrl
-        }
+        var currentBaseUrl = if (isGoogleVideo) youTubeClient.resolveCurrentUrl(directUrl) else directUrl
         val httpClient = if (external) getExternalClient() else client
         val maxAttempts = if (external) 3 else 1
 
         for (attempt in 1..maxAttempts) {
+            val requestUrl = if (isGoogleVideo) {
+                YouTubeMusicClient.appendRangeQuery(currentBaseUrl, startByte, endByte)
+            } else {
+                currentBaseUrl
+            }
             try {
                 val response = httpClient.get(requestUrl) {
                     if (!isGoogleVideo) {
                         header("Range", "bytes=$startByte-$endByte")
                     }
                     if (external) {
-                        header(HttpHeaders.UserAgent, youTubeClient.userAgentForUrl(directUrl))
+                        header(HttpHeaders.UserAgent, youTubeClient.userAgentForUrl(currentBaseUrl))
                     }
                 }
                 if (response.status.isSuccess()) {
@@ -224,6 +225,13 @@ class MediaStreamClient(
                         "MediaStreamClient",
                         "Range request failed (attempt $attempt/$maxAttempts) with HTTP ${response.status.value} for bytes=$startByte-$endByte"
                     )
+                    if (isGoogleVideo && response.status == HttpStatusCode.Forbidden && attempt < maxAttempts) {
+                        val refreshed = youTubeClient.refreshStreamUrl(currentBaseUrl)
+                        if (refreshed != null) {
+                            currentBaseUrl = refreshed
+                            continue
+                        }
+                    }
                     if (response.status.value in 400..499 && response.status.value != 408 && response.status.value != 429) {
                         return ByteArray(0)
                     }
