@@ -190,20 +190,28 @@ class MediaStreamClient(
 
     suspend fun fetchEncryptedRange(directUrl: String, startByte: Long, endByte: Long): ByteArray {
         val external = isExternalMediaUrl(directUrl)
+        val isGoogleVideo = "googlevideo.com" in directUrl.lowercase()
+        val requestUrl = if (isGoogleVideo) {
+            YouTubeMusicClient.appendRangeQuery(directUrl, startByte, endByte)
+        } else {
+            directUrl
+        }
         val httpClient = if (external) getExternalClient() else client
         val maxAttempts = if (external) 3 else 1
 
         for (attempt in 1..maxAttempts) {
             try {
-                val response = httpClient.get(directUrl) {
-                    header("Range", "bytes=$startByte-$endByte")
+                val response = httpClient.get(requestUrl) {
+                    if (!isGoogleVideo) {
+                        header("Range", "bytes=$startByte-$endByte")
+                    }
                     if (external) {
                         header(HttpHeaders.UserAgent, YouTubeMusicClient.CDN_USER_AGENT)
                     }
                 }
                 if (response.status.isSuccess()) {
                     val bytes = response.bodyAsBytes()
-                    if (response.status == HttpStatusCode.OK && startByte > 0L) {
+                    if (!isGoogleVideo && response.status == HttpStatusCode.OK && startByte > 0L) {
                         val from = startByte.toInt().coerceAtMost(bytes.size)
                         val to = (endByte + 1L).toInt().coerceIn(from, bytes.size)
                         return if (from < to) bytes.copyOfRange(from, to) else ByteArray(0)

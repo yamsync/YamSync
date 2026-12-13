@@ -440,8 +440,8 @@ class YouTubeMusicClient(
 
         while (offset < total) {
             val end = minOf(offset + DOWNLOAD_CHUNK_BYTES - 1L, total - 1L)
-            val response = getHttpClient().get(meta.directUrl) {
-                header(HttpHeaders.Range, "bytes=$offset-$end")
+            val chunkUrl = appendRangeQuery(meta.directUrl, offset, end)
+            val response = getHttpClient().get(chunkUrl) {
                 header(HttpHeaders.UserAgent, CDN_USER_AGENT)
             }
             if (!response.status.isSuccess()) {
@@ -498,6 +498,13 @@ class YouTubeMusicClient(
                 return url.replace(Regex("""=w\d+-h\d+[^&]*"""), "=w600-h600-l90-rj")
             }
             return url
+        }
+
+        // googlevideo.com reliably honors &range=start-end in query params, whereas HTTP Range headers often get ignored or throttled.
+        fun appendRangeQuery(url: String, startByte: Long, endByte: Long): String {
+            val cleaned = url.replace(Regex("""([?&])range=[^&]*&?"""), "$1").trimEnd('&', '?')
+            val sep = if ('?' in cleaned) '&' else '?'
+            return "$cleaned${sep}range=$startByte-$endByte"
         }
     }
 }

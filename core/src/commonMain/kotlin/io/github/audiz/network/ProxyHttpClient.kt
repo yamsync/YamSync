@@ -20,9 +20,9 @@ fun createExternalHttpClient(proxy: ProxySettings?): HttpClient {
             json(Json { ignoreUnknownKeys = true; coerceInputValues = true; isLenient = true })
         }
         install(HttpTimeout) {
-            requestTimeoutMillis = 20_000
-            connectTimeoutMillis = 10_000
-            socketTimeoutMillis = 20_000
+            requestTimeoutMillis = 30_000
+            connectTimeoutMillis = 12_000
+            socketTimeoutMillis = 30_000
         }
     }
 }
