@@ -23,6 +23,7 @@ data class ProxySettings(
     val username: String = "",
     val password: String = "",
     val scope: ProxyScope = ProxyScope.EXTERNAL_ONLY,
+    val poTokenProviderUrl: String = "",
 ) {
     val isConfigured: Boolean
         get() = enabled && host.isNotBlank() && port in 1..65535
@@ -35,7 +36,23 @@ data class ProxySettings(
         host = host.trim(),
         port = port.coerceIn(1, 65535),
         username = username.trim(),
+        poTokenProviderUrl = poTokenProviderUrl.trim().trimEnd('/'),
     )
+
+    fun toProxyUrl(): String? {
+        if (!isConfigured) return null
+        val scheme = when (type) {
+            ProxyType.HTTP -> "http"
+            ProxyType.SOCKS5 -> "socks5"
+        }
+        val auth = if (username.isNotBlank()) {
+            if (password.isNotEmpty()) "$username:$password@" else "$username@"
+        } else {
+            ""
+        }
+        val formattedHost = if (':' in host && !host.startsWith('[')) "[$host]" else host
+        return "$scheme://$auth$formattedHost:$port"
+    }
 
     companion object {
         const val DEFAULT_HTTP_PORT = 8080

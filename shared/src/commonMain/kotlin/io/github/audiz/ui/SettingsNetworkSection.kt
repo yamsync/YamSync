@@ -38,6 +38,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
     var portText by remember(saved) { mutableStateOf(saved.port.toString()) }
     var username by remember(saved) { mutableStateOf(saved.username) }
     var password by remember(saved) { mutableStateOf(saved.password) }
+    var poTokenUrl by remember(saved) { mutableStateOf(saved.poTokenProviderUrl) }
     var showPassword by remember { mutableStateOf(false) }
 
     val parsedPort = portText.trim().toIntOrNull()
@@ -55,6 +56,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
         username = username.trim(),
         password = password,
         scope = scope,
+        poTokenProviderUrl = poTokenUrl.trim().trimEnd('/'),
     )
 
     val hasChanges = buildDraft().normalized() != saved.normalized() ||
@@ -281,15 +283,31 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
     }
 
     Spacer(Modifier.height(12.dp))
+    OutlinedTextField(
+        value = poTokenUrl,
+        onValueChange = { poTokenUrl = it },
+        label = { Text("PO Token сервер для YouTube (необязательно)") },
+        placeholder = { Text("http://127.0.0.1:4416", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(4.dp))
+    Text(
+        text = "URL сервиса bgutil-ytdlp-pot-provider для обхода ограничения 1 МБ на YouTube (Desktop, Android, iOS).",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    Spacer(Modifier.height(12.dp))
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (enabled) {
+        if (enabled || hasChanges) {
             Button(
                 onClick = { actions.onSaveProxySettings(buildDraft()) },
-                enabled = hasChanges && isHostValid && isPortValid,
+                enabled = hasChanges && isHostValid && (!enabled || isPortValid),
                 modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
             ) {
                 Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))

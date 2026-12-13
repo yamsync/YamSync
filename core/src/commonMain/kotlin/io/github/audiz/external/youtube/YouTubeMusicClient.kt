@@ -7,6 +7,7 @@ import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.TrackArtistInfo
 import io.github.audiz.models.TrackInfo
 import io.github.audiz.models.TrackStreamMeta
+import io.github.audiz.network.ProxySettings
 import io.ktor.client.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
@@ -23,8 +24,10 @@ import kotlinx.serialization.json.*
 
 class YouTubeMusicClient(
     private val getHttpClient: () -> HttpClient,
+    private val getProxySettings: () -> ProxySettings = { ProxySettings() },
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val poTokenClient = PoTokenClient()
 
     private data class PlayerClientProfile(
         val name: String,
@@ -383,8 +386,38 @@ class YouTubeMusicClient(
             )
         }
 
+        val proxySettings = getProxySettings()
+        val potProviderUrl = proxySettings.poTokenProviderUrl
+        val poTokenResult = if (potProviderUrl.isNotBlank()) {
+            poTokenClient.getPoToken(potProviderUrl, cachedVisitorData)
+        } else {
+            null
+        }
+
+        if (poTokenResult == null && excludeProfiles.isEmpty() && PlatformYouTubeExtractor.isAvailable()) {
+            PlatformYouTubeExtractor.downloadAudio(videoId, proxySettings)?.let { downloaded ->
+                val cached = CachedHlsAudio(
+                    bytes = downloaded.result,
+                    codec = downloaded.type,
+                    bitrate = downloaded.bitrate ?: 128,
+                )
+                if (hlsAudioCache.size >= 4) {
+                    val oldestKey = hlsAudioCache.keys.firstOrNull()
+                    if (oldestKey != null) hlsAudioCache.remove(oldestKey)
+                }
+                hlsAudioCache[videoId] = cached
+                return TrackStreamMeta(
+                    directUrl = "$HLS_URL_PREFIX$videoId",
+                    aesKey = ByteArray(0),
+                    codec = cached.codec,
+                    bitrate = cached.bitrate,
+                    totalSizeBytes = cached.bytes.size.toLong(),
+                )
+            }
+        }
+
         var lastError: String? = null
-        val visitorData = cachedVisitorData
+        val visitorData = poTokenResult?.contentBinding?.takeIf { it.isNotBlank() } ?: cachedVisitorData
         val orderedProfiles = playerProfiles
             .filterNot { it.key() in excludeProfiles }
             .sortedBy { if (it.key() in deprioritizedProfiles) 1 else 0 }
@@ -409,6 +442,11 @@ class YouTubeMusicClient(
                             putJsonObject("thirdParty") {
                                 put("embedUrl", embed)
                             }
+                        }
+                    }
+                    poTokenResult?.poToken?.let { token ->
+                        putJsonObject("serviceIntegrityDimensions") {
+                            put("poToken", token)
                         }
                     }
                     put("videoId", videoId)
@@ -488,8 +526,13 @@ class YouTubeMusicClient(
                     continue
                 }
 
+                val streamUrl = poTokenResult?.poToken?.let { token ->
+                    val sep = if ('?' in selected.url) '&' else '?'
+                    "${selected.url}${sep}pot=$token"
+                } ?: selected.url
+
                 val totalSize = selected.contentLength.takeIf { it > 0L }
-                    ?: probeContentLength(selected.url, profile.userAgent)
+                    ?: probeContentLength(streamUrl, profile.userAgent)
 
                 if (totalSize <= 0L) {
                     lastError = "${profile.name}/${profile.version}: неизвестный размер аудиопотока"
@@ -502,17 +545,17 @@ class YouTubeMusicClient(
                     urlToVideoId.clear()
                     urlToProfileKey.clear()
                 }
-                urlUserAgents[selected.url] = profile.userAgent
-                urlToVideoId[selected.url] = videoId
-                urlToProfileKey[selected.url] = profile.key()
-                activeUrlByVideoId[videoId] = selected.url
+                urlUserAgents[streamUrl] = profile.userAgent
+                urlToVideoId[streamUrl] = videoId
+                urlToProfileKey[streamUrl] = profile.key()
+                activeUrlByVideoId[videoId] = streamUrl
 
                 CoreLogger.i(
                     "YouTubeMusicClient",
-                    "Получен поток для $videoId через ${profile.name}/${profile.version}: codec=${selected.codec}, bitrate=${selected.bitrateKbps}kbps, size=$totalSize"
+                    "Получен поток для $videoId через ${profile.name}/${profile.version}: codec=${selected.codec}, bitrate=${selected.bitrateKbps}kbps, size=$totalSize, pot=${poTokenResult != null}"
                 )
                 return TrackStreamMeta(
-                    directUrl = selected.url,
+                    directUrl = streamUrl,
                     aesKey = ByteArray(0),
                     codec = selected.codec,
                     bitrate = selected.bitrateKbps,

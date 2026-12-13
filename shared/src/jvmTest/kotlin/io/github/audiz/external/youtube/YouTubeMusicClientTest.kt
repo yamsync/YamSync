@@ -88,7 +88,7 @@ class YouTubeMusicClientTest {
             }
         """.trimIndent()
 
-        val client = YouTubeMusicClient { HttpClient() }
+        val client = YouTubeMusicClient(getHttpClient = { HttpClient() })
         val tracks = client.parseSearchResponse(sampleJson)
 
         assertEquals(1, tracks.size)
@@ -156,7 +156,7 @@ class YouTubeMusicClientTest {
             }
         """.trimIndent()
 
-        val client = YouTubeMusicClient { HttpClient() }
+        val client = YouTubeMusicClient(getHttpClient = { HttpClient() })
         val track = client.parseSearchResponse(sampleJson).single()
         assertEquals("Nobody", track.title)
         assertEquals("Keep Shelly in Athens", track.artists.first().name)

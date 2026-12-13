@@ -9,7 +9,10 @@ import io.github.audiz.network.ProxySettings
 class MusicRepository(
     val context: ApiSessionContext = ApiSessionContext(),
     val externalHttpClientHolder: ExternalHttpClientHolder = ExternalHttpClientHolder(),
-    val youTubeMusicClient: YouTubeMusicClient = YouTubeMusicClient { externalHttpClientHolder.client },
+    val youTubeMusicClient: YouTubeMusicClient = YouTubeMusicClient(
+        getHttpClient = { externalHttpClientHolder.client },
+        getProxySettings = { externalHttpClientHolder.currentProxy },
+    ),
     val soundCloudClient: SoundCloudClient = SoundCloudClient { externalHttpClientHolder.client },
     val searchClient: SearchClient = SearchClient(context),
     val playlistsClient: PlaylistsClient = PlaylistsClient(context, searchClient),
