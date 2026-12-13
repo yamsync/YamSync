@@ -259,14 +259,10 @@ fun MobileMiniPlayerBar(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                if (state.isThematicWave) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Waves,
-                                        contentDescription = "Моя Волна",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
+                                WaveEqualizerIcon(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
                                 Text(
                                     text = state.contextLabel,
                                     style = MaterialTheme.typography.labelSmall,
@@ -568,13 +564,11 @@ internal fun MobileFullPlayerSheet(
                 val previewState = state.forSwipePreview(track)
                 val previewActions = remember(
                     actions.onConfigClick != null,
-                    actions.onOpenWaveThemes != null,
                     actions.onResetWave != null,
                     track != null && !previewState.isLocalTrack,
                 ) {
                     PlayerActions(
                         onConfigClick = previewAction(actions.onConfigClick != null),
-                        onOpenWaveThemes = previewAction(actions.onOpenWaveThemes != null),
                         onResetWave = previewAction(actions.onResetWave != null),
                         onToggleFavorite = previewAction(track != null && !previewState.isLocalTrack),
                         onManageTrackRemoval = inertPreviewAction,
@@ -709,30 +703,14 @@ private fun MobileFullPlayerPage(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
-                    val labelModifier = if (state.isWave && actions.onOpenWaveThemes != null) {
-                        Modifier.weight(1f, fill = false)
-                            .clip(RoundedCornerShape(8.dp))
-                            .then(controlModifier)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { actions.onOpenWaveThemes.invoke() }
-                            )
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    } else {
-                        Modifier.weight(1f, fill = false)
-                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = labelModifier
+                        modifier = Modifier.weight(1f, fill = false)
                     ) {
-                        if (state.isThematicWave) {
-                            Icon(
-                                imageVector = Icons.Filled.Waves,
-                                contentDescription = "Моя Волна",
-                                tint = MaterialTheme.colorScheme.primary,
+                        if (state.isWave) {
+                            WaveEqualizerIcon(
+                                color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(15.dp)
                             )
                         }
