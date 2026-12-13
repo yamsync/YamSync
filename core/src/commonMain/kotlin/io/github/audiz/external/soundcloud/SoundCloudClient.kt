@@ -32,11 +32,18 @@ class SoundCloudClient(
         val url: String,
         val protocol: String,
         val mimeType: String,
+        val preset: String = "",
         val trackAuthorization: String? = null,
     )
 
+    private data class CachedHlsAudio(
+        val bytes: ByteArray,
+        val codec: String,
+        val bitrate: Int,
+    )
+
     private val transcodingsCache = mutableMapOf<String, List<TranscodingInfo>>()
-    private val hlsAudioCache = LinkedHashMap<String, ByteArray>()
+    private val hlsAudioCache = LinkedHashMap<String, CachedHlsAudio>()
 
     suspend fun ensureClientId(forceRefresh: Boolean = false): String {
         if (!forceRefresh) {
@@ -167,26 +174,38 @@ class SoundCloudClient(
             val format = obj["format"]?.jsonObject ?: return@mapNotNull null
             val protocol = format["protocol"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val mimeType = format["mime_type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val preset = obj["preset"]?.jsonPrimitive?.contentOrNull.orEmpty()
             TranscodingInfo(
                 url = url,
                 protocol = protocol,
                 mimeType = mimeType,
+                preset = preset,
                 trackAuthorization = trackAuth,
             )
         }
     }
 
     private fun orderedTranscodings(transcodings: List<TranscodingInfo>): List<TranscodingInfo> {
-        val mp3Progressive = transcodings.filter {
-            it.protocol.equals("progressive", ignoreCase = true) && it.mimeType.contains("mpeg", ignoreCase = true)
+        // SoundCloud retired legacy MP3/Opus transcodings in favor of AAC HLS (audio/mp4).
+        val aacHls = transcodings
+            .filter {
+                it.protocol.equals("hls", ignoreCase = true) &&
+                    (it.mimeType.contains("mp4", ignoreCase = true) ||
+                        it.mimeType.contains("aac", ignoreCase = true) ||
+                        it.preset.contains("aac", ignoreCase = true))
+            }
+            .sortedByDescending { if (it.preset.contains("160")) 2 else if (it.preset.contains("96")) 1 else 0 }
+
+        val progressive = transcodings.filter {
+            it.protocol.equals("progressive", ignoreCase = true) &&
+                !it.mimeType.contains("opus", ignoreCase = true)
         }
+
         val mp3Hls = transcodings.filter {
             it.protocol.equals("hls", ignoreCase = true) && it.mimeType.contains("mpeg", ignoreCase = true)
         }
-        val otherProgressive = transcodings.filter {
-            it.protocol.equals("progressive", ignoreCase = true) && !it.mimeType.contains("mpeg", ignoreCase = true)
-        }
-        return (mp3Progressive + mp3Hls + otherProgressive).distinctBy { it.url }
+
+        return (aacHls + progressive + mp3Hls).distinctBy { it.url }
     }
 
     private fun selectPreferredTranscoding(transcodings: List<TranscodingInfo>): TranscodingInfo? =
@@ -208,22 +227,37 @@ class SoundCloudClient(
             for (selected in candidates) {
                 try {
                     val resolvedUrl = resolveTranscodingStreamUrl(selected)
+                    val isAac = selected.mimeType.contains("mp4", ignoreCase = true) ||
+                        selected.mimeType.contains("aac", ignoreCase = true) ||
+                        selected.preset.contains("aac", ignoreCase = true)
+                    val codec = if (isAac) "aac" else "mp3"
+                    val bitrate = when {
+                        selected.preset.contains("160") -> 160
+                        selected.preset.contains("96") -> 96
+                        else -> 128
+                    }
 
                     if (selected.protocol.equals("hls", ignoreCase = true)) {
-                        val hlsBytes = hlsAudioCache[scTrackId] ?: downloadHlsMp3(resolvedUrl).also { bytes ->
-                            if (hlsAudioCache.size >= 4) {
-                                val oldestKey = hlsAudioCache.keys.firstOrNull()
-                                if (oldestKey != null) hlsAudioCache.remove(oldestKey)
+                        val cachedHls = hlsAudioCache[scTrackId] ?: run {
+                            val bytes = downloadHlsStream(resolvedUrl)
+                            CachedHlsAudio(bytes = bytes, codec = codec, bitrate = bitrate).also { entry ->
+                                if (hlsAudioCache.size >= 4) {
+                                    val oldestKey = hlsAudioCache.keys.firstOrNull()
+                                    if (oldestKey != null) hlsAudioCache.remove(oldestKey)
+                                }
+                                hlsAudioCache[scTrackId] = entry
                             }
-                            hlsAudioCache[scTrackId] = bytes
                         }
-                        CoreLogger.i("SoundCloudClient", "Подготовлен HLS MP3 для sc:$scTrackId (${hlsBytes.size} байт)")
+                        CoreLogger.i(
+                            "SoundCloudClient",
+                            "Подготовлен HLS $codec (${cachedHls.bitrate}kbps) для sc:$scTrackId (${cachedHls.bytes.size} байт)"
+                        )
                         return TrackStreamMeta(
                             directUrl = "$HLS_URL_PREFIX$scTrackId",
                             aesKey = ByteArray(0),
-                            codec = "mp3",
-                            bitrate = 128,
-                            totalSizeBytes = hlsBytes.size.toLong(),
+                            codec = cachedHls.codec,
+                            bitrate = cachedHls.bitrate,
+                            totalSizeBytes = cachedHls.bytes.size.toLong(),
                         )
                     }
 
@@ -233,19 +267,19 @@ class SoundCloudClient(
                         continue
                     }
 
-                    CoreLogger.i("SoundCloudClient", "Получен progressive MP3 для sc:$scTrackId ($totalSize байт)")
+                    CoreLogger.i("SoundCloudClient", "Получен progressive $codec для sc:$scTrackId ($totalSize байт)")
                     return TrackStreamMeta(
                         directUrl = resolvedUrl,
                         aesKey = ByteArray(0),
-                        codec = "mp3",
-                        bitrate = 128,
+                        codec = codec,
+                        bitrate = bitrate,
                         totalSizeBytes = totalSize,
                     )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    lastError = "${selected.protocol}: ${e.message}"
-                    CoreLogger.w("SoundCloudClient", "Transcoding ${selected.protocol} для sc:$scTrackId не сработал: ${e.message}")
+                    lastError = "${selected.protocol}/${selected.preset.ifBlank { selected.mimeType }}: ${e.message}"
+                    CoreLogger.w("SoundCloudClient", "Transcoding ${selected.protocol} (${selected.preset}) для sc:$scTrackId не сработал: ${e.message}")
                 }
             }
         }
@@ -255,7 +289,7 @@ class SoundCloudClient(
 
     fun readHlsRange(hlsUrl: String, startByte: Long, endByte: Long): ByteArray {
         val scTrackId = hlsUrl.removePrefix(HLS_URL_PREFIX)
-        val data = hlsAudioCache[scTrackId] ?: return ByteArray(0)
+        val data = hlsAudioCache[scTrackId]?.bytes ?: return ByteArray(0)
         val from = startByte.toInt().coerceIn(0, data.size)
         val to = (endByte + 1L).toInt().coerceIn(from, data.size)
         return if (from < to) data.copyOfRange(from, to) else ByteArray(0)
@@ -266,7 +300,7 @@ class SoundCloudClient(
         if (meta.directUrl.startsWith(HLS_URL_PREFIX)) {
             val cached = hlsAudioCache[scTrackId]
                 ?: throw Exception("HLS-поток SoundCloud недоступен в кэше")
-            return DownloadedTrackAudio(result = cached, type = "mp3", bitrate = 128)
+            return DownloadedTrackAudio(result = cached.bytes, type = cached.codec, bitrate = cached.bitrate)
         }
 
         val total = meta.totalSizeBytes
@@ -355,25 +389,33 @@ class SoundCloudClient(
         throw Exception("Не удалось получить ссылку на аудиопоток SoundCloud")
     }
 
-    private suspend fun downloadHlsMp3(m3u8Url: String): ByteArray {
+    private suspend fun downloadHlsStream(m3u8Url: String): ByteArray {
         val manifestResponse = getHttpClient().get(m3u8Url) {
             header(HttpHeaders.UserAgent, WEB_USER_AGENT)
         }
         if (!manifestResponse.status.isSuccess()) {
             throw Exception("Ошибка загрузки HLS манифеста SoundCloud: HTTP ${manifestResponse.status.value}")
         }
-        val segmentUrls = manifestResponse.bodyAsText()
+        val manifestText = manifestResponse.bodyAsText()
+        val initUrl = EXT_X_MAP_URI_REGEX.find(manifestText)?.groupValues?.getOrNull(1)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { resolveRelativeUrl(m3u8Url, it) }
+
+        val mediaSegmentUrls = manifestText
             .lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .map { resolveRelativeUrl(m3u8Url, it) }
             .toList()
-        if (segmentUrls.isEmpty()) {
+        if (mediaSegmentUrls.isEmpty()) {
             throw Exception("Пустой HLS манифест SoundCloud")
         }
 
+        val allUrls = if (initUrl != null) listOf(initUrl) + mediaSegmentUrls else mediaSegmentUrls
+
         val semaphore = Semaphore(6)
         val chunks = coroutineScope {
-            segmentUrls.map { segUrl ->
+            allUrls.map { segUrl ->
                 async {
                     semaphore.withPermit {
                         val segResponse = getHttpClient().get(segUrl) {
@@ -396,6 +438,19 @@ class SoundCloudClient(
             pos += chunk.size
         }
         return result
+    }
+
+    private fun resolveRelativeUrl(baseUrl: String, ref: String): String {
+        if (ref.startsWith("http://") || ref.startsWith("https://")) return ref
+        val baseDir = baseUrl.substringBefore('?').substringBeforeLast('/')
+        return if (ref.startsWith('/')) {
+            val schemeEnd = baseUrl.indexOf("://")
+            val hostEnd = if (schemeEnd >= 0) baseUrl.indexOf('/', schemeEnd + 3) else -1
+            val origin = if (hostEnd >= 0) baseUrl.substring(0, hostEnd) else baseUrl
+            "$origin$ref"
+        } else {
+            "$baseDir/$ref"
+        }
     }
 
     private suspend fun probeContentLength(url: String): Long {
@@ -428,6 +483,7 @@ class SoundCloudClient(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 
         private val SCRIPT_URL_REGEX = Regex("""https://a-v2\.sndcdn\.com/assets/[^"'\s]+\.js""")
+        private val EXT_X_MAP_URI_REGEX = Regex("""#EXT-X-MAP:[^\n]*URI="([^"]+)"""")
         private val CLIENT_ID_PATTERNS = listOf(
             Regex("""client_id\s*:\s*["']([a-zA-Z0-9]{20,40})["']"""),
             Regex("""client_id=([a-zA-Z0-9]{20,40})"""),

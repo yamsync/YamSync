@@ -279,8 +279,6 @@ actual object LocalStreamProxy {
                 rawCodec.equals("mp3", ignoreCase = true) -> "mp3"
                 else -> "m4a"
             }
-        } else if (io.github.audiz.external.isSoundCloudTrackId(cleanTrackId)) {
-            "mp3"
         } else {
             // По умолчанию m4a (AAC) — аппаратно поддерживается всеми ОС без вызова сторонних ffmpeg
             "m4a"

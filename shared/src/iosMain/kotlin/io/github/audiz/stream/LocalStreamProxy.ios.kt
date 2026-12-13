@@ -87,11 +87,7 @@ actual object LocalStreamProxy {
 
     actual fun getStreamUrl(trackId: String, quality: String, title: String, artist: String): String {
         val cleanTrackId = trackId.removePrefix("local:")
-        val ext = when {
-            io.github.audiz.external.isSoundCloudTrackId(cleanTrackId) -> "mp3"
-            quality == "2" && !io.github.audiz.external.isExternalTrackId(cleanTrackId) -> "flac"
-            else -> "m4a"
-        }
+        val ext = if (quality == "2" && !io.github.audiz.external.isExternalTrackId(cleanTrackId)) "flac" else "m4a"
         val encTitle = encodeQueryParam(title)
         val encArtist = encodeQueryParam(artist)
         return "yamusic-stream://stream/$cleanTrackId.$ext?quality=$quality&title=$encTitle&artist=$encArtist"
