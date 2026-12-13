@@ -12,7 +12,7 @@ sealed interface ProxyTestResult {
 }
 
 object ProxyConnectionTester {
-    private const val TEST_URL = "https://music.youtube.com/generate_204"
+    private const val TEST_URL = "https://soundcloud.com/"
 
     suspend fun test(settings: ProxySettings): ProxyTestResult {
         val normalized = settings.normalized()
@@ -31,7 +31,7 @@ object ProxyConnectionTester {
         }
         return try {
             val mark = TimeSource.Monotonic.markNow()
-            val response = client.get(TEST_URL)
+            val response = client.head(TEST_URL)
             val elapsedMs = mark.elapsedNow().inWholeMilliseconds
             when (response.status.value) {
                 in 200..399 -> ProxyTestResult.Success(latencyMs = elapsedMs, viaProxy = activeProxy != null)

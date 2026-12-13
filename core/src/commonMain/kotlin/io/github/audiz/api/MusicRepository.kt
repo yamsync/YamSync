@@ -1,5 +1,6 @@
 package io.github.audiz.api
 
+import io.github.audiz.external.soundcloud.SoundCloudClient
 import io.github.audiz.external.youtube.YouTubeMusicClient
 import io.github.audiz.models.*
 import io.github.audiz.network.ExternalHttpClientHolder
@@ -9,12 +10,14 @@ class MusicRepository(
     val context: ApiSessionContext = ApiSessionContext(),
     val externalHttpClientHolder: ExternalHttpClientHolder = ExternalHttpClientHolder(),
     val youTubeMusicClient: YouTubeMusicClient = YouTubeMusicClient { externalHttpClientHolder.client },
+    val soundCloudClient: SoundCloudClient = SoundCloudClient { externalHttpClientHolder.client },
     val searchClient: SearchClient = SearchClient(context),
     val playlistsClient: PlaylistsClient = PlaylistsClient(context, searchClient),
     val mediaStreamClient: MediaStreamClient = MediaStreamClient(
         context = context,
         getExternalClient = { externalHttpClientHolder.client },
         youTubeClient = youTubeMusicClient,
+        soundCloudClient = soundCloudClient,
     ),
     val ynisonService: YnisonService = YnisonService { context.client },
     val waveClient: WaveClient = WaveClient(context, ynisonService),
@@ -30,6 +33,9 @@ class MusicRepository(
 
     suspend fun searchYouTubeTracks(query: String, limit: Int = 25): List<TrackInfo> =
         youTubeMusicClient.searchTracks(query, limit)
+
+    suspend fun searchSoundCloudTracks(query: String, limit: Int = 25): List<TrackInfo> =
+        soundCloudClient.searchTracks(query, limit)
     fun getAccessToken(): String = context.accessToken
 
     fun getSessionToken(): String = context.accessToken

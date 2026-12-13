@@ -279,6 +279,8 @@ actual object LocalStreamProxy {
                 rawCodec.equals("mp3", ignoreCase = true) -> "mp3"
                 else -> "m4a"
             }
+        } else if (io.github.audiz.external.isSoundCloudTrackId(cleanTrackId)) {
+            "mp3"
         } else {
             // По умолчанию m4a (AAC) — аппаратно поддерживается всеми ОС без вызова сторонних ffmpeg
             "m4a"
@@ -499,6 +501,7 @@ actual object LocalStreamProxy {
         if (totalSize <= 0L) return
 
         val qualityFolder = when {
+            io.github.audiz.external.isSoundCloudTrackId(session.trackId) -> "SoundCloud"
             io.github.audiz.external.isYouTubeTrackId(session.trackId) -> "YouTube"
             session.quality == "2" -> "HQ"
             else -> "LQ"

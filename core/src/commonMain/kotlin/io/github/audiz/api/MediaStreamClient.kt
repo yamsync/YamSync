@@ -2,8 +2,10 @@ package io.github.audiz.api
 
 import io.github.audiz.core.CoreLogger
 import io.github.audiz.core.parseTrackDownloadInfo
+import io.github.audiz.external.extractSoundCloudTrackId
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.isExternalMediaUrl
+import io.github.audiz.external.soundcloud.SoundCloudClient
 import io.github.audiz.external.youtube.YouTubeMusicClient
 import io.github.audiz.models.BatchDownloadResponse
 import io.github.audiz.models.BatchTrackDownloadInfo
@@ -24,6 +26,7 @@ class MediaStreamClient(
     private val context: ApiSessionContext,
     private val getExternalClient: () -> HttpClient = { context.client },
     private val youTubeClient: YouTubeMusicClient = YouTubeMusicClient(getExternalClient),
+    private val soundCloudClient: SoundCloudClient = SoundCloudClient(getExternalClient),
 ) {
     private val client get() = context.client
 
@@ -38,6 +41,9 @@ class MediaStreamClient(
     ): DownloadedTrackAudio {
         extractYouTubeVideoId(trackId)?.let { videoId ->
             return youTubeClient.downloadTrackAudio(videoId)
+        }
+        extractSoundCloudTrackId(trackId)?.let { scId ->
+            return soundCloudClient.downloadTrackAudio(scId)
         }
         val timestamp = customTimestamp ?: (io.ktor.util.date.getTimeMillis() / 1000).toString()
 
@@ -121,6 +127,9 @@ class MediaStreamClient(
         extractYouTubeVideoId(trackId)?.let { videoId ->
             return youTubeClient.getTrackStreamMeta(videoId)
         }
+        extractSoundCloudTrackId(trackId)?.let { scId ->
+            return soundCloudClient.getTrackStreamMeta(scId)
+        }
         val timestamp = customTimestamp ?: (io.ktor.util.date.getTimeMillis() / 1000).toString()
         var fileInfoUrl = context.trackSigner.signTrackUrl(trackId, quality, timestamp)
             ?: throw Exception("Не удалось получить ссылку на поток")
@@ -189,6 +198,9 @@ class MediaStreamClient(
     }
 
     suspend fun fetchEncryptedRange(directUrl: String, startByte: Long, endByte: Long): ByteArray {
+        if (directUrl.startsWith(SoundCloudClient.HLS_URL_PREFIX)) {
+            return soundCloudClient.readHlsRange(directUrl, startByte, endByte)
+        }
         val external = isExternalMediaUrl(directUrl)
         val isGoogleVideo = "googlevideo.com" in directUrl.lowercase()
         var currentBaseUrl = if (isGoogleVideo) youTubeClient.resolveCurrentUrl(directUrl) else directUrl
@@ -206,8 +218,10 @@ class MediaStreamClient(
                     if (!isGoogleVideo) {
                         header("Range", "bytes=$startByte-$endByte")
                     }
-                    if (external) {
+                    if (isGoogleVideo) {
                         header(HttpHeaders.UserAgent, youTubeClient.userAgentForUrl(currentBaseUrl))
+                    } else if (external) {
+                        header(HttpHeaders.UserAgent, SoundCloudClient.WEB_USER_AGENT)
                     }
                 }
                 if (response.status.isSuccess()) {

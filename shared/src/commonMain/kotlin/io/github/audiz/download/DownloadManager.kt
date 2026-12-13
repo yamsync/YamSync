@@ -162,6 +162,7 @@ class DownloadManager(
                 })
 
                 val qualityFolder = when {
+                    io.github.audiz.external.isSoundCloudTrackId(trackId) -> "SoundCloud"
                     io.github.audiz.external.isYouTubeTrackId(trackId) -> "YouTube"
                     quality == "2" -> "HQ"
                     else -> "LQ"
@@ -451,6 +452,7 @@ class DownloadManager(
                 })
 
                 val qualityFolder = when {
+                    io.github.audiz.external.isSoundCloudTrackId(trackId) -> "SoundCloud"
                     io.github.audiz.external.isYouTubeTrackId(trackId) -> "YouTube"
                     quality == "2" -> "HQ"
                     else -> "LQ"

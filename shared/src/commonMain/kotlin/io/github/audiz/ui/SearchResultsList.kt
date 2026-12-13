@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.audiz.external.isSoundCloudTrackId
 import io.github.audiz.external.isYouTubeTrackId
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
@@ -105,8 +106,8 @@ fun SearchResultsList(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = if (searchSource == SearchSource.YOUTUBE) {
-                        "В YouTube Music ничего не найдено"
+                    text = if (searchSource == SearchSource.SOUNDCLOUD) {
+                        "В SoundCloud ничего не найдено"
                     } else {
                         "В Яндекс Музыке ничего не найдено"
                     },
@@ -117,11 +118,11 @@ fun SearchResultsList(
                     FilledTonalButton(
                         onClick = {
                             dismissKeyboard()
-                            onSelectSearchSource(SearchSource.YOUTUBE)
+                            onSelectSearchSource(SearchSource.SOUNDCLOUD)
                         },
                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                     ) {
-                        Text("Искать в YouTube Music", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Искать в SoundCloud", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -237,10 +238,12 @@ private fun ResultCard(
         val fullTrack = remember(track) { track.toFullTrackInfo().copy(albums = track.albums) }
         val artistsString = remember(fullTrack) { fullTrack.artists.joinToString { it.name } }
         val displayArtists = remember(fullTrack.id, artistsString) {
-            if (isYouTubeTrackId(fullTrack.id)) {
-                if (artistsString.isNotBlank()) "$artistsString · YouTube" else "YouTube"
-            } else {
-                artistsString
+            when {
+                isSoundCloudTrackId(fullTrack.id) ->
+                    if (artistsString.isNotBlank()) "$artistsString · SoundCloud" else "SoundCloud"
+                isYouTubeTrackId(fullTrack.id) ->
+                    if (artistsString.isNotBlank()) "$artistsString · YouTube" else "YouTube"
+                else -> artistsString
             }
         }
         val isCurrentTrackDownloading = isTrackDownloading && downloadingTrackId == fullTrack.id

@@ -103,7 +103,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
             FilterChip(
                 selected = scope == ProxyScope.EXTERNAL_ONLY,
                 onClick = { scope = ProxyScope.EXTERNAL_ONLY },
-                label = { Text("Только YouTube и внешние", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                label = { Text("Только внешние источники", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
             )
             FilterChip(
@@ -312,7 +312,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
             }
             Spacer(Modifier.width(6.dp))
             Text(
-                text = if (state.isTestingProxy) "Проверка..." else "Проверить YouTube",
+                text = if (state.isTestingProxy) "Проверка..." else "Проверить SoundCloud",
                 maxLines = 1,
                 softWrap = false,
             )
@@ -324,7 +324,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
         val (isOk, text) = when (result) {
             is ProxyTestResult.Success -> {
                 val route = if (result.viaProxy) "через прокси" else "напрямую"
-                true to "YouTube доступен $route · ${result.latencyMs} мс"
+                true to "SoundCloud доступен $route · ${result.latencyMs} мс"
             }
             is ProxyTestResult.Failure -> false to result.message
         }

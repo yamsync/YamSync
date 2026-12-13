@@ -1,0 +1,405 @@
+package io.github.audiz.external.soundcloud
+
+import io.github.audiz.core.CoreLogger
+import io.github.audiz.external.makeSoundCloudTrackId
+import io.github.audiz.models.DownloadedTrackAudio
+import io.github.audiz.models.FullAlbumInfo
+import io.github.audiz.models.TrackArtistInfo
+import io.github.audiz.models.TrackInfo
+import io.github.audiz.models.TrackStreamMeta
+import io.ktor.client.*
+import io.ktor.client.request.*
+import io.ktor.client.statement.*
+import io.ktor.http.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.*
+
+class SoundCloudClient(
+    private val getHttpClient: () -> HttpClient,
+) {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val clientIdMutex = Mutex()
+    private var cachedClientId: String? = null
+
+    internal data class TranscodingInfo(
+        val url: String,
+        val protocol: String,
+        val mimeType: String,
+        val trackAuthorization: String? = null,
+    )
+
+    private val transcodingsCache = mutableMapOf<String, List<TranscodingInfo>>()
+    private val hlsAudioCache = LinkedHashMap<String, ByteArray>()
+
+    suspend fun ensureClientId(forceRefresh: Boolean = false): String {
+        if (!forceRefresh) {
+            cachedClientId?.let { return it }
+        }
+        return clientIdMutex.withLock {
+            if (!forceRefresh) {
+                cachedClientId?.let { return@withLock it }
+            }
+            val fetched = fetchFreshClientId()
+            cachedClientId = fetched
+            CoreLogger.i("SoundCloudClient", "Получен client_id SoundCloud (${fetched.take(6)}...)")
+            fetched
+        }
+    }
+
+    private suspend fun fetchFreshClientId(): String {
+        val homeResponse = getHttpClient().get(HOME_URL) {
+            header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+        }
+        if (!homeResponse.status.isSuccess()) {
+            throw Exception("SoundCloud недоступен (HTTP ${homeResponse.status.value})")
+        }
+        val html = homeResponse.bodyAsText()
+
+        extractClientIdFromText(html)?.let { return it }
+
+        val scriptUrls = SCRIPT_URL_REGEX.findAll(html)
+            .map { it.value }
+            .toList()
+            .reversed()
+
+        for (scriptUrl in scriptUrls.take(6)) {
+            try {
+                val scriptResponse = getHttpClient().get(scriptUrl) {
+                    header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+                }
+                if (!scriptResponse.status.isSuccess()) continue
+                extractClientIdFromText(scriptResponse.bodyAsText())?.let { return it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+
+        throw Exception("Не удалось получить client_id SoundCloud")
+    }
+
+    suspend fun searchTracks(query: String, limit: Int = 25): List<TrackInfo> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        for (attempt in 1..2) {
+            val clientId = ensureClientId(forceRefresh = attempt > 1)
+            val response = getHttpClient().get("$API_BASE/search/tracks") {
+                header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+                parameter("q", trimmed)
+                parameter("client_id", clientId)
+                parameter("limit", limit)
+                parameter("offset", 0)
+            }
+            if ((response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) && attempt == 1) {
+                continue
+            }
+            if (!response.status.isSuccess()) {
+                throw Exception("SoundCloud вернул HTTP ${response.status.value}")
+            }
+            return parseSearchResponse(response.bodyAsText(), limit)
+        }
+
+        throw Exception("Не удалось выполнить поиск в SoundCloud")
+    }
+
+    fun parseSearchResponse(rawJson: String, limit: Int = 25): List<TrackInfo> {
+        val root = json.parseToJsonElement(rawJson).jsonObject
+        val collection = root["collection"]?.jsonArray ?: return emptyList()
+
+        val fullTracks = mutableListOf<TrackInfo>()
+        val previewTracks = mutableListOf<TrackInfo>()
+
+        for (elem in collection) {
+            val obj = elem.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+            val rawTitle = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val artistName = obj["user"]?.jsonObject?.get("username")?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: "SoundCloud"
+            val durationMs = obj["duration"]?.jsonPrimitive?.longOrNull ?: 0L
+            val fullDurationMs = obj["full_duration"]?.jsonPrimitive?.longOrNull ?: durationMs
+            val policy = obj["policy"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val trackAuth = obj["track_authorization"]?.jsonPrimitive?.contentOrNull
+
+            val transcodings = parseTranscodings(obj["media"]?.jsonObject, trackAuth)
+            if (selectPreferredTranscoding(transcodings) == null) continue
+
+            if (transcodingsCache.size >= 200) transcodingsCache.clear()
+            transcodingsCache[id] = transcodings
+
+            val isPreview = policy.equals("SNIP", ignoreCase = true) ||
+                (fullDurationMs > durationMs + 5_000L && durationMs <= 35_000L)
+
+            val artworkUrl = (obj["artwork_url"]?.jsonPrimitive?.contentOrNull
+                ?: obj["user"]?.jsonObject?.get("avatar_url")?.jsonPrimitive?.contentOrNull)
+                ?.let(::upscaleArtworkUrl)
+
+            val genre = obj["genre"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val title = if (isPreview) "$rawTitle (превью)" else rawTitle
+
+            val track = TrackInfo(
+                id = makeSoundCloudTrackId(id),
+                title = title,
+                durationMs = durationMs,
+                artists = listOf(TrackArtistInfo(id = 0L, name = artistName)),
+                coverUri = artworkUrl,
+                albums = genre?.let { listOf(FullAlbumInfo(id = 0L, title = it)) } ?: emptyList(),
+            )
+            if (isPreview) previewTracks.add(track) else fullTracks.add(track)
+        }
+
+        return (fullTracks + previewTracks).take(limit)
+    }
+
+    private fun parseTranscodings(mediaObj: JsonObject?, trackAuth: String?): List<TranscodingInfo> {
+        val arr = mediaObj?.get("transcodings")?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { item ->
+            val obj = item.jsonObject
+            val url = obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val format = obj["format"]?.jsonObject ?: return@mapNotNull null
+            val protocol = format["protocol"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val mimeType = format["mime_type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            TranscodingInfo(
+                url = url,
+                protocol = protocol,
+                mimeType = mimeType,
+                trackAuthorization = trackAuth,
+            )
+        }
+    }
+
+    private fun selectPreferredTranscoding(transcodings: List<TranscodingInfo>): TranscodingInfo? {
+        val mp3Progressive = transcodings.firstOrNull {
+            it.protocol.equals("progressive", ignoreCase = true) && it.mimeType.contains("mpeg", ignoreCase = true)
+        }
+        if (mp3Progressive != null) return mp3Progressive
+
+        val mp3Hls = transcodings.firstOrNull {
+            it.protocol.equals("hls", ignoreCase = true) && it.mimeType.contains("mpeg", ignoreCase = true)
+        }
+        if (mp3Hls != null) return mp3Hls
+
+        return transcodings.firstOrNull {
+            it.protocol.equals("progressive", ignoreCase = true)
+        }
+    }
+
+    suspend fun getTrackStreamMeta(scTrackId: String): TrackStreamMeta {
+        val transcodings = transcodingsCache[scTrackId] ?: fetchTrackTranscodings(scTrackId)
+        val selected = selectPreferredTranscoding(transcodings)
+            ?: throw Exception("Для трека SoundCloud $scTrackId нет поддерживаемого MP3-потока")
+
+        val resolvedUrl = resolveTranscodingStreamUrl(selected)
+
+        if (selected.protocol.equals("hls", ignoreCase = true)) {
+            val hlsBytes = hlsAudioCache[scTrackId] ?: downloadHlsMp3(resolvedUrl).also { bytes ->
+                if (hlsAudioCache.size >= 4) {
+                    val oldestKey = hlsAudioCache.keys.firstOrNull()
+                    if (oldestKey != null) hlsAudioCache.remove(oldestKey)
+                }
+                hlsAudioCache[scTrackId] = bytes
+            }
+            CoreLogger.i("SoundCloudClient", "Подготовлен HLS MP3 для sc:$scTrackId (${hlsBytes.size} байт)")
+            return TrackStreamMeta(
+                directUrl = "$HLS_URL_PREFIX$scTrackId",
+                aesKey = ByteArray(0),
+                codec = "mp3",
+                bitrate = 128,
+                totalSizeBytes = hlsBytes.size.toLong(),
+            )
+        }
+
+        val totalSize = probeContentLength(resolvedUrl)
+        if (totalSize <= 0L) {
+            throw Exception("Не удалось определить размер аудиопотока SoundCloud")
+        }
+
+        CoreLogger.i("SoundCloudClient", "Получен progressive MP3 для sc:$scTrackId ($totalSize байт)")
+        return TrackStreamMeta(
+            directUrl = resolvedUrl,
+            aesKey = ByteArray(0),
+            codec = "mp3",
+            bitrate = 128,
+            totalSizeBytes = totalSize,
+        )
+    }
+
+    fun readHlsRange(hlsUrl: String, startByte: Long, endByte: Long): ByteArray {
+        val scTrackId = hlsUrl.removePrefix(HLS_URL_PREFIX)
+        val data = hlsAudioCache[scTrackId] ?: return ByteArray(0)
+        val from = startByte.toInt().coerceIn(0, data.size)
+        val to = (endByte + 1L).toInt().coerceIn(from, data.size)
+        return if (from < to) data.copyOfRange(from, to) else ByteArray(0)
+    }
+
+    suspend fun downloadTrackAudio(scTrackId: String): DownloadedTrackAudio {
+        val meta = getTrackStreamMeta(scTrackId)
+        if (meta.directUrl.startsWith(HLS_URL_PREFIX)) {
+            val cached = hlsAudioCache[scTrackId]
+                ?: throw Exception("HLS-поток SoundCloud недоступен в кэше")
+            return DownloadedTrackAudio(result = cached, type = "mp3", bitrate = 128)
+        }
+
+        val total = meta.totalSizeBytes
+        val output = ByteArray(total.toInt())
+        var offset = 0L
+
+        while (offset < total) {
+            val end = minOf(offset + DOWNLOAD_CHUNK_BYTES - 1L, total - 1L)
+            val response = getHttpClient().get(meta.directUrl) {
+                header(HttpHeaders.Range, "bytes=$offset-$end")
+                header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+            }
+            if (!response.status.isSuccess()) {
+                throw Exception("Ошибка загрузки чанка SoundCloud: HTTP ${response.status.value}")
+            }
+            val chunk = response.bodyAsBytes()
+            if (chunk.isEmpty()) break
+            val copyLen = minOf(chunk.size, (total - offset).toInt())
+            chunk.copyInto(output, destinationOffset = offset.toInt(), startIndex = 0, endIndex = copyLen)
+            offset += copyLen
+        }
+
+        if (offset < total) {
+            throw Exception("Загружено $offset из $total байт аудиопотока SoundCloud")
+        }
+
+        CoreLogger.i("SoundCloudClient", "Трек sc:$scTrackId полностью загружен ($total байт)")
+        return DownloadedTrackAudio(result = output, type = "mp3", bitrate = 128)
+    }
+
+    private suspend fun fetchTrackTranscodings(scTrackId: String): List<TranscodingInfo> {
+        for (attempt in 1..2) {
+            val clientId = ensureClientId(forceRefresh = attempt > 1)
+            val response = getHttpClient().get("$API_BASE/tracks/$scTrackId") {
+                header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+                parameter("client_id", clientId)
+            }
+            if ((response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) && attempt == 1) {
+                continue
+            }
+            if (!response.status.isSuccess()) {
+                throw Exception("SoundCloud track API вернул HTTP ${response.status.value}")
+            }
+            val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val trackAuth = obj["track_authorization"]?.jsonPrimitive?.contentOrNull
+            val list = parseTranscodings(obj["media"]?.jsonObject, trackAuth)
+            transcodingsCache[scTrackId] = list
+            return list
+        }
+        return emptyList()
+    }
+
+    private suspend fun resolveTranscodingStreamUrl(info: TranscodingInfo): String {
+        for (attempt in 1..2) {
+            val clientId = ensureClientId(forceRefresh = attempt > 1)
+            val response = getHttpClient().get(info.url) {
+                header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+                parameter("client_id", clientId)
+                info.trackAuthorization?.takeIf { it.isNotBlank() }?.let {
+                    parameter("track_authorization", it)
+                }
+            }
+            if ((response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) && attempt == 1) {
+                continue
+            }
+            if (!response.status.isSuccess()) {
+                throw Exception("SoundCloud transcoding вернул HTTP ${response.status.value}")
+            }
+            val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val url = obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: throw Exception("SoundCloud не вернул ссылку на аудиопоток")
+            return url
+        }
+        throw Exception("Не удалось получить ссылку на аудиопоток SoundCloud")
+    }
+
+    private suspend fun downloadHlsMp3(m3u8Url: String): ByteArray {
+        val manifestResponse = getHttpClient().get(m3u8Url) {
+            header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+        }
+        if (!manifestResponse.status.isSuccess()) {
+            throw Exception("Ошибка загрузки HLS манифеста SoundCloud: HTTP ${manifestResponse.status.value}")
+        }
+        val segmentUrls = manifestResponse.bodyAsText()
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .toList()
+        if (segmentUrls.isEmpty()) {
+            throw Exception("Пустой HLS манифест SoundCloud")
+        }
+
+        val chunks = mutableListOf<ByteArray>()
+        var totalBytes = 0
+        for (segUrl in segmentUrls) {
+            val segResponse = getHttpClient().get(segUrl) {
+                header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+            }
+            if (!segResponse.status.isSuccess()) {
+                throw Exception("Ошибка загрузки сегмента SoundCloud HLS: HTTP ${segResponse.status.value}")
+            }
+            val bytes = segResponse.bodyAsBytes()
+            chunks.add(bytes)
+            totalBytes += bytes.size
+        }
+
+        val result = ByteArray(totalBytes)
+        var pos = 0
+        for (chunk in chunks) {
+            chunk.copyInto(result, destinationOffset = pos)
+            pos += chunk.size
+        }
+        return result
+    }
+
+    private suspend fun probeContentLength(url: String): Long {
+        val headResponse = runCatching {
+            getHttpClient().head(url) {
+                header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+            }
+        }.getOrNull()
+        val headLen = headResponse?.headers?.get(HttpHeaders.ContentLength)?.toLongOrNull()
+        if (headLen != null && headLen > 0L) return headLen
+
+        val rangeResponse = getHttpClient().get(url) {
+            header(HttpHeaders.Range, "bytes=0-0")
+            header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+        }
+        val contentRange = rangeResponse.headers[HttpHeaders.ContentRange]
+        if (contentRange != null && contentRange.contains('/')) {
+            val total = contentRange.substringAfter('/').trim().toLongOrNull()
+            if (total != null && total > 0L) return total
+        }
+        return rangeResponse.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L
+    }
+
+    companion object {
+        private const val HOME_URL = "https://soundcloud.com/"
+        private const val API_BASE = "https://api-v2.soundcloud.com"
+        const val HLS_URL_PREFIX = "sc-hls:"
+        private const val DOWNLOAD_CHUNK_BYTES = 512 * 1024L
+        internal const val WEB_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+
+        private val SCRIPT_URL_REGEX = Regex("""https://a-v2\.sndcdn\.com/assets/[^"'\s]+\.js""")
+        private val CLIENT_ID_PATTERNS = listOf(
+            Regex("""client_id\s*:\s*["']([a-zA-Z0-9]{20,40})["']"""),
+            Regex("""client_id=([a-zA-Z0-9]{20,40})"""),
+        )
+
+        fun extractClientIdFromText(text: String): String? {
+            for (pattern in CLIENT_ID_PATTERNS) {
+                val match = pattern.find(text)?.groupValues?.getOrNull(1)
+                if (!match.isNullOrBlank()) return match
+            }
+            return null
+        }
+
+        fun upscaleArtworkUrl(url: String): String =
+            url.replace("-large.", "-t500x500.")
+    }
+}

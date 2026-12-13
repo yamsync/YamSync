@@ -29,7 +29,7 @@ import kotlinx.coroutines.withContext
 
 enum class SearchSource {
     YANDEX,
-    YOUTUBE,
+    SOUNDCLOUD,
 }
 
 class SearchCoordinator(
@@ -189,14 +189,14 @@ class SearchCoordinator(
                     searchResult = SearchResults(query = query, items = localResults)
                 }
 
-                if (targetSource == SearchSource.YOUTUBE) {
-                    val ytTracks = withContext(DispatcherIO) {
-                        repository.searchYouTubeTracks(query)
+                if (targetSource == SearchSource.SOUNDCLOUD) {
+                    val scTracks = withContext(DispatcherIO) {
+                        repository.searchSoundCloudTracks(query)
                     }
-                    val ytItems = ytTracks.map { TypedResult("track", track = it) }
+                    val scItems = scTracks.map { TypedResult("track", track = it) }
                     searchResult = SearchResults(
                         query = query,
-                        items = localResults + ytItems,
+                        items = localResults + scItems,
                     )
                     return@launchSafe
                 }
@@ -230,8 +230,8 @@ class SearchCoordinator(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val msg = if (targetSource == SearchSource.YOUTUBE) {
-                    "YouTube Music недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Сеть и прокси»."
+                val msg = if (targetSource == SearchSource.SOUNDCLOUD) {
+                    "SoundCloud недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Сеть и прокси»."
                 } else {
                     e.message ?: e.toString()
                 }
