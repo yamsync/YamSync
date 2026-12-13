@@ -115,12 +115,13 @@ internal object OurWaveRanker {
         random: Random = Random.Default,
     ): List<FullTrackInfo> {
         val pool = if (likes.isNotEmpty()) {
-            val weighted = likes.sortedByDescending { entry ->
+            likes.map { entry ->
                 val ageDays = ((nowMs - entry.likedAt).coerceAtLeast(0L) / 86_400_000f)
                 val baseWeight = if (entry.likedAt > 0L) 1f / (1f + ageDays / 30f) else 0.5f
-                baseWeight + random.nextFloat() * 0.85f
+                entry to (baseWeight + random.nextFloat() * 0.85f)
             }
-            weighted.map { it.toPlaybackTrackInfo() }
+                .sortedByDescending { it.second }
+                .map { it.first.toPlaybackTrackInfo() }
         } else {
             historyFallback.shuffled(random)
         }

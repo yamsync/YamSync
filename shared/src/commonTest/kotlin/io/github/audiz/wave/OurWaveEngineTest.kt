@@ -84,5 +84,18 @@ class OurWaveEngineTest {
         val seeds = OurWaveRanker.selectDiverseSeeds(likes, emptyList(), maxSeeds = 3, nowMs = now, random = Random(1))
         assertEquals(3, seeds.size)
         assertEquals(3, seeds.map { it.artists.first().name }.distinct().size)
+
+        // Проверка на большом списке (>32 элементов для активации TimSort) без нарушения контракта компаратора.
+        val largeLikes = (1..250).map { i ->
+            LikedTrackEntry(
+                key = "artist $i::song $i",
+                artist = "Artist $i",
+                title = "Song $i",
+                likedAt = now - i * 60_000L,
+            )
+        }
+        val largeSeeds = OurWaveRanker.selectDiverseSeeds(largeLikes, emptyList(), maxSeeds = 3, nowMs = now, random = Random(7))
+        assertEquals(3, largeSeeds.size)
+        assertEquals(3, largeSeeds.map { it.artists.first().name }.distinct().size)
     }
 }
