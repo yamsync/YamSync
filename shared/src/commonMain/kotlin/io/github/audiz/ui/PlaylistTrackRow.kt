@@ -37,19 +37,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import io.github.audiz.models.ChartPositionInfo
+import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.isLocalTrackId
 
 internal val LocalLikedTrackIds = compositionLocalOf<Set<String>> { emptySet() }
+internal val LocalIsTrackLiked = compositionLocalOf<((FullTrackInfo) -> Boolean)?> { null }
 internal val LocalPlaylistTrackKeys = compositionLocalOf<Set<String>> { emptySet() }
 internal val LocalToggleTrackLike = compositionLocalOf<((FullTrackInfo) -> Unit)?> { null }
 
 internal fun isTrackLikedInSet(track: FullTrackInfo, likedIds: Set<String>): Boolean {
     if (likedIds.isEmpty()) return false
-    val cleanId = track.id.removePrefix("local:").substringBefore(":")
+    val cleanId = normalizeCanonicalTrackId(track.id)
     if (cleanId in likedIds || track.id in likedIds) return true
     val realId = track.realId?.takeIf { it.isNotBlank() } ?: return false
-    val cleanRealId = realId.removePrefix("local:").substringBefore(":")
+    val cleanRealId = normalizeCanonicalTrackId(realId)
     return cleanRealId in likedIds || realId in likedIds
 }
 
@@ -89,13 +91,13 @@ internal fun PlaylistTrackRow(
     leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
     bottomContent: (@Composable () -> Unit)? = null,
-    isLiked: Boolean = isTrackLikedInSet(track, LocalLikedTrackIds.current),
+    isLiked: Boolean = LocalIsTrackLiked.current?.invoke(track) ?: isTrackLikedInSet(track, LocalLikedTrackIds.current),
     isInPlaylist: Boolean = isTrackInPlaylistKeys(track, LocalPlaylistTrackKeys.current),
     onToggleLike: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val toggleLikeFromLocal = LocalToggleTrackLike.current
-    val canLikeTrack = !isLocalTrackId(track.id) || (track.realId != null && !isLocalTrackId(track.realId))
+    val canLikeTrack = track.title.isNotBlank() || track.id.isNotBlank()
     val resolvedToggleLike = onToggleLike ?: if (canLikeTrack && toggleLikeFromLocal != null) {
         { toggleLikeFromLocal(track) }
     } else {

@@ -10,7 +10,9 @@ import io.github.audiz.TrackPlaySource
 import io.github.audiz.TracksListOrigin
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.external.isYouTubeArtistId
+import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.getTracksFromLocalPaths
+import io.github.audiz.likes.toLikedTrackEntry
 import io.github.audiz.loadPlaylistTracksCache
 import io.github.audiz.models.*
 import io.github.audiz.player.PlaybackManager
@@ -267,7 +269,10 @@ class TrackListCoordinator(
                     val (ids, richTracks) = fetchIdsAndTracksBlock()
                     allTrackIds = ids
                     if (title == "Мне нравится") {
-                        playlistManager.likedTrackIds.addAll(ids.map { it.removePrefix("local:").substringBefore(":") })
+                        playlistManager.likedTrackIds.addAll(ids.map { normalizeCanonicalTrackId(it) })
+                        if (richTracks.isNotEmpty()) {
+                            playlistManager.likedTracksStore.mergeSyncedEntries(richTracks.map { it.toLikedTrackEntry() })
+                        }
                     }
                     if (richTracks.isNotEmpty()) {
                         replaceTracks(richTracks)
@@ -752,10 +757,41 @@ class TrackListCoordinator(
             cacheKey = "likes",
             restoreTrackId = restoreTrackId,
             fetchIdsAndTracksBlock = {
-                withContext(DispatcherIO) {
-                    val uuid = repository.getLikesPlaylistUuid()
-                    repository.getPlaylistWithTracksByUuid(uuid)
+                playlistManager.awaitLikedStoreLoaded()
+                val (yandexIds, yandexTracks) = try {
+                    withContext(DispatcherIO) {
+                        val uuid = repository.getLikesPlaylistUuid()
+                        if (uuid.isBlank()) {
+                            emptyList<String>() to emptyList()
+                        } else {
+                            repository.getPlaylistWithTracksByUuid(uuid)
+                        }
+                    }
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    emptyList<String>() to emptyList()
                 }
+
+                if (yandexTracks.isNotEmpty()) {
+                    playlistManager.likedTracksStore.mergeSyncedEntries(yandexTracks.map { it.toLikedTrackEntry() })
+                }
+
+                val yandexLookup = yandexTracks.mapTo(HashSet()) { it.toLikedTrackEntry().key }
+                val yandexIdLookup = yandexIds.mapTo(HashSet()) { normalizeCanonicalTrackId(it) }
+                val localAndExternalTracks = withContext(DispatcherIO) {
+                    playlistManager.getLikedTracksForList().filter { track ->
+                        val entryKey = track.toLikedTrackEntry().key
+                        val normId = normalizeCanonicalTrackId(track.id)
+                        entryKey !in yandexLookup && normId !in yandexIdLookup
+                    }
+                }
+                val mergedTracks = localAndExternalTracks + yandexTracks
+                val mergedIds = if (yandexTracks.isNotEmpty() || localAndExternalTracks.isNotEmpty()) {
+                    mergedTracks.map { it.id }
+                } else {
+                    yandexIds
+                }
+                mergedIds to mergedTracks
             }
         )
     }

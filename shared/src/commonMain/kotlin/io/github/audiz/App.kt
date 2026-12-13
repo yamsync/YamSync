@@ -185,6 +185,10 @@ fun App() {
         LocalCustomWallpaper provides customWallpaper,
         io.github.audiz.ui.LocalTrackTitleMarqueeMode provides searchViewModel.trackTitleMarqueeMode,
         io.github.audiz.ui.LocalLikedTrackIds provides searchViewModel.likedTrackIds,
+        io.github.audiz.ui.LocalIsTrackLiked provides { track ->
+            searchViewModel.likesRevision
+            searchViewModel.isTrackLiked(track)
+        },
         io.github.audiz.ui.LocalPlaylistTrackKeys provides playlistTrackKeys,
         io.github.audiz.ui.LocalToggleTrackLike provides searchViewModel::toggleLikeTrack,
     ) {
@@ -333,7 +337,7 @@ fun App() {
                 onAddToPlaylist = {
                     searchViewModel.playerActionTrack()?.let { dialog = AppDialog.AddToPlaylist(it) }
                 },
-                onToggleFavorite = if (playerState.hasTrackCandidate && !playerState.isLocalTrack) {
+                onToggleFavorite = if (playerState.hasTrackCandidate) {
                     searchViewModel::toggleLikeCurrentTrack
                 } else null,
                 onManageTrackRemoval = {
@@ -524,7 +528,7 @@ fun App() {
                                                 pinnedHomeSecondaryCoverUri = searchViewModel.pinnedHomeSecondaryCoverUri,
                                                 latestHistoryCoverUri = searchViewModel.latestHistoryCoverUri,
                                                 musicStoragePath = searchViewModel.musicStoragePath,
-                                                likedTracksCount = searchViewModel.likedTrackIds.size,
+                                                likedTracksCount = searchViewModel.likedTracksCount,
                                                 playerTrackId = searchViewModel.playerTrackId,
                                                 playerIsPlaying = searchViewModel.playerIsPlaying,
                                                 playerIsPaused = searchViewModel.playerIsPaused,

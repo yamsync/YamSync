@@ -486,10 +486,28 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     val dislikedTrackIds: androidx.compose.runtime.snapshots.SnapshotStateSet<String> get() = playlistManager.dislikedTrackIds
 
+    val likesRevision: Long get() = playlistManager.likesRevision
+
+    val likedTracksCount: Int get() = playlistManager.totalLikedCount
+
+    fun isTrackLiked(track: FullTrackInfo): Boolean = playlistManager.isTrackLiked(track)
+
     val isCurrentTrackLiked: Boolean
         get() {
+            playlistManager.likesRevision
+            val actionTrack = playerActionTrack()
+            if (actionTrack != null && playlistManager.isTrackLiked(actionTrack)) return true
             val id = playerTrackId ?: currentWaveTrack?.id
-            return playlistManager.isTrackLiked(id)
+            val title = playerTrackTitle.ifBlank { currentWaveTrack?.title.orEmpty() }
+            val artist = playerArtistName.ifBlank { currentWaveTrack?.artists?.joinToString { it.name }.orEmpty() }
+            val artistNames = playerTrackArtists.map { it.name }.ifEmpty { currentWaveTrack?.artists?.map { it.name }.orEmpty() }
+            return playlistManager.isTrackLiked(
+                trackId = id,
+                title = title,
+                artist = artist,
+                artists = artistNames,
+                version = actionTrack?.version ?: currentWaveTrack?.version,
+            )
         }
 
     val isCurrentTrackDisliked: Boolean
@@ -502,23 +520,34 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val playlistsVersion: Long get() = playlistManager.playlistsVersion
 
     fun toggleLikeCurrentTrack() {
-        if (isCurrentTrackLocal) return
         val trackId = playerTrackId ?: currentWaveTrack?.id ?: return
-        val albumId = playerAlbumId ?: currentWaveTrack?.albums?.firstOrNull()?.id
-        playlistManager.toggleLike(trackId, albumId)
-        val isLikedNow = playlistManager.isTrackLiked(trackId)
-        playbackManager.systemMediaControls.updateLikedState(isLikedNow)
+        val actionTrack = playerActionTrack()
+        if (actionTrack != null) {
+            playlistManager.toggleLikeTrack(actionTrack)
+        } else {
+            val title = playerTrackTitle.ifBlank { currentWaveTrack?.title.orEmpty() }
+            val artist = playerArtistName.ifBlank { currentWaveTrack?.artists?.joinToString { it.name }.orEmpty() }
+            val artists = playerTrackArtists.map { it.name }.ifEmpty { currentWaveTrack?.artists?.map { it.name }.orEmpty() }
+            val albumId = playerAlbumId ?: currentWaveTrack?.albums?.firstOrNull()?.id
+            playlistManager.toggleLike(
+                trackId = trackId,
+                albumId = albumId,
+                title = title,
+                artist = artist,
+                artists = artists,
+                coverUri = playerCoverUri ?: currentWaveTrack?.coverUri,
+                durationMs = playerDurationMs,
+                version = currentWaveTrack?.version,
+            )
+        }
+        playbackManager.systemMediaControls.updateLikedState(isCurrentTrackLiked)
     }
 
     fun toggleLikeTrack(track: FullTrackInfo) {
-        val targetId = track.realId?.takeIf { it.isNotBlank() && !isLocalTrackId(it) }
-            ?: track.id.takeIf { it.isNotBlank() && !isLocalTrackId(it) }
-            ?: return
-        val albumId = track.albums.firstOrNull()?.id
-        playlistManager.toggleLike(targetId, albumId)
+        playlistManager.toggleLikeTrack(track)
         val currentId = playerTrackId ?: currentWaveTrack?.id
         if (currentId != null && PlaybackQueueManager.isSameTrack(track, currentId)) {
-            playbackManager.systemMediaControls.updateLikedState(playlistManager.isTrackLiked(targetId))
+            playbackManager.systemMediaControls.updateLikedState(playlistManager.isTrackLiked(track))
         }
     }
 
@@ -989,7 +1018,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             isNextLoading = isNextTrackLoading,
             isPrevLoading = isPrevTrackLoading,
             isPlayLoading = isPlayTrackLoading,
-            isFavorite = !isLocal && isCurrentTrackLiked,
+            isFavorite = isCurrentTrackLiked,
             isDisliked = !isLocal && isCurrentTrackDisliked,
             isLocalTrack = isLocal,
             canSaveTrack = trackId != null && !isLocal,

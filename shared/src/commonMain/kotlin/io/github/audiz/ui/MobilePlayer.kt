@@ -589,12 +589,12 @@ internal fun MobileFullPlayerSheet(
                 val previewActions = remember(
                     actions.onConfigClick != null,
                     actions.onResetWave != null,
-                    track != null && !previewState.isLocalTrack,
+                    track != null,
                 ) {
                     PlayerActions(
                         onConfigClick = previewAction(actions.onConfigClick != null),
                         onResetWave = previewAction(actions.onResetWave != null),
-                        onToggleFavorite = previewAction(track != null && !previewState.isLocalTrack),
+                        onToggleFavorite = previewAction(track != null),
                         onManageTrackRemoval = inertPreviewAction,
                         onSaveOrManageTrack = inertPreviewAction,
                         onAddToPlaylist = inertPreviewAction,

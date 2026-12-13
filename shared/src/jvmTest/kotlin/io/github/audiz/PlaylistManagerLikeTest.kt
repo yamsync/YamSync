@@ -202,4 +202,39 @@ class PlaylistManagerLikeTest {
         assertTrue(secondCallbackCalled, "onDisliked callback must be invoked again")
         assertTrue(manager.isTrackDisliked(trackId), "Track must remain disliked")
     }
+
+    @Test
+    fun testToggleLikeWorksIndependentlyForYouTubeAndLocalTracks() {
+        val manager = createPlaylistManager()
+        val ytTrack1 = FullTrackInfo(
+            id = "yt:vid_alpha",
+            title = "First Song",
+            artists = listOf(io.github.audiz.models.FullArtistInfo(0L, "Band A")),
+        )
+        val ytTrack2 = FullTrackInfo(
+            id = "yt:vid_beta",
+            title = "Second Song",
+            artists = listOf(io.github.audiz.models.FullArtistInfo(0L, "Band B")),
+        )
+        val localSameAsFirst = FullTrackInfo(
+            id = "local:/music/Band A — First Song.m4a",
+            title = "First Song",
+            artists = listOf(io.github.audiz.models.FullArtistInfo(0L, "Band A")),
+        )
+
+        manager.toggleLikeTrack(ytTrack1)
+
+        assertTrue(manager.isTrackLiked(ytTrack1), "First YouTube track should be liked")
+        assertFalse(manager.isTrackLiked(ytTrack2), "Second YouTube track must NOT collide on 'yt:' prefix")
+        assertTrue(manager.isTrackLiked(localSameAsFirst), "Matching local track should appear liked by artist+title")
+
+        manager.toggleLikeTrack(ytTrack2)
+        assertTrue(manager.isTrackLiked(ytTrack1))
+        assertTrue(manager.isTrackLiked(ytTrack2))
+
+        manager.toggleLikeTrack(localSameAsFirst)
+        assertFalse(manager.isTrackLiked(localSameAsFirst))
+        assertFalse(manager.isTrackLiked(ytTrack1))
+        assertTrue(manager.isTrackLiked(ytTrack2))
+    }
 }

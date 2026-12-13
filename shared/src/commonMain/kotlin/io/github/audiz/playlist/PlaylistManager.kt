@@ -15,7 +15,14 @@ import io.github.audiz.currentTimeMillis
 import io.github.audiz.download.DownloadManager
 import io.github.audiz.download.TrackDownloadOutcome
 import io.github.audiz.exportPlaylistToM3u8
+import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.getTracksFromLocalPaths
+import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.LikedTracksStore
+import io.github.audiz.likes.PROVIDER_YANDEX
+import io.github.audiz.likes.parseProviderTrackRef
+import io.github.audiz.likes.toLikedTrackEntry
+import io.github.audiz.likes.toPlaybackTrackInfo
 import io.github.audiz.loadEditorialShowcaseCache
 import io.github.audiz.loadLocalPlaylists
 import io.github.audiz.loadPersonalPlaylistsCache
@@ -134,6 +141,47 @@ class PlaylistManager(
     val likedTrackIds = mutableStateSetOf<String>()
 
     val dislikedTrackIds = mutableStateSetOf<String>()
+
+    internal val likedTracksStore = LikedTracksStore(
+        scope = scope,
+        getMusicStoragePath = getMusicStoragePath,
+    )
+
+    val likesRevision: Long
+        get() = likedTracksStore.revision
+
+    val totalLikedCount: Int
+        get() {
+            likedTracksStore.revision
+            val storeCount = likedTracksStore.count
+            val extraYmCount = likedTrackIds.count { id ->
+                parseProviderTrackRef(id)?.provider == PROVIDER_YANDEX && likedTracksStore.findEntry(trackId = id) == null
+            }
+            return storeCount + extraYmCount
+        }
+
+    init {
+        scope.launch {
+            likedTracksStore.loadFromDisk()
+            val storedYmIds = likedTracksStore.allProviderIds(PROVIDER_YANDEX)
+            if (storedYmIds.isNotEmpty()) {
+                likedTrackIds.addAll(storedYmIds)
+            }
+        }
+    }
+
+    suspend fun awaitLikedStoreLoaded() = likedTracksStore.awaitLoaded()
+
+    internal fun getLikedTracksForList(): List<FullTrackInfo> {
+        return likedTracksStore.allEntriesSortedNewestFirst().map { entry ->
+            val artistForPath = entry.artist.split(",").firstOrNull()?.trim().orEmpty()
+            val localPath = downloadManager.getDownloadedTrackPath(
+                artistName = artistForPath,
+                trackTitle = LocalTrackResolver.formatTrackTitle(entry.title, entry.version),
+            ) ?: downloadManager.getDownloadedTrackPath(entry.artist, entry.title)
+            entry.toPlaybackTrackInfo(localFilePath = localPath)
+        }
+    }
 
     fun loadPersonalPlaylists() {
         launchSafe {
@@ -968,41 +1016,123 @@ class PlaylistManager(
         return path
     }
 
-    fun isTrackLiked(trackId: String?): Boolean {
-        if (trackId.isNullOrBlank()) return false
-        val clean = trackId.removePrefix("local:").substringBefore(":")
-        if (likedTrackIds.contains(clean) || likedTrackIds.contains(trackId)) return true
-        val matched = likedTrackIds.firstOrNull { it.removePrefix("local:").substringBefore(":") == clean }
+    private fun extractNumericFallbackId(rawId: String): String? {
+        val candidate = rawId.trim().removePrefix("local:").substringBefore(":")
+        return candidate.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+    }
+
+    private fun isIdInSet(set: MutableSet<String>, rawId: String): Boolean {
+        val canonical = normalizeCanonicalTrackId(rawId)
+        val numeric = extractNumericFallbackId(rawId)
+        if (set.contains(rawId) || (canonical.isNotEmpty() && set.contains(canonical)) || (numeric != null && set.contains(numeric))) {
+            return true
+        }
+        val matched = set.firstOrNull { entry ->
+            val entryCanonical = normalizeCanonicalTrackId(entry)
+            (canonical.isNotEmpty() && entryCanonical == canonical) ||
+                (numeric != null && extractNumericFallbackId(entry) == numeric)
+        }
         if (matched != null) {
-            likedTrackIds.add(clean)
+            if (numeric != null) set.add(numeric) else if (canonical.isNotEmpty()) set.add(canonical)
             return true
         }
         return false
     }
 
-    fun isTrackDisliked(trackId: String?): Boolean {
-        if (trackId.isNullOrBlank()) return false
-        val clean = trackId.removePrefix("local:").substringBefore(":")
-        if (dislikedTrackIds.contains(clean) || dislikedTrackIds.contains(trackId)) return true
-        val matched = dislikedTrackIds.firstOrNull { it.removePrefix("local:").substringBefore(":") == clean }
-        if (matched != null) {
-            dislikedTrackIds.add(clean)
+    private fun removeIdFromSet(set: MutableSet<String>, rawId: String) {
+        val canonical = normalizeCanonicalTrackId(rawId)
+        val numeric = extractNumericFallbackId(rawId)
+        set.remove(rawId)
+        if (canonical.isNotEmpty()) set.remove(canonical)
+        if (numeric != null) set.remove(numeric)
+        val legacy = set.filter { entry ->
+            val entryCanonical = normalizeCanonicalTrackId(entry)
+            (canonical.isNotEmpty() && entryCanonical == canonical) ||
+                (numeric != null && extractNumericFallbackId(entry) == numeric)
+        }
+        if (legacy.isNotEmpty()) {
+            set.removeAll(legacy)
+        }
+    }
+
+    private fun restoreIdToSet(set: MutableSet<String>, rawId: String) {
+        val clean = extractNumericFallbackId(rawId) ?: normalizeCanonicalTrackId(rawId)
+        if (clean.isNotEmpty()) set.add(clean)
+    }
+
+    private fun removeStoreEntryIdsFromLiked(entry: LikedTrackEntry?) {
+        if (entry == null) return
+        for ((provider, id) in entry.sourceIds) {
+            removeIdFromSet(likedTrackIds, if (provider == PROVIDER_YANDEX) id else "$provider:$id")
+        }
+    }
+
+    fun isTrackLiked(track: FullTrackInfo): Boolean {
+        likedTracksStore.revision
+        if (likedTracksStore.isLiked(track)) return true
+        return isIdInSet(likedTrackIds, track.id) || (track.realId != null && isIdInSet(likedTrackIds, track.realId!!))
+    }
+
+    fun isTrackLiked(
+        trackId: String?,
+        title: String? = null,
+        artist: String? = null,
+        artists: List<String> = emptyList(),
+        version: String? = null,
+    ): Boolean {
+        likedTracksStore.revision
+        if (likedTracksStore.isLiked(trackId = trackId, title = title, artist = artist, artists = artists, version = version)) {
             return true
         }
-        return false
+        if (trackId.isNullOrBlank()) return false
+        return isIdInSet(likedTrackIds, trackId)
+    }
+
+    fun isTrackDisliked(trackId: String?): Boolean {
+        if (trackId.isNullOrBlank()) return false
+        return isIdInSet(dislikedTrackIds, trackId)
     }
 
     fun syncLikedTrackIds() {
         if (getAccessToken().isBlank()) return
         launchSafe {
             try {
+                likedTracksStore.loadFromDisk()
                 val ids = withContext(DispatcherIO) {
                     val uuid = repository.getLikesPlaylistUuid()
                     repository.getPlaylistTrackIdsByUuid(uuid)
                 }
+                val cleanYmIds = ids.map { normalizeCanonicalTrackId(it) }.filter { it.isNotBlank() }
+                val nonYandexLiked = likedTrackIds.filter { id ->
+                    parseProviderTrackRef(id)?.let { it.provider != PROVIDER_YANDEX } == true
+                }
                 likedTrackIds.clear()
-                likedTrackIds.addAll(ids.map { it.removePrefix("local:").substringBefore(":") })
-                AppLogger.d("PlaylistManager", "Синхронизировано ${likedTrackIds.size} лайкнутых треков")
+                likedTrackIds.addAll(cleanYmIds)
+                likedTrackIds.addAll(nonYandexLiked)
+
+                val missingForStore = cleanYmIds.filter { ymId ->
+                    likedTracksStore.findEntry(trackId = ymId) == null
+                }
+                if (missingForStore.isNotEmpty()) {
+                    val fetchedEntries = withContext(DispatcherIO) {
+                        val collected = mutableListOf<LikedTrackEntry>()
+                        for (chunk in missingForStore.chunked(50)) {
+                            ensureActive()
+                            try {
+                                val resp = repository.getTracksDetails(chunk)
+                                resp.result.mapTo(collected) { it.toLikedTrackEntry() }
+                            } catch (e: Throwable) {
+                                if (e is CancellationException) throw e
+                                AppLogger.w("PlaylistManager", "Не удалось дозагрузить детали лайков (${chunk.size}): ${e.message}")
+                            }
+                        }
+                        collected
+                    }
+                    if (fetchedEntries.isNotEmpty()) {
+                        likedTracksStore.mergeSyncedEntries(fetchedEntries)
+                    }
+                }
+                AppLogger.d("PlaylistManager", "Синхронизировано ${likedTrackIds.size} лайков (реестр: ${likedTracksStore.count})")
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 AppLogger.e("PlaylistManager", "Ошибка синхронизации лайкнутых треков: ${e.message}", e)
@@ -1010,43 +1140,118 @@ class PlaylistManager(
         }
     }
 
+    fun toggleLikeTrack(track: FullTrackInfo) {
+        val targetId = track.realId?.takeIf { it.isNotBlank() && !isLocalTrackId(it) }
+            ?: track.id.takeIf { it.isNotBlank() }
+            ?: return
+        val albumId = track.albums.firstOrNull()?.id
+        val candidateEntry = track.toLikedTrackEntry(likedAt = currentTimeMillis())
+        toggleLikeInternal(
+            trackId = targetId,
+            albumId = albumId,
+            rawTrack = track,
+            candidateEntry = candidateEntry,
+        )
+    }
+
     /**
-     * Переключить лайк для трека (оптимистичное обновление + запрос на сервер)
+     * Переключить лайк для трека (оптимистичное обновление + компактный реестр + синхронизация с сервером)
      */
-    fun toggleLike(trackId: String, albumId: Long? = null) {
-        val cleanTrackId = trackId.removePrefix("local:").substringBefore(":")
+    fun toggleLike(
+        trackId: String,
+        albumId: Long? = null,
+        title: String? = null,
+        artist: String? = null,
+        artists: List<String> = emptyList(),
+        coverUri: String? = null,
+        durationMs: Long = 0L,
+        version: String? = null,
+    ) {
+        val cleanTitle = title?.trim().orEmpty()
+        val candidateEntry = if (cleanTitle.isNotEmpty()) {
+            val allArtists = if (artists.isNotEmpty()) artists else listOfNotNull(artist?.trim()?.takeIf { it.isNotEmpty() })
+            val track = FullTrackInfo(
+                id = trackId,
+                title = cleanTitle,
+                version = version,
+                durationMs = durationMs,
+                artists = allArtists.map { io.github.audiz.models.FullArtistInfo(0L, it) },
+                coverUri = coverUri,
+            )
+            track.toLikedTrackEntry(likedAt = currentTimeMillis())
+        } else null
+        toggleLikeInternal(
+            trackId = trackId,
+            albumId = albumId,
+            rawTrack = null,
+            candidateEntry = candidateEntry,
+            lookupTitle = cleanTitle.takeIf { it.isNotEmpty() },
+            lookupArtist = artist,
+            lookupArtists = artists,
+            lookupVersion = version,
+        )
+    }
+
+    private fun toggleLikeInternal(
+        trackId: String,
+        albumId: Long?,
+        rawTrack: FullTrackInfo?,
+        candidateEntry: LikedTrackEntry?,
+        lookupTitle: String? = rawTrack?.title,
+        lookupArtist: String? = rawTrack?.artists?.joinToString(", ") { it.name },
+        lookupArtists: List<String> = rawTrack?.artists?.map { it.name }.orEmpty(),
+        lookupVersion: String? = rawTrack?.version,
+    ) {
+        val cleanTrackId = extractNumericFallbackId(trackId) ?: normalizeCanonicalTrackId(trackId)
         val parsedAlbumId = trackId.removePrefix("local:").substringAfter(":", "").toLongOrNull()
         val finalAlbumId = albumId ?: parsedAlbumId
         val trackKey = if (finalAlbumId != null && finalAlbumId > 0) "$cleanTrackId:$finalAlbumId" else cleanTrackId
 
-        val wasLiked = isTrackLiked(trackId)
+        val wasLiked = if (rawTrack != null) {
+            isTrackLiked(rawTrack)
+        } else {
+            isTrackLiked(trackId, lookupTitle, lookupArtist, lookupArtists, lookupVersion)
+        }
         val wasDisliked = isTrackDisliked(trackId)
+        var removedStoreEntry: LikedTrackEntry? = null
+        var addedStoreEntry: LikedTrackEntry? = null
 
         if (wasLiked) {
-            likedTrackIds.remove(cleanTrackId)
-            likedTrackIds.remove(trackId)
-            val legacy = likedTrackIds.filter { it.removePrefix("local:").substringBefore(":") == cleanTrackId }
-            likedTrackIds.removeAll(legacy)
-            AppLogger.d("PlaylistManager", "Трек $cleanTrackId удален из лайков (локально)")
+            removeIdFromSet(likedTrackIds, trackId)
+            removedStoreEntry = likedTracksStore.unlike(
+                trackId = trackId,
+                realId = rawTrack?.realId,
+                title = lookupTitle,
+                artist = lookupArtist,
+                artists = lookupArtists,
+                version = lookupVersion,
+            )
+            removeStoreEntryIdsFromLiked(removedStoreEntry)
+            AppLogger.d("PlaylistManager", "Трек $cleanTrackId удалён из лайков")
         } else {
-            likedTrackIds.add(cleanTrackId)
-            AppLogger.d("PlaylistManager", "Трек $cleanTrackId добавлен в лайки (локально)")
+            restoreIdToSet(likedTrackIds, trackId)
+            if (candidateEntry != null) {
+                addedStoreEntry = likedTracksStore.likeEntry(candidateEntry)
+            }
+            AppLogger.d("PlaylistManager", "Трек $cleanTrackId добавлен в лайки")
             if (wasDisliked) {
-                dislikedTrackIds.remove(cleanTrackId)
-                dislikedTrackIds.remove(trackId)
-                val legacyDislikes = dislikedTrackIds.filter { it.removePrefix("local:").substringBefore(":") == cleanTrackId }
-                dislikedTrackIds.removeAll(legacyDislikes)
-                AppLogger.d("PlaylistManager", "Трек $cleanTrackId удален из дизлайков из-за лайка")
+                removeIdFromSet(dislikedTrackIds, trackId)
+                AppLogger.d("PlaylistManager", "Трек $cleanTrackId удалён из дизлайков из-за лайка")
             }
         }
 
         if (isLocalTrackId(trackId) || io.github.audiz.external.isExternalTrackId(trackId) || getAccessToken().isBlank()) return
+        val ymRef = parseProviderTrackRef(trackId)
+        if (ymRef?.provider != PROVIDER_YANDEX) return
 
         launchSafe {
             if (wasLiked) {
                 val success = repository.unlikeTrack(trackKey)
                 if (!success) {
-                    likedTrackIds.add(cleanTrackId)
+                    restoreIdToSet(likedTrackIds, trackId)
+                    if (removedStoreEntry != null) {
+                        likedTracksStore.likeEntry(removedStoreEntry)
+                    }
                     AppLogger.e("PlaylistManager", "❌ Ошибка изменения статуса лайка на сервере для $trackKey, состояние откатано")
                 } else {
                     AppLogger.i("PlaylistManager", "✅ Статус лайка для $trackKey успешно обновлен на сервере")
@@ -1057,16 +1262,35 @@ class PlaylistManager(
                 }
                 val success = repository.likeTrack(trackKey)
                 if (!success) {
-                    likedTrackIds.remove(cleanTrackId)
-                    likedTrackIds.remove(trackId)
-                    val legacy = likedTrackIds.filter { it.removePrefix("local:").substringBefore(":") == cleanTrackId }
-                    likedTrackIds.removeAll(legacy)
+                    removeIdFromSet(likedTrackIds, trackId)
+                    if (addedStoreEntry != null) {
+                        likedTracksStore.unlike(
+                            trackId = trackId,
+                            title = addedStoreEntry.title,
+                            artist = addedStoreEntry.artist,
+                            version = addedStoreEntry.version,
+                        )
+                    }
                     if (wasDisliked) {
-                        dislikedTrackIds.add(cleanTrackId)
+                        restoreIdToSet(dislikedTrackIds, trackId)
                     }
                     AppLogger.e("PlaylistManager", "❌ Ошибка изменения статуса лайка на сервере для $trackKey, состояние откатано")
                 } else {
                     AppLogger.i("PlaylistManager", "✅ Статус лайка для $trackKey успешно обновлен на сервере")
+                    if (addedStoreEntry == null && likedTracksStore.findEntry(trackId = ymRef.id) == null) {
+                        val fetched = withContext(DispatcherIO) {
+                            try {
+                                repository.getTracksDetails(listOf(ymRef.id)).result.firstOrNull()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                        if (fetched != null) {
+                            likedTracksStore.like(fetched)
+                        }
+                    }
                 }
             }
         }
@@ -1076,28 +1300,24 @@ class PlaylistManager(
      * Переключить дизлайк для трека (оптимистичное обновление + запрос на сервер)
      */
     fun toggleDislike(trackId: String, albumId: Long? = null, onDisliked: (() -> Unit)? = null) {
-        val cleanTrackId = trackId.removePrefix("local:").substringBefore(":")
+        val cleanTrackId = extractNumericFallbackId(trackId) ?: normalizeCanonicalTrackId(trackId)
         val parsedAlbumId = trackId.removePrefix("local:").substringAfter(":", "").toLongOrNull()
         val finalAlbumId = albumId ?: parsedAlbumId
         val trackKey = if (finalAlbumId != null && finalAlbumId > 0) "$cleanTrackId:$finalAlbumId" else cleanTrackId
 
         val wasDisliked = isTrackDisliked(trackId)
         val wasLiked = isTrackLiked(trackId)
+        var removedLikeEntry: LikedTrackEntry? = null
 
         if (wasDisliked) {
-            dislikedTrackIds.remove(cleanTrackId)
-            dislikedTrackIds.remove(trackId)
-            val legacy = dislikedTrackIds.filter { it.removePrefix("local:").substringBefore(":") == cleanTrackId }
-            dislikedTrackIds.removeAll(legacy)
+            removeIdFromSet(dislikedTrackIds, trackId)
             AppLogger.d("PlaylistManager", "Трек $cleanTrackId удален из дизлайков (локально)")
         } else {
-            dislikedTrackIds.add(cleanTrackId)
+            restoreIdToSet(dislikedTrackIds, trackId)
             AppLogger.d("PlaylistManager", "Трек $cleanTrackId добавлен в дизлайки (локально)")
             if (wasLiked) {
-                likedTrackIds.remove(cleanTrackId)
-                likedTrackIds.remove(trackId)
-                val legacyLikes = likedTrackIds.filter { it.removePrefix("local:").substringBefore(":") == cleanTrackId }
-                likedTrackIds.removeAll(legacyLikes)
+                removeIdFromSet(likedTrackIds, trackId)
+                removedLikeEntry = likedTracksStore.unlike(trackId = trackId)
                 AppLogger.d("PlaylistManager", "Трек $cleanTrackId удален из лайков из-за дизлайка")
             }
         }
@@ -1107,7 +1327,7 @@ class PlaylistManager(
                 if (wasDisliked) {
                     val success = repository.undislikeTrack(trackKey)
                     if (!success) {
-                        dislikedTrackIds.add(cleanTrackId)
+                        restoreIdToSet(dislikedTrackIds, trackId)
                         AppLogger.e("PlaylistManager", "❌ Ошибка снятия дизлайка на сервере для $trackKey, состояние откатано")
                     } else {
                         AppLogger.i("PlaylistManager", "✅ Статус дизлайка для $trackKey успешно обновлен на сервере (снят)")
@@ -1118,12 +1338,10 @@ class PlaylistManager(
                     }
                     val success = repository.dislikeTrack(trackKey)
                     if (!success) {
-                        dislikedTrackIds.remove(cleanTrackId)
-                        dislikedTrackIds.remove(trackId)
-                        val legacy = dislikedTrackIds.filter { it.removePrefix("local:").substringBefore(":") == cleanTrackId }
-                        dislikedTrackIds.removeAll(legacy)
+                        removeIdFromSet(dislikedTrackIds, trackId)
                         if (wasLiked) {
-                            likedTrackIds.add(cleanTrackId)
+                            restoreIdToSet(likedTrackIds, trackId)
+                            if (removedLikeEntry != null) likedTracksStore.likeEntry(removedLikeEntry)
                         }
                         AppLogger.e("PlaylistManager", "❌ Ошибка добавления дизлайка на сервере для $trackKey, состояние откатано")
                     } else {
@@ -1142,21 +1360,20 @@ class PlaylistManager(
      * Всегда поставить дизлайк треку (если еще не стоит) и вызвать onDisliked (например, переключение на следующий)
      */
     fun dislikeTrack(trackId: String, albumId: Long? = null, onDisliked: (() -> Unit)? = null) {
-        val cleanTrackId = trackId.removePrefix("local:").substringBefore(":")
+        val cleanTrackId = extractNumericFallbackId(trackId) ?: normalizeCanonicalTrackId(trackId)
         val finalAlbumId = albumId ?: trackId.removePrefix("local:").substringAfter(":", "").toLongOrNull()
         val trackKey = if (finalAlbumId != null && finalAlbumId > 0) "$cleanTrackId:$finalAlbumId" else cleanTrackId
 
         val wasDisliked = isTrackDisliked(trackId)
         val wasLiked = isTrackLiked(trackId)
+        var removedLikeEntry: LikedTrackEntry? = null
 
         if (!wasDisliked) {
-            dislikedTrackIds.add(cleanTrackId)
+            restoreIdToSet(dislikedTrackIds, trackId)
             AppLogger.d("PlaylistManager", "Трек $cleanTrackId добавлен в дизлайки")
             if (wasLiked) {
-                likedTrackIds.remove(cleanTrackId)
-                likedTrackIds.remove(trackId)
-                val legacyLikes = likedTrackIds.filter { it.removePrefix("local:").substringBefore(":") == cleanTrackId }
-                likedTrackIds.removeAll(legacyLikes)
+                removeIdFromSet(likedTrackIds, trackId)
+                removedLikeEntry = likedTracksStore.unlike(trackId = trackId)
             }
 
             if (!isLocalTrackId(trackId) && !io.github.audiz.external.isExternalTrackId(trackId) && getAccessToken().isNotBlank()) {
@@ -1166,12 +1383,10 @@ class PlaylistManager(
                     }
                     val success = repository.dislikeTrack(trackKey)
                     if (!success) {
-                        dislikedTrackIds.remove(cleanTrackId)
-                        dislikedTrackIds.remove(trackId)
-                        val legacy = dislikedTrackIds.filter { it.removePrefix("local:").substringBefore(":") == cleanTrackId }
-                        dislikedTrackIds.removeAll(legacy)
+                        removeIdFromSet(dislikedTrackIds, trackId)
                         if (wasLiked) {
-                            likedTrackIds.add(cleanTrackId)
+                            restoreIdToSet(likedTrackIds, trackId)
+                            if (removedLikeEntry != null) likedTracksStore.likeEntry(removedLikeEntry)
                         }
                         AppLogger.e("PlaylistManager", "❌ Ошибка добавления дизлайка на сервере для $trackKey, состояние откатано")
                     } else {
