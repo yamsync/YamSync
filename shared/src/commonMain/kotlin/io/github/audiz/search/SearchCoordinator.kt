@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 enum class SearchSource {
     YANDEX,
     SOUNDCLOUD,
+    YOUTUBE,
 }
 
 class SearchCoordinator(
@@ -201,6 +202,18 @@ class SearchCoordinator(
                     return@launchSafe
                 }
 
+                if (targetSource == SearchSource.YOUTUBE) {
+                    val ytTracks = withContext(DispatcherIO) {
+                        repository.searchYouTubeTracks(query)
+                    }
+                    val ytItems = ytTracks.map { TypedResult("track", track = it) }
+                    searchResult = SearchResults(
+                        query = query,
+                        items = localResults + ytItems,
+                    )
+                    return@launchSafe
+                }
+
                 if (getAccessToken().isBlank()) {
                     searchResult = SearchResults(query = query, items = localResults)
                     if (localResults.isEmpty()) onError("На устройстве ничего не найдено.")
@@ -230,10 +243,12 @@ class SearchCoordinator(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val msg = if (targetSource == SearchSource.SOUNDCLOUD) {
-                    "SoundCloud недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Сеть и прокси»."
-                } else {
-                    e.message ?: e.toString()
+                val msg = when (targetSource) {
+                    SearchSource.SOUNDCLOUD ->
+                        "SoundCloud недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Сеть и прокси»."
+                    SearchSource.YOUTUBE ->
+                        "YouTube Music недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Сеть и прокси»."
+                    SearchSource.YANDEX -> e.message ?: e.toString()
                 }
                 if (searchResult == null) {
                     searchResult = SearchResults(query = query, items = emptyList())

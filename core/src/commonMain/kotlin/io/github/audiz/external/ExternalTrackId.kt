@@ -32,5 +32,6 @@ fun isExternalMediaUrl(url: String): Boolean {
         "ggpht.com" in lower ||
         "soundcloud.com" in lower ||
         "sndcdn.com" in lower ||
-        lower.startsWith("sc-hls:")
+        lower.startsWith("sc-hls:") ||
+        lower.startsWith("yt-hls:")
 }

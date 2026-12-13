@@ -12,8 +12,13 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 
 class YouTubeMusicClient(
@@ -34,6 +39,12 @@ class YouTubeMusicClient(
         val embedUrl: String? = null,
     )
 
+    private data class CachedHlsAudio(
+        val bytes: ByteArray,
+        val codec: String,
+        val bitrate: Int,
+    )
+
     private var cachedVisitorData: String? = null
     private val stateMutex = Mutex()
     private val urlUserAgents = mutableMapOf<String, String>()
@@ -41,8 +52,17 @@ class YouTubeMusicClient(
     private val urlToProfileKey = mutableMapOf<String, String>()
     private val activeUrlByVideoId = mutableMapOf<String, String>()
     private val deprioritizedProfiles = mutableSetOf<String>()
+    private val hlsAudioCache = LinkedHashMap<String, CachedHlsAudio>()
 
     fun userAgentForUrl(url: String): String = urlUserAgents[url] ?: CDN_USER_AGENT
+
+    fun readHlsRange(hlsUrl: String, startByte: Long, endByte: Long): ByteArray {
+        val videoId = hlsUrl.removePrefix(HLS_URL_PREFIX)
+        val data = hlsAudioCache[videoId]?.bytes ?: return ByteArray(0)
+        val from = startByte.toInt().coerceIn(0, data.size)
+        val to = (endByte + 1L).toInt().coerceIn(from, data.size)
+        return if (from < to) data.copyOfRange(from, to) else ByteArray(0)
+    }
 
     fun resolveCurrentUrl(originalUrl: String): String {
         val videoId = urlToVideoId[originalUrl] ?: return originalUrl
@@ -72,6 +92,22 @@ class YouTubeMusicClient(
 
     private val playerProfiles = listOf(
         PlayerClientProfile(
+            name = "IOS",
+            clientId = "5",
+            version = "20.10.4",
+            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            deviceMake = "Apple",
+            deviceModel = "iPhone16,2",
+            osName = "iPhone",
+            osVersion = "18.3.2.22D82",
+        ),
+        PlayerClientProfile(
+            name = "TVHTML5",
+            clientId = "7",
+            version = "7.20250923.13.00",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+        ),
+        PlayerClientProfile(
             name = "ANDROID_VR",
             clientId = "28",
             version = "1.65.10",
@@ -81,32 +117,6 @@ class YouTubeMusicClient(
             osName = "Android",
             osVersion = "12L",
             androidSdkVersion = 32,
-        ),
-        PlayerClientProfile(
-            name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            clientId = "85",
-            version = "2.0",
-            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-            embedUrl = "https://www.youtube.com/",
-        ),
-        PlayerClientProfile(
-            name = "ANDROID_MUSIC",
-            clientId = "21",
-            version = "8.10.52",
-            userAgent = "com.google.android.apps.youtube.music/8.10.52 (Linux; U; Android 14) gzip",
-            osName = "Android",
-            osVersion = "14",
-            androidSdkVersion = 34,
-        ),
-        PlayerClientProfile(
-            name = "IOS",
-            clientId = "5",
-            version = "20.10.4",
-            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            deviceMake = "Apple",
-            deviceModel = "iPhone16,2",
-            osName = "iPhone",
-            osVersion = "18.3.2.22D82",
         ),
     )
 
@@ -363,6 +373,16 @@ class YouTubeMusicClient(
         videoId: String,
         excludeProfiles: Set<String> = emptySet(),
     ): TrackStreamMeta {
+        hlsAudioCache[videoId]?.let { cached ->
+            return TrackStreamMeta(
+                directUrl = "$HLS_URL_PREFIX$videoId",
+                aesKey = ByteArray(0),
+                codec = cached.codec,
+                bitrate = cached.bitrate,
+                totalSizeBytes = cached.bytes.size.toLong(),
+            )
+        }
+
         var lastError: String? = null
         val visitorData = cachedVisitorData
         val orderedProfiles = playerProfiles
@@ -425,7 +445,37 @@ class YouTubeMusicClient(
                     continue
                 }
 
-                val formats = root["streamingData"]?.jsonObject?.get("adaptiveFormats")?.jsonArray
+                val streamingData = root["streamingData"]?.jsonObject
+                val hlsManifestUrl = streamingData?.get("hlsManifestUrl")?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+
+                if (hlsManifestUrl != null) {
+                    try {
+                        val hlsAudio = downloadHlsAudio(hlsManifestUrl, profile.userAgent)
+                        if (hlsAudioCache.size >= 4) {
+                            val oldestKey = hlsAudioCache.keys.firstOrNull()
+                            if (oldestKey != null) hlsAudioCache.remove(oldestKey)
+                        }
+                        hlsAudioCache[videoId] = hlsAudio
+                        CoreLogger.i(
+                            "YouTubeMusicClient",
+                            "Получен HLS поток для $videoId через ${profile.name}/${profile.version}: codec=${hlsAudio.codec}, bitrate=${hlsAudio.bitrate}kbps, size=${hlsAudio.bytes.size}"
+                        )
+                        return TrackStreamMeta(
+                            directUrl = "$HLS_URL_PREFIX$videoId",
+                            aesKey = ByteArray(0),
+                            codec = hlsAudio.codec,
+                            bitrate = hlsAudio.bitrate,
+                            totalSizeBytes = hlsAudio.bytes.size.toLong(),
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        CoreLogger.w("YouTubeMusicClient", "HLS поток (${profile.name}) для $videoId не сработал: ${e.message}")
+                    }
+                }
+
+                val formats = streamingData?.get("adaptiveFormats")?.jsonArray
                 if (formats == null) {
                     lastError = "${profile.name}/${profile.version}: нет adaptiveFormats"
                     CoreLogger.w("YouTubeMusicClient", "Профиль без adaptiveFormats ($lastError) для $videoId")
@@ -532,6 +582,11 @@ class YouTubeMusicClient(
 
     suspend fun downloadTrackAudio(videoId: String): DownloadedTrackAudio {
         var meta = getTrackStreamMeta(videoId)
+        if (meta.directUrl.startsWith(HLS_URL_PREFIX)) {
+            val cached = hlsAudioCache[videoId]
+                ?: throw Exception("HLS-поток YouTube недоступен в кэше")
+            return DownloadedTrackAudio(result = cached.bytes, type = cached.codec, bitrate = cached.bitrate)
+        }
         var total = meta.totalSizeBytes
         var output = ByteArray(total.toInt())
         var offset = 0L
@@ -601,11 +656,101 @@ class YouTubeMusicClient(
         )
     }
 
+    private suspend fun downloadHlsAudio(masterManifestUrl: String, userAgent: String): CachedHlsAudio {
+        val masterResponse = getHttpClient().get(masterManifestUrl) {
+            header(HttpHeaders.UserAgent, userAgent)
+        }
+        if (!masterResponse.status.isSuccess()) {
+            throw Exception("HLS master HTTP ${masterResponse.status.value}")
+        }
+        val masterText = masterResponse.bodyAsText()
+        val audioMediaUrl = selectAudioPlaylistFromMaster(masterText)
+            ?: throw Exception("В HLS манифесте не найдена аудиодорожка")
+
+        val mediaResponse = getHttpClient().get(audioMediaUrl) {
+            header(HttpHeaders.UserAgent, userAgent)
+        }
+        if (!mediaResponse.status.isSuccess()) {
+            throw Exception("HLS media HTTP ${mediaResponse.status.value}")
+        }
+        val mediaText = mediaResponse.bodyAsText()
+
+        val initUrl = EXT_X_MAP_URI_REGEX.find(mediaText)?.groupValues?.getOrNull(1)
+            ?.takeIf { it.isNotBlank() }
+        val segmentUrls = mediaText
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .toList()
+        if (segmentUrls.isEmpty()) {
+            throw Exception("Пустой HLS аудиоплейлист")
+        }
+
+        val allUrls = if (initUrl != null) listOf(initUrl) + segmentUrls else segmentUrls
+        val semaphore = Semaphore(6)
+        val chunks = coroutineScope {
+            allUrls.map { segUrl ->
+                async {
+                    semaphore.withPermit {
+                        val segResponse = getHttpClient().get(segUrl) {
+                            header(HttpHeaders.UserAgent, userAgent)
+                        }
+                        if (!segResponse.status.isSuccess()) {
+                            throw Exception("HLS сегмент HTTP ${segResponse.status.value}")
+                        }
+                        segResponse.bodyAsBytes()
+                    }
+                }
+            }.awaitAll()
+        }
+
+        val totalBytes = chunks.sumOf { it.size }
+        val result = ByteArray(totalBytes)
+        var pos = 0
+        for (chunk in chunks) {
+            chunk.copyInto(result, destinationOffset = pos)
+            pos += chunk.size
+        }
+
+        return CachedHlsAudio(
+            bytes = result,
+            codec = "aac",
+            bitrate = 128,
+        )
+    }
+
+    internal fun selectAudioPlaylistFromMaster(masterText: String): String? {
+        val audioLines = masterText.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("#EXT-X-MEDIA:") && "TYPE=AUDIO" in it }
+            .toList()
+
+        // Prefer highest-quality stereo AAC group (YouTube typically lists 234/140 high-bitrate last or marked DEFAULT=YES).
+        val preferred = audioLines
+            .filterNot { "CHANNELS=\"6\"" in it }
+            .ifEmpty { audioLines }
+            .sortedByDescending { line ->
+                when {
+                    "GROUP-ID=\"234\"" in line || "GROUP-ID=\"141\"" in line -> 3
+                    "GROUP-ID=\"140\"" in line || "DEFAULT=YES" in line -> 2
+                    else -> 1
+                }
+            }
+            .firstOrNull()
+
+        return preferred?.let { line ->
+            HLS_URI_ATTR_REGEX.find(line)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+        }
+    }
+
     companion object {
         private const val SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
         private const val PLAYER_URL = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false"
+        const val HLS_URL_PREFIX = "yt-hls:"
         private const val ONE_MEGABYTE = 1024L * 1024L
         private const val DOWNLOAD_CHUNK_BYTES = 1024 * 1024L
+        private val HLS_URI_ATTR_REGEX = Regex("""URI="([^"]+)"""")
+        private val EXT_X_MAP_URI_REGEX = Regex("""#EXT-X-MAP:[^\n]*URI="([^"]+)"""")
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
         internal const val CDN_USER_AGENT =

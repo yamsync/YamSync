@@ -201,6 +201,9 @@ class MediaStreamClient(
         if (directUrl.startsWith(SoundCloudClient.HLS_URL_PREFIX)) {
             return soundCloudClient.readHlsRange(directUrl, startByte, endByte)
         }
+        if (directUrl.startsWith(YouTubeMusicClient.HLS_URL_PREFIX)) {
+            return youTubeClient.readHlsRange(directUrl, startByte, endByte)
+        }
         val external = isExternalMediaUrl(directUrl)
         val isGoogleVideo = "googlevideo.com" in directUrl.lowercase()
         var currentBaseUrl = if (isGoogleVideo) youTubeClient.resolveCurrentUrl(directUrl) else directUrl

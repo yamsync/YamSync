@@ -106,23 +106,34 @@ fun SearchResultsList(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = if (searchSource == SearchSource.SOUNDCLOUD) {
-                        "В SoundCloud ничего не найдено"
-                    } else {
-                        "В Яндекс Музыке ничего не найдено"
+                    text = when (searchSource) {
+                        SearchSource.SOUNDCLOUD -> "В SoundCloud ничего не найдено"
+                        SearchSource.YOUTUBE -> "В YouTube Music ничего не найдено"
+                        SearchSource.YANDEX -> "В Яндекс Музыке ничего не найдено"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (searchSource == SearchSource.YANDEX && onSelectSearchSource != null) {
-                    FilledTonalButton(
-                        onClick = {
-                            dismissKeyboard()
-                            onSelectSearchSource(SearchSource.SOUNDCLOUD)
-                        },
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                    ) {
-                        Text("Искать в SoundCloud", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = {
+                                dismissKeyboard()
+                                onSelectSearchSource(SearchSource.SOUNDCLOUD)
+                            },
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Text("SoundCloud", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                dismissKeyboard()
+                                onSelectSearchSource(SearchSource.YOUTUBE)
+                            },
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Text("YouTube Music", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }

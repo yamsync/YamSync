@@ -648,6 +648,12 @@ fun App() {
                                         label = { Text("SoundCloud", maxLines = 1, softWrap = false) },
                                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                                     )
+                                    FilterChip(
+                                        selected = searchViewModel.searchSource == SearchSource.YOUTUBE,
+                                        onClick = { searchViewModel.selectSearchSource(SearchSource.YOUTUBE) },
+                                        label = { Text("YouTube Music", maxLines = 1, softWrap = false) },
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                    )
                                 }
                             }
 
