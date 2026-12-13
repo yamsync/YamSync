@@ -21,6 +21,7 @@ class YouTubeMusicClient(
 
     private data class PlayerClientProfile(
         val name: String,
+        val clientId: String,
         val version: String,
         val userAgent: String,
         val deviceMake: String? = null,
@@ -28,13 +29,20 @@ class YouTubeMusicClient(
         val osName: String? = null,
         val osVersion: String? = null,
         val androidSdkVersion: Int? = null,
+        val embedUrl: String? = null,
     )
+
+    private var cachedVisitorData: String? = null
+    private val urlUserAgents = mutableMapOf<String, String>()
+
+    fun userAgentForUrl(url: String): String = urlUserAgents[url] ?: CDN_USER_AGENT
 
     private val playerProfiles = listOf(
         PlayerClientProfile(
             name = "ANDROID_VR",
-            version = "1.61.48",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            clientId = "28",
+            version = "1.71.26",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             deviceMake = "Oculus",
             deviceModel = "Quest 3",
             osName = "Android",
@@ -42,21 +50,41 @@ class YouTubeMusicClient(
             androidSdkVersion = 32,
         ),
         PlayerClientProfile(
+            name = "ANDROID_VR",
+            clientId = "28",
+            version = "1.65.10",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            deviceMake = "Oculus",
+            deviceModel = "Quest 3",
+            osName = "Android",
+            osVersion = "12L",
+            androidSdkVersion = 32,
+        ),
+        PlayerClientProfile(
+            name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientId = "85",
+            version = "2.0",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            embedUrl = "https://www.youtube.com/",
+        ),
+        PlayerClientProfile(
+            name = "ANDROID_MUSIC",
+            clientId = "21",
+            version = "8.10.52",
+            userAgent = "com.google.android.apps.youtube.music/8.10.52 (Linux; U; Android 14) gzip",
+            osName = "Android",
+            osVersion = "14",
+            androidSdkVersion = 34,
+        ),
+        PlayerClientProfile(
             name = "IOS",
+            clientId = "5",
             version = "20.10.4",
             userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             deviceMake = "Apple",
             deviceModel = "iPhone16,2",
             osName = "iPhone",
             osVersion = "18.3.2.22D82",
-        ),
-        PlayerClientProfile(
-            name = "ANDROID_MUSIC",
-            version = "8.10.52",
-            userAgent = "com.google.android.apps.youtube.music/8.10.52 (Linux; U; Android 14) gzip",
-            osName = "Android",
-            osVersion = "14",
-            androidSdkVersion = 34,
         ),
     )
 
@@ -94,6 +122,10 @@ class YouTubeMusicClient(
 
     fun parseSearchResponse(rawJson: String, limit: Int = 25): List<TrackInfo> {
         val root = json.parseToJsonElement(rawJson).jsonObject
+        root["responseContext"]?.jsonObject
+            ?.get("visitorData")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?.let { cachedVisitorData = it }
         val tabs = root["contents"]?.jsonObject
             ?.get("tabbedSearchResultsRenderer")?.jsonObject
             ?.get("tabs")?.jsonArray
@@ -307,6 +339,7 @@ class YouTubeMusicClient(
 
     suspend fun getTrackStreamMeta(videoId: String): TrackStreamMeta {
         var lastError: String? = null
+        val visitorData = cachedVisitorData
 
         for (profile in playerProfiles) {
             try {
@@ -317,11 +350,17 @@ class YouTubeMusicClient(
                             put("clientVersion", profile.version)
                             put("hl", "ru")
                             put("gl", "US")
+                            visitorData?.let { put("visitorData", it) }
                             profile.deviceMake?.let { put("deviceMake", it) }
                             profile.deviceModel?.let { put("deviceModel", it) }
                             profile.osName?.let { put("osName", it) }
                             profile.osVersion?.let { put("osVersion", it) }
                             profile.androidSdkVersion?.let { put("androidSdkVersion", it) }
+                        }
+                        profile.embedUrl?.let { embed ->
+                            putJsonObject("thirdParty") {
+                                put("embedUrl", embed)
+                            }
                         }
                     }
                     put("videoId", videoId)
@@ -332,36 +371,67 @@ class YouTubeMusicClient(
                 val response = getHttpClient().post(PLAYER_URL) {
                     contentType(ContentType.Application.Json)
                     header(HttpHeaders.UserAgent, profile.userAgent)
+                    header("X-YouTube-Client-Name", profile.clientId)
+                    header("X-YouTube-Client-Version", profile.version)
+                    visitorData?.let { header("X-Goog-Visitor-Id", it) }
                     setBody(payload.toString())
                 }
 
                 if (!response.status.isSuccess()) {
-                    lastError = "${profile.name}: HTTP ${response.status.value}"
+                    lastError = "${profile.name}/${profile.version}: HTTP ${response.status.value}"
+                    CoreLogger.w("YouTubeMusicClient", "Профиль $lastError для $videoId")
                     continue
                 }
 
                 val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+                root["responseContext"]?.jsonObject
+                    ?.get("visitorData")?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { cachedVisitorData = it }
+
                 val status = root["playabilityStatus"]?.jsonObject?.get("status")?.jsonPrimitive?.contentOrNull
                 if (status != null && status != "OK") {
                     val reason = root["playabilityStatus"]?.jsonObject?.get("reason")?.jsonPrimitive?.contentOrNull
-                    lastError = "${profile.name}: $status${reason?.let { " ($it)" }.orEmpty()}"
+                    lastError = "${profile.name}/${profile.version}: $status${reason?.let { " ($it)" }.orEmpty()}"
+                    CoreLogger.w("YouTubeMusicClient", "Профиль отклонён ($lastError) для $videoId")
                     continue
                 }
 
-                val formats = root["streamingData"]?.jsonObject?.get("adaptiveFormats")?.jsonArray ?: continue
-                val selected = selectBestAudioFormat(formats) ?: continue
+                val formats = root["streamingData"]?.jsonObject?.get("adaptiveFormats")?.jsonArray
+                if (formats == null) {
+                    lastError = "${profile.name}/${profile.version}: нет adaptiveFormats"
+                    CoreLogger.w("YouTubeMusicClient", "Профиль без adaptiveFormats ($lastError) для $videoId")
+                    continue
+                }
+                val selected = selectBestAudioFormat(formats)
+                if (selected == null) {
+                    lastError = "${profile.name}/${profile.version}: нет прямых аудиопотоков"
+                    CoreLogger.w("YouTubeMusicClient", "Профиль без прямого url ($lastError) для $videoId")
+                    continue
+                }
 
                 val totalSize = selected.contentLength.takeIf { it > 0L }
                     ?: probeContentLength(selected.url, profile.userAgent)
 
                 if (totalSize <= 0L) {
-                    lastError = "${profile.name}: неизвестный размер аудиопотока"
+                    lastError = "${profile.name}/${profile.version}: неизвестный размер аудиопотока"
+                    CoreLogger.w("YouTubeMusicClient", "Профиль ($lastError) для $videoId")
                     continue
                 }
 
+                // Some clients (notably IOS without PO token) return 200 for the first 1 MB and 403 past byte 1048576.
+                if (totalSize > ONE_MEGABYTE && !verifyStreamPastOneMb(selected.url, profile.userAgent)) {
+                    lastError = "${profile.name}/${profile.version}: HTTP 403 после 1 МБ"
+                    CoreLogger.w("YouTubeMusicClient", "Профиль $lastError для $videoId — пробуем следующий")
+                    continue
+                }
+
+                if (urlUserAgents.size >= 32) urlUserAgents.clear()
+                urlUserAgents[selected.url] = profile.userAgent
+
                 CoreLogger.i(
                     "YouTubeMusicClient",
-                    "Получен поток для $videoId через ${profile.name}: codec=${selected.codec}, bitrate=${selected.bitrateKbps}kbps, size=$totalSize"
+                    "Получен поток для $videoId через ${profile.name}/${profile.version}: codec=${selected.codec}, bitrate=${selected.bitrateKbps}kbps, size=$totalSize"
                 )
                 return TrackStreamMeta(
                     directUrl = selected.url,
@@ -373,12 +443,26 @@ class YouTubeMusicClient(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                lastError = "${profile.name}: ${e.message}"
+                lastError = "${profile.name}/${profile.version}: ${e.message}"
                 CoreLogger.w("YouTubeMusicClient", "Ошибка player API (${profile.name}) для $videoId: ${e.message}")
             }
         }
 
         throw Exception("Не удалось получить аудиопоток YouTube Music${lastError?.let { ": $it" }.orEmpty()}")
+    }
+
+    private suspend fun verifyStreamPastOneMb(url: String, userAgent: String): Boolean {
+        return try {
+            val probeUrl = appendRangeQuery(url, ONE_MEGABYTE, ONE_MEGABYTE + 63L)
+            val response = getHttpClient().get(probeUrl) {
+                header(HttpHeaders.UserAgent, userAgent)
+            }
+            response.status.isSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private data class SelectedAudioFormat(
@@ -442,7 +526,7 @@ class YouTubeMusicClient(
             val end = minOf(offset + DOWNLOAD_CHUNK_BYTES - 1L, total - 1L)
             val chunkUrl = appendRangeQuery(meta.directUrl, offset, end)
             val response = getHttpClient().get(chunkUrl) {
-                header(HttpHeaders.UserAgent, CDN_USER_AGENT)
+                header(HttpHeaders.UserAgent, userAgentForUrl(meta.directUrl))
             }
             if (!response.status.isSuccess()) {
                 throw Exception("Ошибка загрузки чанка YouTube: HTTP ${response.status.value}")
@@ -468,6 +552,7 @@ class YouTubeMusicClient(
     companion object {
         private const val SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
         private const val PLAYER_URL = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false"
+        private const val ONE_MEGABYTE = 1024L * 1024L
         private const val DOWNLOAD_CHUNK_BYTES = 1024 * 1024L
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"

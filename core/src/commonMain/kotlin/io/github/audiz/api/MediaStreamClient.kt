@@ -206,7 +206,7 @@ class MediaStreamClient(
                         header("Range", "bytes=$startByte-$endByte")
                     }
                     if (external) {
-                        header(HttpHeaders.UserAgent, YouTubeMusicClient.CDN_USER_AGENT)
+                        header(HttpHeaders.UserAgent, youTubeClient.userAgentForUrl(directUrl))
                     }
                 }
                 if (response.status.isSuccess()) {
