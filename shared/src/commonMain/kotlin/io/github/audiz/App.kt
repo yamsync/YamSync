@@ -712,7 +712,7 @@ fun App() {
                             .padding(horizontal = if (isMobileUi) 10.dp else 16.dp)
                             .padding(bottom = if (isMobileUi) 6.dp else 16.dp)
                     ) {
-                        io.github.audiz.support.StarSupportPrompt(
+                        io.github.audiz.ui.StarSupportPrompt(
                             manager = starPromptManager,
                             // Окна «Далее» и удаления трека из плеера подсказку не скрывают.
                             canShow = !nav.settingsExpanded &&
@@ -966,7 +966,15 @@ fun App() {
                 )
 
                 is AppDialog.UpNext -> UpNextDialog(
-                    viewModel = searchViewModel,
+                    state = searchViewModel.upNextState,
+                    currentTrackTitle = searchViewModel.playerTrackTitle,
+                    continuationTitle = searchViewModel.upNextContinuationTitle,
+                    hasPlaybackQueue = searchViewModel.hasPlaybackQueue,
+                    onMoveTo = { from, to -> searchViewModel.moveUpNextTo(from, to, refreshPreload = false) },
+                    onFinishReorder = searchViewModel::finishUpNextReorder,
+                    onMoveBy = searchViewModel::moveUpNext,
+                    onRemove = searchViewModel::removeFromUpNext,
+                    onClear = searchViewModel::clearUpNext,
                     onDismiss = {
                         dialog = null
                         if (current.openedFromPlayer) nav.updateMobilePlayerExpanded(true)
