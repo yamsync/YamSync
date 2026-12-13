@@ -885,6 +885,7 @@ fun App() {
                                 backHandlerEnabled = nav.isMobilePlayerExpanded,
                                 nextSwipe = nextSwipe,
                                 previousSwipe = previousSwipe,
+                                planSwipe = playback::planSwipe,
                                 onCommitSwipe = playback::commitSwipe,
                                 findSwipeCoverFile = playback::findSwipeCoverFile,
                             )

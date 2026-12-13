@@ -122,6 +122,7 @@ internal fun PlayerSeekBar(
     barHeight: Dp,
     touchTargetHeight: Dp,
     thumbSize: Dp = 0.dp,
+    interactive: Boolean = true,
 ) {
     ThinSlider(
         value = preview ?: state.progress,
@@ -134,6 +135,7 @@ internal fun PlayerSeekBar(
         barHeight = barHeight,
         touchTargetHeight = touchTargetHeight,
         thumbSize = thumbSize,
+        enabled = interactive,
     )
 }
 

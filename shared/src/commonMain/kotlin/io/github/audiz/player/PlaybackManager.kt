@@ -627,7 +627,12 @@ class PlaybackManager(
             0L
         }
         lastPrevClickTimestamp = 0L
-        coverUri = targetCoverUri ?: findTrackInfo(targetTrackId)?.coverUri
+        val cleanArtist = targetArtistName.trim()
+        val cleanTitle = targetTrackTitle.trim()
+        val targetInfo = findTrackInfo(targetTrackId)
+        val resolvedAlbumId = targetAlbumId ?: targetInfo?.albums?.firstOrNull()?.id
+        val knownDuration = targetInfo?.durationMs?.takeIf { it > 0 } ?: 0L
+        coverUri = targetCoverUri ?: targetInfo?.coverUri
         if (isManualSelection) {
             val currentId = trackId
             if (currentId != null && currentId != targetTrackId) {
@@ -635,6 +640,13 @@ class PlaybackManager(
                 queueManager.clearForwardHistory()
             }
         }
+        // Обновляем отображаемый трек сразу, чтобы быстрые свайпы и клики планировались уже от него, не дожидаясь IO.
+        trackId = targetTrackId
+        albumId = resolvedAlbumId
+        trackTitle = cleanTitle
+        artistName = cleanArtist
+        positionMs = 0L
+        durationMs = knownDuration
 
         playTrackJob?.cancel()
         preloader.cancel()
@@ -644,14 +656,10 @@ class PlaybackManager(
 
         var thisJob: Job? = null
         thisJob = scope.launch {
-            val cleanArtist = targetArtistName.trim()
-            val cleanTitle = targetTrackTitle.trim()
             val musicStoragePath = localTrackResolver.getMusicStoragePath()
             val selectedQuality = getSelectedQuality()
             var isStreamingStarted = false
             try {
-                val resolvedAlbumId = targetAlbumId ?: findTrackInfo(targetTrackId)?.albums?.firstOrNull()?.id
-
                 val preloaded = preloadedAudio
                 val existingFilePath = withContext(DispatcherIO) {
                     preloaded?.filePath?.takeIf {
@@ -1285,15 +1293,22 @@ class PlaybackManager(
     }
 
     internal fun commitSwipe(plan: PlayerSwipePlan): Boolean {
-        if (isNextLoading || isPrevLoading || isPlayLoading || planSwipe(plan.previous) != plan) return false
+        if (trackId != plan.currentId) return false
+        val currentPlan = planSwipe(plan.previous) ?: return false
+        val target = when {
+            currentPlan == plan -> plan.target
+            // Фоновая догрузка Волны может обновить хвост очереди во время 180ms слайда — не откатываем свайп.
+            plan.target is NavigationTarget.Wave && currentPlan.target is NavigationTarget.Wave -> currentPlan.target
+            else -> return false
+        }
         lastPrevClickTimestamp = 0L
         return try {
             if (plan.previous) {
                 setLoadingFor(TrackPlaySource.PREV)
-                playPreviousTarget(navigator.resolvePrevious(plan.currentId, plan.target), TrackPlaySource.PREV)
+                playPreviousTarget(navigator.resolvePrevious(plan.currentId, target), TrackPlaySource.PREV)
             } else {
                 setLoadingFor(TrackPlaySource.NEXT)
-                playNextTarget(navigator.resolveNext(plan.currentId, plan.target), TrackPlaySource.NEXT, 0L)
+                playNextTarget(navigator.resolveNext(plan.currentId, target), TrackPlaySource.NEXT, 0L)
             }
             true
         } catch (error: CancellationException) {
