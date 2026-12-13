@@ -56,11 +56,25 @@ class PlaybackManager(
     private val onError: (String) -> Unit = {},
     private val onTrackMetadataChanged: ((FullTrackInfo) -> Unit)? = null,
     private val onPlaybackConfirmed: ((String) -> Unit)? = null,
+    private val onPlaybackOutcome: ((trackId: String, listenedMs: Long, durationMs: Long, completed: Boolean) -> Unit)? = null,
 ) {
     private val streamReadFailureEvents = Channel<String>(Channel.CONFLATED)
     internal val streamReadFailures = streamReadFailureEvents.receiveAsFlow()
     private var lastStreamWarningTrackId: String? = null
     private var lastStreamWarningAt: TimeMark? = null
+    private var confirmedPlayTrackId: String? = null
+    private var confirmedMaxPosMs: Long = 0L
+    private var confirmedPlayDurationMs: Long = 0L
+
+    private fun flushPlaybackOutcome(completed: Boolean) {
+        val finishedId = confirmedPlayTrackId ?: return
+        confirmedPlayTrackId = null
+        val listened = confirmedMaxPosMs.coerceAtLeast(positionMs)
+        val total = confirmedPlayDurationMs.coerceAtLeast(durationMs)
+        confirmedMaxPosMs = 0L
+        confirmedPlayDurationMs = 0L
+        onPlaybackOutcome?.invoke(finishedId, listened, total, completed)
+    }
 
     val upNextQueue = UpNextQueue()
     private var restoringUpNext = false
@@ -141,6 +155,9 @@ class PlaybackManager(
      * [finished] = false означает, что трек не доигран (ошибка), и о завершении Волне не сообщаем.
      */
     internal fun advanceAfterTrackEnd(prevId: String? = trackId, crossfadeMs: Long, finished: Boolean = true) {
+        if (prevId != null && prevId == confirmedPlayTrackId) {
+            flushPlaybackOutcome(completed = finished)
+        }
         val bridge = waveBridge
         if (bridge?.isWaveMode == true && !navigator.hasUpNextTransition) {
             bridge.onWaveTrackFinished(crossfadeMs)
@@ -327,7 +344,15 @@ class PlaybackManager(
         audioPlayer.setOnPlaybackStartedListener {
             val startedId = trackId
             scope.launch {
-                startedId?.let { onPlaybackConfirmed?.invoke(it) }
+                if (startedId != null) {
+                    if (confirmedPlayTrackId != null && confirmedPlayTrackId != startedId) {
+                        flushPlaybackOutcome(completed = false)
+                    }
+                    confirmedPlayTrackId = startedId
+                    confirmedMaxPosMs = positionMs
+                    confirmedPlayDurationMs = durationMs
+                    onPlaybackConfirmed?.invoke(startedId)
+                }
                 transitionLead.onPlaybackStarted()
                 isNextLoading = false
                 isPrevLoading = false
@@ -443,6 +468,7 @@ class PlaybackManager(
         wasInterruptedBySystem = false
         hasTriggeredAutoAdvance = false
         lastPrevClickTimestamp = 0L
+        flushPlaybackOutcome(completed = false)
         playTrackJob?.cancel()
         playTrackJob = null
         isNextLoading = false
@@ -1038,6 +1064,10 @@ class PlaybackManager(
                     systemMediaControls.updatePlaybackState(true, false, positionMs)
 
                     val totalDur = if (durationMs > 0) durationMs else audioDur
+                    if (trackId != null && trackId == confirmedPlayTrackId) {
+                        if (positionMs > confirmedMaxPosMs) confirmedMaxPosMs = positionMs
+                        if (totalDur > confirmedPlayDurationMs) confirmedPlayDurationMs = totalDur
+                    }
                     val playedSinceStartMs = currentTimeMillis() - trackStartSystemTime
 
                     // Сбрасываем флаг автоперехода только когда новый трек уверенно заиграл (> 2.5 сек)

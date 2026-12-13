@@ -682,10 +682,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         },
         isRecentRepeat = { track ->
             val limit = waveLoopHistoryLimit
-            waveLoopProtectionEnabled && (
-                recentPlaybackHistory.wasPlayedRecently(track.id, limit) ||
-                    track.realId?.let { recentPlaybackHistory.wasPlayedRecently(it, limit) } == true
-            )
+            waveLoopProtectionEnabled && recentPlaybackHistory.wasTrackPlayedRecently(track, limit)
         },
         awaitRecentHistory = {
             waveLoopSettingLoaded.await()
@@ -777,7 +774,25 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getSelectedQuality = { settingsManager.selectedQuality },
         isRecordToDisk = { downloadManager.isRecordToDiskActive },
         onTrackSavedToDisk = { downloadManager.incrementDownloadVersion() },
-        onPlaybackConfirmed = { trackId -> recentPlaybackHistory.record(trackId) },
+        onPlaybackConfirmed = { trackId ->
+            val info = playbackManager.findTrackInfo(trackId)
+            val resolvedCover = info?.coverUri?.takeIf { it.isNotBlank() }
+                ?: playerCoverUri?.takeIf { it.isNotBlank() }
+            recentPlaybackHistory.record(
+                trackId = trackId,
+                track = info,
+                title = playerTrackTitle,
+                artist = playerArtistName,
+                coverUri = resolvedCover,
+                durationMs = playerDurationMs,
+            )
+            if (!resolvedCover.isNullOrBlank()) {
+                latestHistoryCoverUri = resolvedCover
+            }
+        },
+        onPlaybackOutcome = { trackId, listenedMs, durationMs, completed ->
+            recentPlaybackHistory.recordOutcome(trackId, listenedMs, durationMs, completed)
+        },
         onTrackStarted = { trackId, title, artist, cover, isWave, source ->
             if (source == TrackPlaySource.NEXT && isTracksListVisible && !isPreviewingTrackList) {
                 requestScrollToPlayingTrack(trackId)
@@ -840,7 +855,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                     errorMessage = it
                     if (it != null) queueScrollRequest = null
                 }
-            }
+            },
+            getLocalHistoryTracks = {
+                recentPlaybackHistory.awaitLoaded()
+                recentPlaybackHistory.toUniqueTracksNewestFirst()
+            },
+            getAccessToken = { settingsManager.currentAccessToken },
         )
         return coordinator
     }
@@ -1588,8 +1608,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         private set
 
     fun refreshLatestHistoryCover() {
-        if (currentAccessToken.isBlank()) return
         launchSafe {
+            recentPlaybackHistory.awaitLoaded()
+            val localCover = recentPlaybackHistory.latestCoverUri()
+            if (!localCover.isNullOrBlank()) {
+                latestHistoryCoverUri = localCover
+            }
+            if (currentAccessToken.isBlank()) return@launchSafe
             val cover = withContext(DispatcherIO) {
                 try {
                     repository.getLatestHistoryCoverUri()
@@ -1599,7 +1624,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                     null
                 }
             }
-            if (!cover.isNullOrBlank()) {
+            if (!cover.isNullOrBlank() && latestHistoryCoverUri.isNullOrBlank()) {
                 latestHistoryCoverUri = cover
             }
         }

@@ -44,7 +44,9 @@ class TrackListCoordinator(
     ) -> Unit,
     private val onSetTracksListVisible: (Boolean) -> Unit,
     private val onLoadingChanged: (Boolean) -> Unit,
-    private val onError: (String?) -> Unit
+    private val onError: (String?) -> Unit,
+    private val getLocalHistoryTracks: suspend () -> List<FullTrackInfo> = { emptyList() },
+    private val getAccessToken: () -> String = { "" },
 ) {
     private val coordinatorScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
 
@@ -807,12 +809,27 @@ class TrackListCoordinator(
         startPagination(
             title = "История прослушиваний",
             cacheKey = "history",
-            restoreTrackId = restoreTrackId
-        ) {
-            withContext(DispatcherIO) {
-                repository.getHistoryTrackIds()
+            restoreTrackId = restoreTrackId,
+            fetchIdsAndTracksBlock = {
+                val localTracks = getLocalHistoryTracks()
+                val yandexIds = if (getAccessToken().isNotBlank()) {
+                    try {
+                        withContext(DispatcherIO) {
+                            repository.getHistoryTrackIds()
+                        }
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+                val localIdSet = localTracks.mapTo(HashSet(localTracks.size * 2)) { normalizeCanonicalTrackId(it.id) }
+                val extraYandexIds = yandexIds.filter { normalizeCanonicalTrackId(it) !in localIdSet }
+                val mergedIds = localTracks.map { it.id } + extraYandexIds
+                mergedIds to localTracks
             }
-        }
+        )
     }
 
     fun openLocalPlaylist(
