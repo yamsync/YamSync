@@ -69,6 +69,7 @@ internal enum class SettingsBlock {
     HomeBackgrounds,
     HomeSections,
     HomeFreshSource,
+    Proxy,
     AiFilter;
 
     @Composable
@@ -102,6 +103,7 @@ internal enum class SettingsBlock {
             HomeBackgrounds -> HomeBackgroundsSettings(state, actions)
             HomeSections -> HomeSectionsSettings(state, actions)
             HomeFreshSource -> HomeFreshSourceSettings(state, actions)
+            Proxy -> ProxyNetworkSettings(state, actions)
         }
     }
 }

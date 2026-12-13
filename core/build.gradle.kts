@@ -106,6 +106,15 @@ kotlin {
             }
         }
 
+        val jvmAndAndroidMain by creating {
+            dependsOn(commonMain.get())
+            dependencies {
+                implementation("io.ktor:ktor-client-okhttp:3.0.0")
+            }
+        }
+        jvmMain.get().dependsOn(jvmAndAndroidMain)
+        androidMain.get().dependsOn(jvmAndAndroidMain)
+
         jvmMain.dependencies {
             implementation("io.ktor:ktor-client-cio:3.0.0")
             implementation("net.java.dev.jna:jna:5.16.0")
@@ -113,7 +122,6 @@ kotlin {
 
         val androidMain by getting {
             dependencies {
-                implementation("io.ktor:ktor-client-okhttp:3.0.0")
                 implementation("net.java.dev.jna:jna:5.16.0")
             }
         }
