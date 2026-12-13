@@ -9,6 +9,8 @@ import io.github.audiz.api.MusicRepository
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.download.DownloadManager
 import io.github.audiz.download.TrackDownloadOutcome
+import io.github.audiz.external.isExternalTrackId
+import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.localFileExists
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LocalPlaylist
@@ -169,7 +171,7 @@ internal class PlaylistDownloader(
                 for (raw in rawTrackIds) {
                     val trimmed = raw.trim()
                     if (trimmed.isBlank()) continue
-                    val baseId = trimmed.removePrefix("local:").substringBefore(":")
+                    val baseId = normalizeCanonicalTrackId(trimmed)
                     if (seenTrackIds.add(baseId)) {
                         cleanTrackIdList.add(trimmed)
                     }
@@ -190,9 +192,9 @@ internal class PlaylistDownloader(
 
                 val knownTracksMap = mutableMapOf<String, FullTrackInfo>()
                 for (track in knownTracks) {
-                    val baseId = track.id.removePrefix("local:").substringBefore(":")
-                    if (!knownTracksMap.containsKey(baseId)) knownTracksMap[baseId] = track
-                    track.realId?.removePrefix("local:")?.substringBefore(":")?.let { realBase ->
+                    val baseId = normalizeCanonicalTrackId(track.id)
+                    if (baseId.isNotEmpty() && !knownTracksMap.containsKey(baseId)) knownTracksMap[baseId] = track
+                    track.realId?.let(::normalizeCanonicalTrackId)?.takeIf { it.isNotEmpty() }?.let { realBase ->
                         if (!knownTracksMap.containsKey(realBase)) knownTracksMap[realBase] = track
                     }
                 }
@@ -228,7 +230,8 @@ internal class PlaylistDownloader(
                     try {
                         val missingDetailIds = chunk.filter { rawId ->
                             !rawId.startsWith("local:") &&
-                                !knownTracksMap.containsKey(rawId.substringBefore(":"))
+                                !isExternalTrackId(rawId) &&
+                                !knownTracksMap.containsKey(normalizeCanonicalTrackId(rawId))
                         }
                         if (missingDetailIds.isNotEmpty()) {
                             for (attempt in 1..2) {
@@ -237,9 +240,11 @@ internal class PlaylistDownloader(
                                         repository.getTracksDetails(missingDetailIds)
                                     }
                                     for (track in detailsResp.result) {
-                                        val baseId = track.id.substringBefore(":")
+                                        val baseId = normalizeCanonicalTrackId(track.id)
                                         knownTracksMap[baseId] = track
-                                        track.realId?.substringBefore(":")?.let { knownTracksMap[it] = track }
+                                        track.realId?.let(::normalizeCanonicalTrackId)?.takeIf { it.isNotEmpty() }?.let {
+                                            knownTracksMap[it] = track
+                                        }
                                         registerUnversionedKey(track)
                                     }
                                     detailsFetchError = null
@@ -258,7 +263,7 @@ internal class PlaylistDownloader(
 
                         for ((chunkIndex, rawId) in chunk.withIndex()) {
                             ensureActive()
-                            val baseId = rawId.removePrefix("local:").substringBefore(":")
+                            val baseId = normalizeCanonicalTrackId(rawId)
                             val track = knownTracksMap[baseId]
 
                             if (rawId.startsWith("local:")) {
@@ -371,12 +376,19 @@ internal class PlaylistDownloader(
                         }
 
                         if (pendingToDownload.isNotEmpty()) {
-                            val batchInfoMap = withContext(DispatcherIO) {
-                                downloadManager.getBatchTrackDownloadInfo(pendingToDownload.map { it.rawId })
+                            val batchEligibleIds = pendingToDownload
+                                .map { it.rawId }
+                                .filter { !isExternalTrackId(it) && !it.startsWith("local:") }
+                            val batchInfoMap = if (batchEligibleIds.isNotEmpty()) {
+                                withContext(DispatcherIO) {
+                                    downloadManager.getBatchTrackDownloadInfo(batchEligibleIds)
+                                }
+                            } else {
+                                emptyMap()
                             }
                             for ((chunkIndex, rawId, track, needsIdSuffix) in pendingToDownload) {
                                 ensureActive()
-                                val baseId = rawId.substringBefore(":")
+                                val baseId = normalizeCanonicalTrackId(rawId)
                                 val artist = track.artists.firstOrNull()?.name ?: "Unknown Artist"
                                 val displayTitle = LocalTrackResolver.formatTrackTitle(track.title, track.version)
                                 activeDownloadProgress = activeDownloadProgress?.copy(

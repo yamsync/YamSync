@@ -334,4 +334,48 @@ class PlaylistDownloadSyncTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun preservesMultipleExternalTracksWithoutPrefixCollision() = runBlocking {
+        val (tempDir, dm, pm) = createFixture()
+        try {
+            val ytDir = File(tempDir, "YouTube/Band").apply { mkdirs() }
+            val tracks = (1..38).map { index ->
+                val title = "Track $index"
+                File(ytDir, "Band — $title.m4a").writeBytes("audio_$index".toByteArray())
+                FullTrackInfo(
+                    id = "yt:vid_$index",
+                    title = title,
+                    artists = listOf(FullArtistInfo(0L, "Band")),
+                )
+            }
+            dm.localTrackResolver.invalidateCache()
+
+            pm.downloadTrackListToLocal(
+                title = "YouTube Band",
+                trackIds = tracks.map { it.id },
+                knownTracks = tracks,
+                sourceKey = "yt_artist_band",
+            )
+            waitForDownloadFinish(pm)
+
+            assertEquals(1, pm.localPlaylists.size)
+            assertEquals(38, pm.localPlaylists.first().trackPaths.size)
+            assertEquals(38, pm.localPlaylists.first().trackPaths.distinct().size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun normalizeCanonicalTrackIdPreservesPrefixes() {
+        assertEquals("12345", io.github.audiz.external.normalizeCanonicalTrackId("12345:6789"))
+        assertEquals("yt:abc123", io.github.audiz.external.normalizeCanonicalTrackId("yt:abc123"))
+        assertEquals("yt:abc123", io.github.audiz.external.normalizeCanonicalTrackId("yt:abc123:0"))
+        assertEquals("sc:987654", io.github.audiz.external.normalizeCanonicalTrackId("sc:987654"))
+        assertEquals(
+            "local:C:\\Music\\song.mp3",
+            io.github.audiz.external.normalizeCanonicalTrackId("local:C:\\Music\\song.mp3"),
+        )
+    }
 }

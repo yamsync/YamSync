@@ -10,6 +10,11 @@ import io.github.audiz.clearPlaylistsCache
 import io.github.audiz.copyFileToDirectPath
 import io.github.audiz.copyFileToFolder
 import io.github.audiz.deleteTrackFile
+import io.github.audiz.external.extractSoundCloudTrackId
+import io.github.audiz.external.extractYouTubeVideoId
+import io.github.audiz.external.isExternalTrackId
+import io.github.audiz.external.isSoundCloudTrackId
+import io.github.audiz.external.isYouTubeTrackId
 import io.github.audiz.loadAppConfig
 import io.github.audiz.localFileExists
 import io.github.audiz.player.LocalTrackResolver
@@ -415,10 +420,14 @@ class DownloadManager(
 
         val cleanArtist = artistName.trim()
         val displayTitle = LocalTrackResolver.formatTrackTitle(trackTitle, version)
-        val cleanNumericId = trackId.trim().removePrefix("local:").substringBefore(":")
-            .takeIf { it.isNotBlank() && it.all(Char::isDigit) }
-        val fileTitle = if (appendTrackIdSuffix && cleanNumericId != null) {
-            "$displayTitle [$cleanNumericId]"
+        val suffixId = when {
+            isYouTubeTrackId(trackId) -> extractYouTubeVideoId(trackId)
+            isSoundCloudTrackId(trackId) -> extractSoundCloudTrackId(trackId)
+            else -> trackId.trim().removePrefix("local:").substringBefore(":")
+                .takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+        }
+        val fileTitle = if (appendTrackIdSuffix && !suffixId.isNullOrBlank()) {
+            "$displayTitle [$suffixId]"
         } else {
             displayTitle
         }
@@ -737,7 +746,7 @@ class DownloadManager(
             effectiveCoverUri = getPlayingTrackCoverUrl?.invoke()
         }
 
-        if (effectiveCoverUri == null && !isLocalTrackId(trackId)) {
+        if (effectiveCoverUri == null && !isLocalTrackId(trackId) && !isExternalTrackId(trackId)) {
             try {
                 val details = repository.getTracksDetails(listOf(trackId))
                 val fetched = details.result.firstOrNull()

@@ -35,6 +35,28 @@ fun extractYouTubeBrowseId(browseUuid: String?): String? =
 fun extractSoundCloudTrackId(trackId: String?): String? =
     if (isSoundCloudTrackId(trackId)) trackId!!.removePrefix(SOUNDCLOUD_TRACK_PREFIX) else null
 
+/**
+ * Приводит идентификатор трека к каноническому ключу без потери префиксов `yt:`/`sc:` и локальных путей.
+ */
+fun normalizeCanonicalTrackId(trackId: String): String {
+    val trimmed = trackId.trim()
+    if (trimmed.isBlank()) return ""
+    if (trimmed.startsWith("local:") || trimmed.contains('/') || trimmed.contains('\\')) {
+        return "local:${trimmed.removePrefix("local:")}"
+    }
+    return when {
+        isYouTubeTrackId(trimmed) -> {
+            val videoId = trimmed.removePrefix(YOUTUBE_TRACK_PREFIX).substringBefore(":")
+            "$YOUTUBE_TRACK_PREFIX$videoId"
+        }
+        isSoundCloudTrackId(trimmed) -> {
+            val scId = trimmed.removePrefix(SOUNDCLOUD_TRACK_PREFIX).substringBefore(":")
+            "$SOUNDCLOUD_TRACK_PREFIX$scId"
+        }
+        else -> trimmed.substringBefore(":")
+    }
+}
+
 fun makeYouTubeTrackId(videoId: String): String = "$YOUTUBE_TRACK_PREFIX$videoId"
 
 fun makeYouTubeArtistId(browseId: String): String = "$YOUTUBE_ARTIST_PREFIX$browseId"
