@@ -118,15 +118,16 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
-    var searchQuery by mutableStateOf("")
-    var activeSearchQuery by mutableStateOf<String?>(null)
-        private set
-    private var searchJob: Job? = null
+    var searchQuery: String
+        get() = searchCoordinator.searchQuery
+        set(value) { searchCoordinator.searchQuery = value }
+    val activeSearchQuery: String?
+        get() = searchCoordinator.activeSearchQuery
     var isLoading by mutableStateOf(false)
         private set
     var errorMessage by mutableStateOf<String?>(null)
-    var searchResult by mutableStateOf<SearchResults?>(null)
-        private set
+    val searchResult: SearchResults?
+        get() = searchCoordinator.searchResult
 
     val loadedTracks: androidx.compose.runtime.snapshots.SnapshotStateList<FullTrackInfo>
         get() = trackListCoordinator.loadedTracks
@@ -1596,106 +1597,31 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
-    private var cachedLocalTracks: List<FullTrackInfo> = emptyList()
-    private var cachedLocalTracksKey: String = ""
-    private var cachedLocalTracksVersion: Long = -1L
-    private val localTracksLock = Any()
-
-    fun getCachedLocalTracks(): List<FullTrackInfo> {
-        val storagePath = settingsManager.musicStoragePath.trim()
-        val sourcesSnapshot = localMediaManager.customSources.toList()
-        val currentVersion = LocalTrackResolver.globalCacheVersion
-        val currentKey = buildString {
-            append(storagePath).append(";")
-            for (src in sourcesSnapshot) {
-                append(src.id).append(":").append(src.path).append(";")
-            }
-        }
-
-        synchronized(localTracksLock) {
-            if (cachedLocalTracksVersion == currentVersion && cachedLocalTracksKey == currentKey && cachedLocalTracks.isNotEmpty()) {
-                return cachedLocalTracks
-            }
-
-            val allTracks = mutableListOf<FullTrackInfo>()
-            val scannedFolders = mutableSetOf<String>()
-
-            for (src in sourcesSnapshot) {
-                try {
-                    when (src.type) {
-                        LocalSourceType.FOLDER -> {
-                            val cleanPath = src.path.trim().replace('\\', '/')
-                            if (cleanPath.isNotBlank() && scannedFolders.add(cleanPath)) {
-                                allTracks.addAll(scanDownloadedTracks(cleanPath))
-                            }
-                        }
-                        LocalSourceType.SINGLE_FILE,
-                        LocalSourceType.PLAYLIST_FILE -> {
-                            allTracks.addAll(localMediaManager.getTracksForSource(src))
-                        }
-                    }
-                } catch (e: Exception) {
-                    AppLogger.e("SearchViewModel", "Ошибка сканирования источника '${src.name}': ${e.message}")
-                }
-            }
-
-            val cleanStorage = storagePath.replace('\\', '/')
-            if (cleanStorage.isNotBlank()) {
-                val alreadyCovered = scannedFolders.any { folder ->
-                    cleanStorage == folder || cleanStorage.startsWith(folder.trimEnd('/') + "/")
-                }
-                if (!alreadyCovered && scannedFolders.add(cleanStorage)) {
-                    try {
-                        allTracks.addAll(scanDownloadedTracks(cleanStorage))
-                    } catch (e: Exception) {
-                        AppLogger.e("SearchViewModel", "Ошибка сканирования storagePath: ${e.message}")
-                    }
-                }
-            }
-
-            val deduplicated = allTracks.distinctBy { it.realId ?: it.id }
-            cachedLocalTracks = deduplicated
-            cachedLocalTracksKey = currentKey
-            cachedLocalTracksVersion = currentVersion
-            return deduplicated
-        }
+    private val searchCoordinator: io.github.audiz.search.SearchCoordinator by lazy {
+        io.github.audiz.search.SearchCoordinator(
+            repository = repository,
+            localMediaManager = localMediaManager,
+            launchSafe = ::launchSafe,
+            getMusicStoragePath = { settingsManager.musicStoragePath },
+            getAccessToken = { currentAccessToken },
+            getLocalPlaylistsSnapshot = { localPlaylists.toList() },
+            getUserPlaylistsSnapshot = { userPlaylists.toList() },
+            getUserPlaylistTrackIdsSnapshot = { userPlaylistsTrackIds.toMap() },
+            onPlayExternalTrackId = ::playTrackByExternalId,
+            onError = { errorMessage = it },
+            onSearchCleared = {
+                if (!trackListNavigation.isPreview) currentOpenUserPlaylist = null
+            },
+        )
     }
 
-    fun getSearchSuggestions(query: String): Flow<List<SearchSuggestion>> {
-        val localPlaylistsSnapshot = localPlaylists.toList()
-        val userPlaylistsSnapshot = userPlaylists.toList()
-        val userPlaylistTrackIdsSnapshot = userPlaylistsTrackIds.toMap()
-        return flow {
-            val text = query.trim()
-            if (text.isEmpty() || DeepLinkHandler.extractTrackId(text) != null) return@flow
+    fun getCachedLocalTracks(): List<FullTrackInfo> = searchCoordinator.getCachedLocalTracks()
 
-            val playlistIndex = PlaylistTrackIndex(
-                localPlaylists = localPlaylistsSnapshot,
-                userPlaylists = userPlaylistsSnapshot,
-                userPlaylistsTrackIds = userPlaylistTrackIdsSnapshot,
-            )
-
-            val localSuggestions = buildSearchSuggestions(text, emptyList(), getCachedLocalTracks(), playlistIndex)
-            emit(localSuggestions)
-
-            if (currentAccessToken.isNotBlank()) {
-                val onlineResults = try {
-                    repository.searchSuggestions(text).items
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    return@flow
-                }
-                if (onlineResults.isNotEmpty()) {
-                    val matchedLocalTracks = localSuggestions.mapNotNull { it.localTrack }
-                    emit(buildSearchSuggestions(text, onlineResults, matchedLocalTracks, playlistIndex))
-                }
-            }
-        }.flowOn(DispatcherIO)
-    }
+    fun getSearchSuggestions(query: String): Flow<List<SearchSuggestion>> =
+        searchCoordinator.getSearchSuggestions(query)
 
     fun selectSearchSuggestion(suggestion: SearchSuggestion) {
-        cancelSearch()
+        searchCoordinator.cancelSearch()
         searchQuery = suggestion.title
         val playlistRef = suggestion.playlist
         when {
@@ -1780,95 +1706,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         highlightTrack(track.id)
     }
 
-    fun performSearch() {
-        val query = searchQuery.trim()
-        if (query.isBlank() || query == activeSearchQuery) return
+    fun performSearch() = searchCoordinator.performSearch()
 
-        cancelSearch()
-        val linkTrackId = DeepLinkHandler.extractTrackId(query)
-        if (linkTrackId != null) {
-            playTrackByExternalId(linkTrackId)
-            return
-        }
-
-        searchResult = null
-        errorMessage = null
-        activeSearchQuery = query
-        searchJob = launchSafe {
-            try {
-                val localResults = withContext(DispatcherIO) {
-                    findMatchingLocalTracks(query).map { TypedResult("track", track = it.toTrackInfo()) }
-                }
-                if (localResults.isNotEmpty()) {
-                    searchResult = SearchResults(query = query, items = localResults)
-                }
-
-                if (currentAccessToken.isBlank()) {
-                    if (localResults.isEmpty()) errorMessage = "На устройстве ничего не найдено."
-                    return@launchSafe
-                }
-
-                val onlineResult = withContext(DispatcherIO) {
-                    try {
-                        repository.searchInstant(query)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-                if (onlineResult != null) {
-                    searchResult = SearchResults(
-                        query = query,
-                        items = localResults + onlineResult.items,
-                    )
-                } else if (localResults.isEmpty()) {
-                    errorMessage = "На устройстве ничего не найдено. Поиск в Яндекс Музыке недоступен."
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                errorMessage = e.message ?: e.toString()
-                AppLogger.e("SearchViewModel", "Ошибка поиска: ${e.message}")
-            } finally {
-                if (isActive) activeSearchQuery = null
-            }
-        }
-    }
-
-    private fun cancelSearch() {
-        activeSearchQuery = null
-        searchJob?.cancel()
-        searchJob = null
-    }
-
-    private fun findMatchingLocalTracks(query: String): List<FullTrackInfo> {
-        val text = query.trim()
-        if (text.isBlank()) return emptyList()
-        val queryWords = text.lowercase().split(" ", "-", "_").filter { it.isNotBlank() }
-        return getCachedLocalTracks().filter { t ->
-            val title = t.title.lowercase()
-            val artists = t.artists.joinToString(" ") { it.name }.lowercase()
-            val albums = t.albums.joinToString(" ") { it.title }.lowercase()
-            val fileName = (t.realId?.substringAfterLast('/') ?: "").lowercase()
-
-            title.contains(text, ignoreCase = true) ||
-            artists.contains(text, ignoreCase = true) ||
-            albums.contains(text, ignoreCase = true) ||
-            fileName.contains(text, ignoreCase = true) ||
-            (queryWords.size > 1 && queryWords.all { w ->
-                title.contains(w) || artists.contains(w) || fileName.contains(w) || albums.contains(w)
-            })
-        }
-    }
-
-    fun clearSearch() {
-        cancelSearch()
-        searchQuery = ""
-        searchResult = null
-        errorMessage = null
-        if (!trackListNavigation.isPreview) currentOpenUserPlaylist = null
-    }
+    fun clearSearch() = searchCoordinator.clearSearch()
 
     fun loadDownloadedTracksPlaylist(restoreTrackId: String? = null) {
         if (restoreTrackId == null) {
