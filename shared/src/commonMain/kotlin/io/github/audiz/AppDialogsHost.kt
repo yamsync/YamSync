@@ -308,12 +308,12 @@ internal fun AppDialogsHost(
             state = playerState,
             positionProvider = { searchViewModel.playerPositionMs },
             isTranslationEnabled = searchViewModel.isLyricsTranslationEnabled,
-            loadLyricsVariants = searchViewModel::loadTrackLyricsVariants,
-            translateLyrics = searchViewModel::translateTrackLyrics,
-            getSavedOffsetMs = searchViewModel::getLyricsOffsetMs,
-            onOffsetChange = searchViewModel::setLyricsOffsetMs,
-            getSavedVariantIndex = searchViewModel::getLyricsVariantIndex,
-            onVariantIndexChange = searchViewModel::setLyricsVariantIndex,
+            loadLyricsVariants = searchViewModel.trackDetailsCoordinator::loadTrackLyricsVariants,
+            translateLyrics = searchViewModel.trackDetailsCoordinator::translateTrackLyrics,
+            getSavedOffsetMs = searchViewModel.trackDetailsCoordinator::getLyricsOffsetMs,
+            onOffsetChange = searchViewModel.trackDetailsCoordinator::setLyricsOffsetMs,
+            getSavedVariantIndex = searchViewModel.trackDetailsCoordinator::getLyricsVariantIndex,
+            onVariantIndexChange = searchViewModel.trackDetailsCoordinator::setLyricsVariantIndex,
             onSeek = playerActions.onSeek,
             onPlayPause = playerActions.onPlayPause,
             onDismiss = { onDialogChange(null) },
@@ -321,7 +321,7 @@ internal fun AppDialogsHost(
 
         AppDialog.TrackInfo -> TrackInfoDialog(
             state = playerState,
-            loadTrackInfo = searchViewModel::loadTrackExtendedInfo,
+            loadTrackInfo = searchViewModel.trackDetailsCoordinator::loadTrackExtendedInfo,
             onOpenArtist = playerActions.onOpenArtist,
             onOpenAlbum = { albumId, albumTitle ->
                 if (!isLandscapeMobile) nav.updateMobilePlayerExpanded(false)
