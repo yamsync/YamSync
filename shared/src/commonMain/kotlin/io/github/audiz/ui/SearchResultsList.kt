@@ -109,30 +109,47 @@ fun SearchResultsList(
                     text = when (searchSource) {
                         SearchSource.SOUNDCLOUD -> "В SoundCloud ничего не найдено"
                         SearchSource.YOUTUBE -> "В YouTube Music ничего не найдено"
+                        SearchSource.LOCAL -> "На диске ничего не найдено"
                         SearchSource.YANDEX -> "В Яндекс Музыке ничего не найдено"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (searchSource == SearchSource.YANDEX && onSelectSearchSource != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         FilledTonalButton(
                             onClick = {
                                 dismissKeyboard()
                                 onSelectSearchSource(SearchSource.SOUNDCLOUD)
                             },
-                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
                         ) {
-                            Text("SoundCloud", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("SoundCloud", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         FilledTonalButton(
                             onClick = {
                                 dismissKeyboard()
                                 onSelectSearchSource(SearchSource.YOUTUBE)
                             },
-                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
                         ) {
-                            Text("YouTube Music", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("YouTube Music", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                dismissKeyboard()
+                                onSelectSearchSource(SearchSource.LOCAL)
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Text("На диске", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

@@ -31,6 +31,7 @@ enum class SearchSource {
     YANDEX,
     SOUNDCLOUD,
     YOUTUBE,
+    LOCAL,
 }
 
 class SearchCoordinator(
@@ -137,9 +138,14 @@ class SearchCoordinator(
         val userPlaylistsSnapshot = getUserPlaylistsSnapshot()
         val userPlaylistTrackIdsSnapshot = getUserPlaylistTrackIdsSnapshot()
         val accessToken = getAccessToken()
+        val targetSource = searchSource
         return flow {
             val text = query.trim()
             if (text.isEmpty() || DeepLinkHandler.extractTrackId(text) != null) return@flow
+            if (targetSource == SearchSource.SOUNDCLOUD || targetSource == SearchSource.YOUTUBE) {
+                emit(emptyList())
+                return@flow
+            }
 
             val playlistIndex = PlaylistTrackIndex(
                 localPlaylists = localPlaylistsSnapshot,
@@ -147,8 +153,10 @@ class SearchCoordinator(
                 userPlaylistsTrackIds = userPlaylistTrackIdsSnapshot,
             )
 
-            val localSuggestions = buildSearchSuggestions(text, emptyList(), getCachedLocalTracks(), playlistIndex)
-            emit(localSuggestions)
+            if (targetSource == SearchSource.LOCAL) {
+                emit(buildSearchSuggestions(text, emptyList(), getCachedLocalTracks(), playlistIndex))
+                return@flow
+            }
 
             if (accessToken.isNotBlank()) {
                 val onlineResults = try {
@@ -159,8 +167,7 @@ class SearchCoordinator(
                     return@flow
                 }
                 if (onlineResults.isNotEmpty()) {
-                    val matchedLocalTracks = localSuggestions.mapNotNull { it.localTrack }
-                    emit(buildSearchSuggestions(text, onlineResults, matchedLocalTracks, playlistIndex))
+                    emit(buildSearchSuggestions(text, onlineResults, emptyList(), playlistIndex))
                 }
             }
         }.flowOn(DispatcherIO)
@@ -183,61 +190,55 @@ class SearchCoordinator(
         activeSearchQuery = query
         searchJob = launchSafe {
             try {
-                val localResults = withContext(DispatcherIO) {
-                    findMatchingLocalTracks(query).map { TypedResult("track", track = it.toTrackInfo()) }
-                }
-                if (localResults.isNotEmpty()) {
-                    searchResult = SearchResults(query = query, items = localResults)
-                }
-
-                if (targetSource == SearchSource.SOUNDCLOUD) {
-                    val scTracks = withContext(DispatcherIO) {
-                        repository.searchSoundCloudTracks(query)
+                when (targetSource) {
+                    SearchSource.LOCAL -> {
+                        val localResults = withContext(DispatcherIO) {
+                            findMatchingLocalTracks(query).map { TypedResult("track", track = it.toTrackInfo()) }
+                        }
+                        searchResult = SearchResults(query = query, items = localResults)
                     }
-                    val scItems = scTracks.map { TypedResult("track", track = it) }
-                    searchResult = SearchResults(
-                        query = query,
-                        items = localResults + scItems,
-                    )
-                    return@launchSafe
-                }
-
-                if (targetSource == SearchSource.YOUTUBE) {
-                    val ytTracks = withContext(DispatcherIO) {
-                        repository.searchYouTubeTracks(query)
+                    SearchSource.SOUNDCLOUD -> {
+                        val scTracks = withContext(DispatcherIO) {
+                            repository.searchSoundCloudTracks(query)
+                        }
+                        searchResult = SearchResults(
+                            query = query,
+                            items = scTracks.map { TypedResult("track", track = it) },
+                        )
                     }
-                    val ytItems = ytTracks.map { TypedResult("track", track = it) }
-                    searchResult = SearchResults(
-                        query = query,
-                        items = localResults + ytItems,
-                    )
-                    return@launchSafe
-                }
-
-                if (getAccessToken().isBlank()) {
-                    searchResult = SearchResults(query = query, items = localResults)
-                    if (localResults.isEmpty()) onError("На устройстве ничего не найдено.")
-                    return@launchSafe
-                }
-
-                val onlineResult = withContext(DispatcherIO) {
-                    try {
-                        repository.searchInstant(query)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
+                    SearchSource.YOUTUBE -> {
+                        val ytTracks = withContext(DispatcherIO) {
+                            repository.searchYouTubeTracks(query)
+                        }
+                        searchResult = SearchResults(
+                            query = query,
+                            items = ytTracks.map { TypedResult("track", track = it) },
+                        )
                     }
-                }
-                if (onlineResult != null) {
-                    searchResult = SearchResults(
-                        query = query,
-                        items = localResults + onlineResult.items,
-                    )
-                } else {
-                    searchResult = SearchResults(query = query, items = localResults)
-                    if (localResults.isEmpty()) {
-                        onError("На устройстве ничего не найдено. Поиск в Яндекс Музыке недоступен.")
+                    SearchSource.YANDEX -> {
+                        if (getAccessToken().isBlank()) {
+                            searchResult = SearchResults(query = query, items = emptyList())
+                            onError("Войдите в Яндекс Музыку для онлайн-поиска или выберите «На диске».")
+                            return@launchSafe
+                        }
+                        val onlineResult = withContext(DispatcherIO) {
+                            try {
+                                repository.searchInstant(query)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                        if (onlineResult != null) {
+                            searchResult = SearchResults(
+                                query = query,
+                                items = onlineResult.items,
+                            )
+                        } else {
+                            searchResult = SearchResults(query = query, items = emptyList())
+                            onError("Поиск в Яндекс Музыке недоступен.")
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -248,6 +249,7 @@ class SearchCoordinator(
                         "SoundCloud недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Сеть и прокси»."
                     SearchSource.YOUTUBE ->
                         "YouTube Music недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Сеть и прокси»."
+                    SearchSource.LOCAL -> e.message ?: "Ошибка поиска на диске"
                     SearchSource.YANDEX -> e.message ?: e.toString()
                 }
                 if (searchResult == null) {

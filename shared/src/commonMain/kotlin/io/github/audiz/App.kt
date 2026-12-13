@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -593,34 +594,13 @@ fun App() {
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(if (isSearchVisible) 8.dp else 16.dp))
 
                             if (searchViewModel.searchResult != null || searchViewModel.activeSearchQuery != null) {
-                                @OptIn(ExperimentalLayoutApi::class)
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    FilterChip(
-                                        selected = searchViewModel.searchSource == SearchSource.YANDEX,
-                                        onClick = { searchViewModel.selectSearchSource(SearchSource.YANDEX) },
-                                        label = { Text("Яндекс", maxLines = 1, softWrap = false) },
-                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                                    )
-                                    FilterChip(
-                                        selected = searchViewModel.searchSource == SearchSource.SOUNDCLOUD,
-                                        onClick = { searchViewModel.selectSearchSource(SearchSource.SOUNDCLOUD) },
-                                        label = { Text("SoundCloud", maxLines = 1, softWrap = false) },
-                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                                    )
-                                    FilterChip(
-                                        selected = searchViewModel.searchSource == SearchSource.YOUTUBE,
-                                        onClick = { searchViewModel.selectSearchSource(SearchSource.YOUTUBE) },
-                                        label = { Text("YouTube Music", maxLines = 1, softWrap = false) },
-                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                                    )
-                                }
+                                SearchSourceSelectorRow(
+                                    selectedSource = searchViewModel.searchSource,
+                                    onSelectSource = searchViewModel::selectSearchSource,
+                                )
                             }
 
                             searchViewModel.searchResult?.let { response ->
@@ -915,4 +895,65 @@ fun App() {
         }
     }
 }
+}
+
+@Composable
+private fun SearchSourceSelectorRow(
+    selectedSource: SearchSource,
+    onSelectSource: (SearchSource) -> Unit,
+) {
+    val sources = remember {
+        listOf(
+            SearchSource.YANDEX to "Яндекс",
+            SearchSource.SOUNDCLOUD to "SoundCloud",
+            SearchSource.YOUTUBE to "YouTube Music",
+            SearchSource.LOCAL to "На диске",
+        )
+    }
+
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            sources.forEach { (source, label) ->
+                val selected = selectedSource == source
+                Surface(
+                    onClick = { onSelectSource(source) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    },
+                    border = if (selected) null else BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                    ),
+                    modifier = Modifier
+                        .height(28.dp)
+                        .pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
