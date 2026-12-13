@@ -83,7 +83,9 @@ import io.github.audiz.ui.clipAboveMiniPlayer
 import io.github.audiz.ui.PlayerTrackRemovalDialog
 import io.github.audiz.ui.LyricsDialog
 import io.github.audiz.ui.TrackInfoDialog
+import io.github.audiz.ui.WaveThemesActions
 import io.github.audiz.ui.WaveThemesDialog
+import io.github.audiz.ui.WaveThemesUiState
 import io.github.audiz.ui.BackHandler
 import io.github.audiz.dsp.EqualizerEngine
 import kotlinx.coroutines.flow.collectLatest
@@ -466,6 +468,7 @@ fun App() {
                                                 dialog = AppDialog.MediaLibrary
                                             },
                                             onOpenDevices = { showYamSyncDialog = true },
+                                            onOpenWaveThemes = { dialog = AppDialog.WaveThemes },
                                             onOpenCollections = {
                                                 nav.showCollections = true
                                                 if (searchViewModel.editorialCharts.isEmpty() &&
@@ -997,10 +1000,42 @@ fun App() {
                     onDismiss = { dialog = null }
                 )
 
-                AppDialog.WaveThemes -> WaveThemesDialog(
-                    viewModel = searchViewModel,
-                    onDismiss = { dialog = null }
-                )
+                AppDialog.WaveThemes -> {
+                    val currentTrackCandidate = searchViewModel.currentWaveTrackCandidate
+                    val recentKey = searchViewModel.recentThematicWaves.map { it.seeds }
+                    val personalKey = searchViewModel.personalWaveStations.toList()
+                    val genreAffinity = remember(
+                        recentKey,
+                        personalKey,
+                        searchViewModel.loadedTracks.size,
+                        searchViewModel.likedTrackIds.size,
+                        searchViewModel.wavePastTracks.size,
+                        currentTrackCandidate?.id,
+                    ) {
+                        searchViewModel.collectGenreAffinityWeights()
+                    }
+                    WaveThemesDialog(
+                        state = WaveThemesUiState(
+                            recentThematicWaves = searchViewModel.recentThematicWaves,
+                            personalWaveStations = searchViewModel.personalWaveStations,
+                            suggestedWaveArtists = searchViewModel.suggestedWaveArtists,
+                            currentWaveTrackCandidate = currentTrackCandidate,
+                            waveCategories = searchViewModel.waveCategories,
+                            currentWaveSeeds = searchViewModel.currentWaveSeeds,
+                            isWaveMode = searchViewModel.isWaveMode,
+                            isWaveLoading = searchViewModel.isWaveLoading,
+                            isWaveCatalogLoading = searchViewModel.isWaveCatalogLoading,
+                            canLoadCatalog = searchViewModel.currentAccessToken.isNotBlank(),
+                            genreAffinity = genreAffinity,
+                        ),
+                        actions = WaveThemesActions(
+                            onLoadCatalog = { forceRefresh -> searchViewModel.loadWaveCatalog(forceRefresh = forceRefresh) },
+                            onStartThematicWave = searchViewModel::startThematicWave,
+                            onSelectWaveTheme = searchViewModel::selectWaveTheme,
+                        ),
+                        onDismiss = { dialog = null },
+                    )
+                }
 
                 AppDialog.Lyrics -> LyricsDialog(
                     state = playerState,

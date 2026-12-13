@@ -177,6 +177,7 @@ internal fun HomeHub(
     onOpenMediaLibrary: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenCollections: () -> Unit,
+    onOpenWaveThemes: () -> Unit,
     onAddToPlaylist: ((FullTrackInfo) -> Unit)? = null,
     hasHeroCover: Boolean = false,
     onQuickAccessTopInRoot: (Float?) -> Unit = {},
@@ -247,7 +248,12 @@ internal fun HomeHub(
                             LocalHeroTextShadow provides if (index <= 1) heroTextShadow else null
                         ) {
                             when (section) {
-                                HomeSection.WAVE -> HomeWaveSection(viewModel, hasHeroCover = hasHeroCover, modifier = positionModifier)
+                                HomeSection.WAVE -> HomeWaveSection(
+                                    viewModel = viewModel,
+                                    hasHeroCover = hasHeroCover,
+                                    onOpenThemes = onOpenWaveThemes,
+                                    modifier = positionModifier,
+                                )
                                 HomeSection.NEW_RELEASES -> HomeNewReleasesShelf(
                                     viewModel = viewModel,
                                     onOpenAll = onOpenCollections,
@@ -382,9 +388,9 @@ private fun HomeFreshTracksSection(
 private fun HomeWaveSection(
     viewModel: SearchViewModel,
     hasHeroCover: Boolean,
+    onOpenThemes: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showThemes by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val isDark = colors.surface.luminance() < 0.5f
     val accent = lerp(colors.primary, colors.onSurfaceVariant, 0.20f)
@@ -429,7 +435,7 @@ private fun HomeWaveSection(
                         interactionSource = interactionSource,
                         indication = null,
                         role = Role.Button,
-                        onClick = { showThemes = true },
+                        onClick = onOpenThemes,
                     )
                     .pointerHoverIcon(PointerIcon.Hand)
                     .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -537,8 +543,6 @@ private fun HomeWaveSection(
             }
         }
     }
-
-    if (showThemes) WaveThemesDialog(viewModel, onDismiss = { showThemes = false })
 }
 
 @Composable
