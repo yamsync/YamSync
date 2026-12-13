@@ -527,95 +527,24 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         playbackManager.systemMediaControls.updateLikedState(isLikedNow)
     }
 
-    internal suspend fun preparePlayerTrackRemoval(track: FullTrackInfo): PlayerTrackRemoval {
-        val playingFilePath = currentPlayingFilePath.takeIf { PlaybackQueueManager.isSameTrack(track, playerTrackId) }
-        val filePath = withContext(DispatcherIO) {
-            sequenceOf(playingFilePath, track.realId, track.id)
-                .filterNotNull()
-                .filter(::isLocalTrackId)
-                .map { resolveLocalPath(it.removePrefix("local:")) }
-                .firstOrNull(::localFileExists)
-                ?: sequenceOf(track.artists.joinToString { it.name }, track.artists.firstOrNull()?.name.orEmpty())
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .firstNotNullOfOrNull { artist ->
-                        localTrackResolver.getDownloadedTrackPath(artist, track.title)
-                    }
-        }
-        val localTrackPaths = setOfNotNull(track.id, track.realId?.takeIf { it.isNotBlank() }, filePath)
-        val recommendationTrackId = sequenceOf(track.id, track.realId)
-            .filterNotNull()
-            .firstOrNull { it.substringBefore(':').toLongOrNull()?.let { id -> id > 0 } == true }
-        val displayedUserPlaylist = currentOpenUserPlaylist?.takeIf {
-            isTracksListVisible && trackListCoordinator.loadedTracks.any { item ->
-                PlaybackQueueManager.isSameTrack(item, track.id) ||
-                    PlaybackQueueManager.isSameTrack(item, track.realId)
-            }
-        }
-        val yandexPlaylists = recommendationTrackId?.let(playlistManager::yandexPlaylistsContaining).orEmpty()
-        return PlayerTrackRemoval(
-            track = track,
-            filePath = filePath,
-            localTrackPaths = localTrackPaths,
-            localPlaylistIds = playlistManager.localPlaylistsContaining(localTrackPaths),
-            yandexPlaylists = if (recommendationTrackId != null && displayedUserPlaylist != null) {
-                (yandexPlaylists + displayedUserPlaylist).distinctBy { it.uid to it.kind }
-            } else yandexPlaylists,
-            recommendationTrackId = recommendationTrackId,
-            isHiddenFromRecommendations = playlistManager.isTrackDisliked(recommendationTrackId)
+    internal val playerTrackRemovalCoordinator: io.github.audiz.player.PlayerTrackRemovalCoordinator by lazy {
+        io.github.audiz.player.PlayerTrackRemovalCoordinator(
+            playlistManager = playlistManager,
+            downloadManager = downloadManager,
+            localTrackResolver = localTrackResolver,
+            playbackManager = playbackManager,
+            playbackSessionManager = playbackSessionManager,
+            trackListNavigation = trackListNavigation,
+            launchSafe = ::launchSafe,
+            getCurrentPlayingFilePath = { currentPlayingFilePath },
+            getPlayerTrackId = { playerTrackId },
+            getCurrentWaveTrackId = { currentWaveTrack?.id },
+            getCurrentOpenUserPlaylist = { currentOpenUserPlaylist },
+            isTracksListVisible = { isTracksListVisible },
+            getDisplayedCoordinator = { trackListCoordinator },
+            onRemoveTrackFromYandexPlaylist = { playlist, track -> removeTrackFromYandexPlaylist(playlist, track) },
+            onPlayNextTrack = { source -> playNextTrack(source = source) },
         )
-    }
-
-    internal fun applyPlayerTrackRemoval(
-        target: PlayerTrackRemoval,
-        selection: TrackRemovalSelection
-    ) {
-        val track = target.track
-        val fileToDelete = target.filePath.takeIf { selection.deleteFile }
-        if (selection.removeFromPlaylists) {
-            playlistManager.removeTrackFromLocalPlaylists(target.localTrackPaths, target.localPlaylistIds)
-            val activeSession = playbackSessionManager.currentSession
-            if (fileToDelete == null && activeSession?.type == LastPlaybackType.LOCAL_PLAYLIST &&
-                activeSession.id in target.localPlaylistIds
-            ) {
-                trackListNavigation.active.removeTrack(track.id)
-            }
-            val previewSession = trackListNavigation.previewSession
-            if (previewSession?.type == LastPlaybackType.LOCAL_PLAYLIST && previewSession.id in target.localPlaylistIds) {
-                trackListCoordinator.removeTrack(track.id)
-            }
-            if (target.yandexPlaylists.isNotEmpty() && target.recommendationTrackId != null) {
-                val yandexTrack = track.copy(id = target.recommendationTrackId, realId = null)
-                launchSafe {
-                    for (playlist in target.yandexPlaylists) {
-                        removeTrackFromYandexPlaylist(playlist, yandexTrack)?.join()
-                    }
-                }
-            }
-        }
-
-        val recommendationId = target.recommendationTrackId
-        if (selection.changeRecommendations && recommendationId != null &&
-            playlistManager.isTrackDisliked(recommendationId) == target.isHiddenFromRecommendations
-        ) {
-            val isStillCurrent = PlaybackQueueManager.isSameTrack(track, playerTrackId ?: currentWaveTrack?.id)
-            playlistManager.toggleDislike(recommendationId, track.albums.firstOrNull()?.id) {
-                if (fileToDelete == null && isStillCurrent) playNextTrack(source = TrackPlaySource.PLAY)
-            }
-            if (isStillCurrent) {
-                playbackManager.systemMediaControls.updateLikedState(playlistManager.isTrackLiked(recommendationId))
-            }
-        }
-
-        if (fileToDelete != null) {
-            downloadManager.deleteTrack(
-                trackId = track.id,
-                trackTitle = track.title,
-                artistName = track.artists.joinToString { it.name },
-                exactFilePath = fileToDelete,
-                removePlaylistEntries = false
-            )
-        }
     }
 
     fun syncLikedTrackIds() {

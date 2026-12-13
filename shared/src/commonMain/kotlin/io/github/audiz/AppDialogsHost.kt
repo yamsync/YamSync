@@ -370,11 +370,11 @@ internal fun AppDialogsHost(
 
         is AppDialog.PlayerTrackRemoval -> PlayerTrackRemovalDialog(
             track = current.track,
-            loadOptions = { searchViewModel.preparePlayerTrackRemoval(current.track) },
+            loadOptions = { searchViewModel.playerTrackRemovalCoordinator.prepare(current.track) },
             onDismiss = { onDialogChange(null) },
             onConfirm = { target, selection ->
                 onDialogChange(null)
-                searchViewModel.applyPlayerTrackRemoval(target, selection)
+                searchViewModel.playerTrackRemovalCoordinator.apply(target, selection)
             }
         )
 
