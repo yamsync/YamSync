@@ -109,7 +109,7 @@ class LocalTrackResolver(
 
                     if (artist.isBlank()) {
                         val parent = p.substringBeforeLast('/').substringAfterLast('/')
-                        val ignoreParents = setOf("hq", "lq", "yamsync", "music", "yandexdownloader", "download", "downloads")
+                        val ignoreParents = setOf("hq", "lq", "youtube", "yamsync", "music", "yandexdownloader", "download", "downloads")
                         if (parent.lowercase() !in ignoreParents) {
                             artist = parent
                         }

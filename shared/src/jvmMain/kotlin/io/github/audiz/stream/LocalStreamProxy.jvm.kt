@@ -498,7 +498,11 @@ actual object LocalStreamProxy {
         val totalSize = session.totalSize
         if (totalSize <= 0L) return
 
-        val qualityFolder = if (session.quality == "2") "HQ" else "LQ"
+        val qualityFolder = when {
+            io.github.audiz.external.isYouTubeTrackId(session.trackId) -> "YouTube"
+            session.quality == "2" -> "HQ"
+            else -> "LQ"
+        }
         val basePath = "$storagePath/$qualityFolder"
         val rawCodec = meta.codec.substringBefore("-")
         val ext = when {

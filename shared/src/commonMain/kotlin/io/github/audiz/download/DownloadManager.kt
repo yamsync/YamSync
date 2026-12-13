@@ -161,7 +161,11 @@ class DownloadManager(
                     "$cleanTitle.$extension"
                 })
 
-                val qualityFolder = if (quality == "2") "HQ" else "LQ"
+                val qualityFolder = when {
+                    io.github.audiz.external.isYouTubeTrackId(trackId) -> "YouTube"
+                    quality == "2" -> "HQ"
+                    else -> "LQ"
+                }
                 val storagePath = getMusicStoragePath()
                 val basePath = "$storagePath/$qualityFolder"
 
@@ -446,7 +450,11 @@ class DownloadManager(
                     "$fileTitle.$extension"
                 })
 
-                val qualityFolder = if (quality == "2") "HQ" else "LQ"
+                val qualityFolder = when {
+                    io.github.audiz.external.isYouTubeTrackId(trackId) -> "YouTube"
+                    quality == "2" -> "HQ"
+                    else -> "LQ"
+                }
                 val storagePath = getMusicStoragePath()
                 val basePath = "$storagePath/$qualityFolder"
                 val sanitizedArtist = sanitizeDirName(cleanArtist.ifBlank { "Unknown Artist" })

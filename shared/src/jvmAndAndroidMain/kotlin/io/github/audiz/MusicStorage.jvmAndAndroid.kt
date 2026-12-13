@@ -178,12 +178,14 @@ actual fun resolveLocalPath(path: String): String {
         candidateDirs.add(File(baseDir, "YamSync"))
         candidateDirs.add(File(baseDir, "HQ"))
         candidateDirs.add(File(baseDir, "LQ"))
+        candidateDirs.add(File(baseDir, "YouTube"))
 
-        if (!parentName.isNullOrBlank() && parentName != "HQ" && parentName != "LQ" && parentName != "YamSync") {
+        if (!parentName.isNullOrBlank() && parentName != "HQ" && parentName != "LQ" && parentName != "YouTube" && parentName != "YamSync") {
             candidateDirs.add(File(baseDir, parentName))
             candidateDirs.add(File(baseDir, "YamSync/$parentName"))
             candidateDirs.add(File(baseDir, "HQ/$parentName"))
             candidateDirs.add(File(baseDir, "LQ/$parentName"))
+            candidateDirs.add(File(baseDir, "YouTube/$parentName"))
             val sanitizedParent = sanitizeDirName(parentName)
             if (sanitizedParent != parentName) {
                 candidateDirs.add(File(baseDir, sanitizedParent))
@@ -570,7 +572,7 @@ actual fun deleteTrackFile(basePath: String, artist: String, trackTitle: String,
         val cleanTitle = trackTitle.trim()
         val sanitizedArtist = sanitizeDirName(cleanArtist.ifBlank { "Unknown Artist" })
         val knownExtensions = listOf("flac", "m4a", "aac", "mp3", "opus", "wav", "ogg")
-        val candidateFolders = listOf(File(basePath, "HQ"), File(basePath, "LQ"), File(basePath))
+        val candidateFolders = listOf(File(basePath, "HQ"), File(basePath, "LQ"), File(basePath, "YouTube"), File(basePath))
 
         var wasDeleted = false
         for (folder in candidateFolders) {
@@ -689,7 +691,7 @@ actual fun clearAllDownloadedMusic(basePath: String): Int {
     var count = 0
     val audioExtensions = setOf("flac", "m4a", "aac", "mp3", "opus", "wav", "ogg")
     try {
-        val folders = listOf(File(basePath, "YamSync"), File(basePath, "HQ"), File(basePath, "LQ"), File(basePath))
+        val folders = listOf(File(basePath, "YamSync"), File(basePath, "HQ"), File(basePath, "LQ"), File(basePath, "YouTube"), File(basePath))
         for (folder in folders) {
             if (!folder.exists() || !folder.isDirectory) continue
             // Удаляем аудиофайлы рекурсивно (но не заходя в playlists_cache и playlists!)

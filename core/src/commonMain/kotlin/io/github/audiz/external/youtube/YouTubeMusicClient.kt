@@ -38,7 +38,9 @@ class YouTubeMusicClient(
     private val stateMutex = Mutex()
     private val urlUserAgents = mutableMapOf<String, String>()
     private val urlToVideoId = mutableMapOf<String, String>()
+    private val urlToProfileKey = mutableMapOf<String, String>()
     private val activeUrlByVideoId = mutableMapOf<String, String>()
+    private val deprioritizedProfiles = mutableSetOf<String>()
 
     fun userAgentForUrl(url: String): String = urlUserAgents[url] ?: CDN_USER_AGENT
 
@@ -54,23 +56,21 @@ class YouTubeMusicClient(
             if (latest != null && latest != failedUrl) {
                 return@withLock latest
             }
-            val meta = runCatching { getTrackStreamMeta(videoId) }.getOrNull() ?: return@withLock null
+            val failedProfile = urlToProfileKey[failedUrl]
+            if (failedProfile != null) {
+                deprioritizedProfiles.add(failedProfile)
+            }
+            val exclude = failedProfile?.let(::setOf) ?: emptySet()
+            val meta = runCatching { getTrackStreamMeta(videoId, excludeProfiles = exclude) }.getOrNull()
+                ?: runCatching { getTrackStreamMeta(videoId) }.getOrNull()
+                ?: return@withLock null
             meta.directUrl
         }
     }
 
+    private fun PlayerClientProfile.key(): String = "$name/$version"
+
     private val playerProfiles = listOf(
-        PlayerClientProfile(
-            name = "ANDROID_VR",
-            clientId = "28",
-            version = "1.71.26",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            deviceMake = "Oculus",
-            deviceModel = "Quest 3",
-            osName = "Android",
-            osVersion = "12L",
-            androidSdkVersion = 32,
-        ),
         PlayerClientProfile(
             name = "ANDROID_VR",
             clientId = "28",
@@ -359,11 +359,17 @@ class YouTubeMusicClient(
         return upscaleThumbnailUrl(bestUrl)
     }
 
-    suspend fun getTrackStreamMeta(videoId: String): TrackStreamMeta {
+    suspend fun getTrackStreamMeta(
+        videoId: String,
+        excludeProfiles: Set<String> = emptySet(),
+    ): TrackStreamMeta {
         var lastError: String? = null
         val visitorData = cachedVisitorData
+        val orderedProfiles = playerProfiles
+            .filterNot { it.key() in excludeProfiles }
+            .sortedBy { if (it.key() in deprioritizedProfiles) 1 else 0 }
 
-        for (profile in playerProfiles) {
+        for (profile in orderedProfiles) {
             try {
                 val payload = buildJsonObject {
                     putJsonObject("context") {
@@ -444,9 +450,11 @@ class YouTubeMusicClient(
                 if (urlUserAgents.size >= 64) {
                     urlUserAgents.clear()
                     urlToVideoId.clear()
+                    urlToProfileKey.clear()
                 }
                 urlUserAgents[selected.url] = profile.userAgent
                 urlToVideoId[selected.url] = videoId
+                urlToProfileKey[selected.url] = profile.key()
                 activeUrlByVideoId[videoId] = selected.url
 
                 CoreLogger.i(
@@ -523,15 +531,19 @@ class YouTubeMusicClient(
     }
 
     suspend fun downloadTrackAudio(videoId: String): DownloadedTrackAudio {
-        val meta = getTrackStreamMeta(videoId)
-        val total = meta.totalSizeBytes
-        val output = ByteArray(total.toInt())
+        var meta = getTrackStreamMeta(videoId)
+        var total = meta.totalSizeBytes
+        var output = ByteArray(total.toInt())
         var offset = 0L
-
         var currentUrl = meta.directUrl
+        var formatSwitches = 0
+
         while (offset < total) {
             val end = minOf(offset + DOWNLOAD_CHUNK_BYTES - 1L, total - 1L)
+            val expectedLen = (end - offset + 1L).toInt()
             var chunk: ByteArray? = null
+            var restarted = false
+
             for (attempt in 1..2) {
                 val chunkUrl = appendRangeQuery(currentUrl, offset, end)
                 val response = getHttpClient().get(chunkUrl) {
@@ -542,16 +554,36 @@ class YouTubeMusicClient(
                     break
                 }
                 if (response.status == HttpStatusCode.Forbidden && attempt == 1) {
-                    val refreshed = refreshStreamUrl(currentUrl)
-                    if (refreshed != null) {
-                        currentUrl = refreshed
+                    val failedProfile = urlToProfileKey[currentUrl]
+                    val exclude = failedProfile?.let(::setOf) ?: emptySet()
+                    val newMeta = runCatching { getTrackStreamMeta(videoId, excludeProfiles = exclude) }.getOrNull()
+                    if (newMeta != null) {
+                        if (newMeta.totalSizeBytes != total && formatSwitches < 2) {
+                            meta = newMeta
+                            total = newMeta.totalSizeBytes
+                            output = ByteArray(total.toInt())
+                            offset = 0L
+                            currentUrl = newMeta.directUrl
+                            formatSwitches++
+                            restarted = true
+                            break
+                        }
+                        currentUrl = newMeta.directUrl
                         continue
                     }
                 }
                 throw Exception("Ошибка загрузки чанка YouTube: HTTP ${response.status.value}")
             }
+            if (restarted) continue
+
             val bytes = chunk ?: break
             if (bytes.isEmpty()) break
+            if (bytes.size != expectedLen && offset + bytes.size < total) {
+                CoreLogger.w(
+                    "YouTubeMusicClient",
+                    "Неожиданный размер чанка для $videoId на offset=$offset: получено ${bytes.size}, ожидалось $expectedLen"
+                )
+            }
             val copyLen = minOf(bytes.size, (total - offset).toInt())
             bytes.copyInto(output, destinationOffset = offset.toInt(), startIndex = 0, endIndex = copyLen)
             offset += copyLen
@@ -561,6 +593,7 @@ class YouTubeMusicClient(
             throw Exception("Загружено $offset из $total байт аудиопотока YouTube")
         }
 
+        CoreLogger.i("YouTubeMusicClient", "Трек $videoId полностью загружен ($total байт, codec=${meta.codec})")
         return DownloadedTrackAudio(
             result = output,
             type = meta.codec,
