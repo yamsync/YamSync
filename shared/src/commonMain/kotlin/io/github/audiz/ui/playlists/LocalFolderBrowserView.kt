@@ -22,7 +22,6 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.audiz.DispatcherIO
 import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.SearchViewModel
 import io.github.audiz.models.CustomMediaSource
@@ -30,7 +29,6 @@ import io.github.audiz.models.FolderListing
 import io.github.audiz.ui.PlatformScrollbar
 import io.github.audiz.ui.PlaylistTrackRow
 import io.github.audiz.ui.rememberVisiblePlaylistTrackIndices
-import kotlinx.coroutines.withContext
 
 @Composable
 internal fun LocalFolderBrowserView(
@@ -51,9 +49,7 @@ internal fun LocalFolderBrowserView(
         viewModel.activeBrowsedFolderSource = source
         viewModel.activeBrowsedFolderPath = currentPath
         isFolderLoading = true
-        folderListing = withContext(DispatcherIO) {
-            viewModel.browseFolder(currentPath, source.path)
-        }
+        folderListing = viewModel.localMediaManager.browseFolderAsync(currentPath, source.path)
         isFolderLoading = false
     }
 

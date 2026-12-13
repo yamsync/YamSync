@@ -465,49 +465,61 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     }
 
     internal suspend fun resolveCurrentLikesCoverUri(): String? {
-        val cached = try {
-            loadPlaylistTracksCache(musicStoragePath, "likes")
-                .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-        if (cached != null) return cached
-        playerCoverUri?.takeIf { it.isNotBlank() && isCurrentTrackLiked }?.let { return it }
-        if (currentAccessToken.isBlank()) return null
+        val storagePath = musicStoragePath
+        val activeLikedCover = playerCoverUri?.takeIf { it.isNotBlank() && isCurrentTrackLiked }
+        val accessToken = currentAccessToken
         val firstLikedId = likedTrackIds.firstOrNull()?.takeIf { it.isNotBlank() }
-        if (firstLikedId != null) {
-            try {
-                repository.getTracksDetails(listOf(firstLikedId)).result
+        return withContext(DispatcherIO) {
+            val cached = try {
+                loadPlaylistTracksCache(storagePath, "likes")
                     .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-                    ?.let { return it }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                null
+            }
+            if (cached != null) return@withContext cached
+            if (activeLikedCover != null) return@withContext activeLikedCover
+            if (accessToken.isBlank()) return@withContext null
+            if (firstLikedId != null) {
+                try {
+                    repository.getTracksDetails(listOf(firstLikedId)).result
+                        .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+                        ?.let { return@withContext it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {}
+            }
+            try {
+                val uuid = repository.getLikesPlaylistUuid()
+                repository.getPlaylistWithTracksByUuid(uuid).second
+                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         }
-        return try {
-            val uuid = repository.getLikesPlaylistUuid()
-            repository.getPlaylistWithTracksByUuid(uuid).second
-                .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
+    }
+
+    internal suspend fun resolveCachedHistoryCoverUri(): String? {
+        val storagePath = musicStoragePath
+        if (storagePath.isBlank()) return null
+        return withContext(DispatcherIO) {
+            try {
+                loadPlaylistTracksCache(storagePath, "history")
+                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
     private suspend fun resolveCurrentHistoryCoverUri(): String? {
         latestHistoryCoverUri?.takeIf(String::isNotBlank)?.let { return it }
-        val cached = try {
-            loadPlaylistTracksCache(musicStoragePath, "history")
-                .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-        if (cached != null) return cached
+        resolveCachedHistoryCoverUri()?.let { return it }
         if (currentAccessToken.isBlank()) return null
         return try {
             repository.getLatestHistoryCoverUri()?.takeIf(String::isNotBlank)

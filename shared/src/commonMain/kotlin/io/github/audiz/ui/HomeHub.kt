@@ -64,14 +64,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.audiz.DispatcherIO
 import io.github.audiz.SearchViewModel
 import io.github.audiz.TracksListOrigin
 import io.github.audiz.isPlatformPickerSupported
 import io.github.audiz.launchDirectoryPicker
-import io.github.audiz.loadPlaylistTracksCache
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withContext
 import io.github.audiz.models.ChartCollection
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LastPlaybackType
@@ -803,9 +800,7 @@ private fun QuickAccessSection(
             value = null
             return@produceState
         }
-        value = withContext(DispatcherIO) {
-            viewModel.resolveCurrentLikesCoverUri()
-        }
+        value = viewModel.resolveCurrentLikesCoverUri()
     }
     val quickCoverUri = if (isRowCoversPinned) {
         pinnedQuickCoverUri
@@ -865,16 +860,7 @@ private fun SecondaryAccessSection(
             value = null
             return@produceState
         }
-        value = withContext(DispatcherIO) {
-            try {
-                loadPlaylistTracksCache(storagePath, "history")
-                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }
+        value = viewModel.resolveCachedHistoryCoverUri()
     }
     val historyCoverUri = if (isRowCoversPinned) {
         viewModel.pinnedHomeSecondaryCoverUri?.takeIf { it.isNotBlank() }

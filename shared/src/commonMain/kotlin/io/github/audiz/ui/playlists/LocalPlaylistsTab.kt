@@ -10,7 +10,6 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -19,14 +18,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.audiz.DispatcherIO
 import io.github.audiz.SearchViewModel
-import io.github.audiz.localFileExists
 import io.github.audiz.models.CustomMediaSource
 import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.LocalSourceType
-import io.github.audiz.resolveLocalPath
-import kotlinx.coroutines.CancellationException
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -239,21 +234,8 @@ internal fun LocalPlaylistsTab(
             }
         } else {
             itemsIndexed(viewModel.localPlaylists, key = { index, playlist -> "playlist_${playlist.id}_$index" }) { index, playlist ->
-                // Проверка наличия файлов и путей к обложкам — вне UI-потока
                 val availability = produceState(initialValue = null as Int?, playlist.trackPaths) {
-                    value = withContext(DispatcherIO) {
-                        try {
-                            playlist.trackPaths.count { path ->
-                                localFileExists(resolveLocalPath(path)) || run {
-                                    val fn = path.substringAfterLast('/').substringAfterLast('\\')
-                                    fn.isNotBlank() && localFileExists(resolveLocalPath(fn))
-                                }
-                            }
-                        } catch (e: Throwable) {
-                            if (e is CancellationException) throw e
-                            0
-                        }
-                    }
+                    value = viewModel.localMediaManager.countAvailableTracks(playlist.trackPaths)
                 }.value
                 val availableCount = availability
                 val isFullyAvailable = availableCount != null && availableCount == playlist.trackCount
