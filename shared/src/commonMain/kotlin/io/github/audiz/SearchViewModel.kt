@@ -688,6 +688,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         viewModelScope.launch { store.loadFromDisk() }
     }
 
+    private val trackLoudnessStore = io.github.audiz.player.TrackLoudnessStore(
+        scope = viewModelScope,
+        getMusicStoragePath = { settingsManager.musicStoragePath },
+    ).also { store ->
+        viewModelScope.launch { store.loadFromDisk() }
+    }
+
     private val ourWaveEngine: io.github.audiz.wave.OurWaveEngine by lazy {
         io.github.audiz.wave.OurWaveEngine(
             repository = repository,
@@ -792,7 +799,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         onStorageStatusMessage = { storageStatusMessage = it },
         findTrackInfo = { playbackManager.findTrackInfo(it) },
         getPlayingTrackCoverUrl = { playerCoverUri }
-    )
+    ).also { it.trackLoudnessStore = trackLoudnessStore }
 
     val playbackSessionManager = PlaybackSessionManager(viewModelScope)
 
@@ -860,7 +867,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 playbackSessionManager.updateTrackMetadata(track)
             }
         }
-    )
+    ).also { it.trackLoudnessStore = trackLoudnessStore }
 
     val playlistManager: PlaylistManager = PlaylistManager(
         scope = viewModelScope,
@@ -2250,6 +2257,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     override fun onCleared() {
         super.onCleared()
         artistSimilarityStore.close()
+        trackLoudnessStore.close()
         playbackManager.release()
     }
 }

@@ -34,6 +34,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.github.audiz.player.TrackLoudnessStore
 import io.github.audiz.util.AppLogger
 
 sealed class TrackDownloadOutcome {
@@ -60,6 +61,7 @@ class DownloadManager(
     private val getPlayingTrackCoverUrl: (() -> String?)? = null,
     private val onStorageStatusMessage: (String) -> Unit = onStatusMessage
 ) {
+    internal var trackLoudnessStore: TrackLoudnessStore? = null
     /**
      * Вторичный конструктор для 100% обратной совместимости.
      */
@@ -194,11 +196,19 @@ class DownloadManager(
 
                 AppLogger.d("DownloadManager", "Saving to: $basePath / $cleanArtist / $fullFileName (size: ${taggedBytes.size} bytes)")
                 saveTrackFile(basePath, cleanArtist, fullFileName, taggedBytes)
+                val savedPath = "$basePath/${sanitizeKeepSpaces(cleanArtist)}/$fullFileName"
+                trackLoudnessStore?.recordSavedTrack(
+                    filePath = savedPath,
+                    artist = cleanArtist,
+                    title = cleanTitle,
+                    loudnessDb = audioData.loudnessDb,
+                    r128 = findTrackInfo?.invoke(trackId)?.r128,
+                )
                 localTrackResolver.invalidateCache()
                 downloadVersion++
 
                 if (getPlayingTrackId() == trackId) {
-                    onUpdatePlayingFilePath("$basePath/${sanitizeKeepSpaces(cleanArtist)}/$fullFileName")
+                    onUpdatePlayingFilePath(savedPath)
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -280,6 +290,7 @@ class DownloadManager(
                 }
 
                 if (success) {
+                    trackLoudnessStore?.removeTrack(localPath, cleanArtist, cleanTitle)
                     LocalTrackResolver.invalidateAllCaches()
                     downloadVersion++
                     onTrackDeleted?.invoke(trackId, isPlayingCurrent, removePlaylistEntries)
@@ -483,6 +494,13 @@ class DownloadManager(
                 )
 
                 saveTrackFile(basePath, cleanArtist, fullFileName, taggedBytes)
+                trackLoudnessStore?.recordSavedTrack(
+                    filePath = targetPath,
+                    artist = cleanArtist,
+                    title = displayTitle,
+                    loudnessDb = audioData.loudnessDb,
+                    r128 = findTrackInfo?.invoke(trackId)?.r128,
+                )
                 localTrackResolver.invalidateCache()
                 downloadVersion++
 
