@@ -461,9 +461,9 @@ class OurWaveEngine internal constructor(
                     .filterTo(HashSet()) { it.isNotEmpty() }
 
                 val moodSeeds = if (sessionMood.phase == WaveMoodPhase.LOCKED && sessionMood.positiveAnchors.isNotEmpty()) {
-                    val anchors = sessionMood.positiveAnchors.asReversed().take(3)
+                    val anchors = sessionMood.positiveAnchors.take(3)
                     val anchorIds = anchors.mapTo(HashSet()) { normalizeCanonicalTrackId(it.id) }
-                    val softExtra = sessionMood.softAttentionAnchors.asReversed()
+                    val softExtra = sessionMood.softAttentionAnchors
                         .filter { normalizeCanonicalTrackId(it.id) !in anchorIds }
                         .take(1)
                     val combinedAnchors = anchors + softExtra
@@ -481,7 +481,7 @@ class OurWaveEngine internal constructor(
                     ).filter { normalizeCanonicalTrackId(it.id) !in combinedAnchorIds }
                     combinedAnchors + extra
                 } else {
-                    val softProbe = sessionMood.softAttentionAnchors.asReversed().take(1)
+                    val softProbe = sessionMood.softAttentionAnchors.take(1)
                     val softIds = softProbe.mapTo(HashSet()) { normalizeCanonicalTrackId(it.id) }
                     val exploreSeeds = OurWaveRanker.selectDiverseSeeds(
                         likes = likes,

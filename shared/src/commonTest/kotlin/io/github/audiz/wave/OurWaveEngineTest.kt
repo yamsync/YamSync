@@ -184,34 +184,60 @@ class OurWaveEngineTest {
     }
 
     @Test
-    fun sessionMoodLocksOnPositiveTrackAndShiftsOnTwoConsecutiveMoodSkips() {
+    fun sessionMoodHasInertiaOnStrongVibeAndDecaysOldInfluencesSmoothly() {
         val mood = OurWaveSessionMood()
-        val t1 = sampleTrack("yt:a1", "Synth Artist", "Night Drive")
-        val t2 = sampleTrack("yt:b1", "Rock Artist", "Loud Riff")
-        val t3 = sampleTrack("yt:b2", "Rock Artist 2", "Second Riff")
+        val oldSynth = sampleTrack("yt:a1", "Synth Artist", "Night Drive")
+        val skip1 = sampleTrack("yt:b1", "Rock Artist 1", "Riff 1")
+        val skip2 = sampleTrack("yt:b2", "Rock Artist 2", "Riff 2")
+        val skip3 = sampleTrack("yt:b3", "Rock Artist 3", "Riff 3")
+        val skip4 = sampleTrack("yt:b4", "Rock Artist 4", "Riff 4")
 
-        mood.registerBatchOrigins(mapOf(t1.id to "yt:seed1", t2.id to "yt:seed2", t3.id to "yt:seed2"))
+        mood.registerBatchOrigins(
+            mapOf(
+                oldSynth.id to "yt:seed1",
+                skip1.id to "yt:seed2",
+                skip2.id to "yt:seed2",
+                skip3.id to "yt:seed3",
+                skip4.id to "yt:seed4",
+            )
+        )
         assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
 
-        // Дослушивание переводит в LOCKED и просит обновить хвост
-        val lockAction = mood.onTrackOutcome(t1, listenedMs = 180_000L, durationMs = 200_000L, completed = true)
+        // Два дослушивания укрепляют уверенность вайба (>= 0.75)
+        val lockAction = mood.onTrackOutcome(oldSynth, listenedMs = 180_000L, durationMs = 200_000L, completed = true)
         assertEquals(WaveMoodPhase.LOCKED, mood.phase)
         assertTrue(lockAction.shouldRebuildTail)
-        assertEquals(listOf(t1.id), mood.snapshot().positiveAnchors.map { it.id })
+        mood.onTrackOutcome(sampleTrack("yt:a2", "Synth Artist 2", "Neon"), listenedMs = 190_000L, durationMs = 200_000L, completed = true)
+        assertTrue(mood.moodConfidence >= 0.75f)
 
-        // Один скип на 50-й секунде не сбрасывает LOCKED
-        val firstSkip = mood.onTrackOutcome(t2, listenedMs = 50_000L, durationMs = 210_000L, completed = false)
-        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
-        assertEquals(false, firstSkip.shouldRebuildTail)
+        // 1-й и 2-й случайные скипы НЕ ломают устоявшийся вайб (только убирают кластер после 2 скипов одного сида)
+        val s1 = mood.onTrackOutcome(skip1, listenedMs = 40_000L, durationMs = 210_000L, completed = false)
+        assertEquals(false, s1.shouldRebuildTail)
+        val s2 = mood.onTrackOutcome(skip2, listenedMs = 30_000L, durationMs = 210_000L, completed = false)
+        assertEquals(false, s2.shouldRebuildTail)
+        assertEquals("yt:seed2", s2.dropOriginSeedId)
 
-        // Второй скип подряд -> смена настроения, возврат в EXPLORING и пересборка хвоста
-        val secondSkip = mood.onTrackOutcome(t3, listenedMs = 30_000L, durationMs = 210_000L, completed = false)
+        // Серия скипов (3-й при снизившейся уверенности) наконец плавно сбрасывает вайб в EXPLORING
+        val s3 = mood.onTrackOutcome(skip3, listenedMs = 25_000L, durationMs = 210_000L, completed = false)
         assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
-        assertTrue(secondSkip.shouldRebuildTail)
-        assertEquals("yt:seed2", secondSkip.dropOriginSeedId)
-        val snap = mood.snapshot()
-        assertTrue(snap.positiveAnchors.isEmpty())
-        assertTrue("yt:seed2" in snap.rejectedSeedIds)
+        assertTrue(s3.shouldRebuildTail)
+        assertTrue(mood.snapshot().positiveAnchors.isEmpty())
+
+        // Проверка затухания старых якорей: через 10 новых треков самый первый якорь сам выветривается
+        val driftMood = OurWaveSessionMood()
+        val firstTrack = sampleTrack("yt:first", "Old Era", "Initial")
+        driftMood.onTrackOutcome(firstTrack, listenedMs = 200_000L, durationMs = 200_000L, completed = true)
+        repeat(10) { idx ->
+            driftMood.onTrackOutcome(
+                sampleTrack("yt:drift$idx", "New Artist $idx", "Track $idx"),
+                listenedMs = 200_000L,
+                durationMs = 200_000L,
+                completed = true,
+            )
+        }
+        val driftedAnchors = driftMood.snapshot().positiveAnchors.map { it.id }
+        assertTrue(firstTrack.id !in driftedAnchors, "Старый якорь должен был затухнуть: $driftedAnchors")
+        assertEquals("yt:drift9", driftedAnchors.first())
     }
 
     @Test
