@@ -783,8 +783,7 @@ class WaveManager(
                 }
                 if (restoredTrack != null && (!isWaveMode || currentWaveTrack?.id != restoredTrack.id)) return@launch
                 if (generated.isNotEmpty()) {
-                    effectiveWaveSource = result.effectiveSource
-                    isWaveFallback = result.isFallback
+                    applyOurWaveSourceState(result, notifyOnInitialFallback = true)
                 }
                 waveRadioSessionId = null
                 waveBatchId = null
@@ -816,6 +815,24 @@ class WaveManager(
         }
     }
 
+    private fun applyOurWaveSourceState(
+        result: OurWaveBatchResult,
+        notifyOnInitialFallback: Boolean = false,
+    ) {
+        val wasFallback = isWaveFallback
+        effectiveWaveSource = result.effectiveSource
+        isWaveFallback = result.isFallback
+        if (result.isFallback && (!wasFallback || notifyOnInitialFallback)) {
+            val reason = result.fallbackReason?.takeIf { it.isNotBlank() }
+            val message = if (reason != null) {
+                "Наша Волна перешла на диск: $reason"
+            } else {
+                "Наша Волна перешла на диск: YouTube Music недоступен"
+            }
+            onError?.invoke(message)
+        }
+    }
+
     private fun replenishOurWaveAhead(finishedTrack: FullTrackInfo?, currentPlayingTrack: FullTrackInfo) {
         val engine = ourWaveEngine ?: return
         if (replenishmentJob?.isActive == true) return
@@ -840,8 +857,7 @@ class WaveManager(
                 if (!isWaveMode || currentWaveSeeds != seeds) return@launch
                 ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
                 if (batch.isNotEmpty()) {
-                    effectiveWaveSource = result.effectiveSource
-                    isWaveFallback = result.isFallback
+                    applyOurWaveSourceState(result)
                     val existing = waveTracks.mapTo(HashSet()) { it.id }
                     val unique = batch.filter { it.id !in existing }
                     waveTracks.addAll(unique)
@@ -884,8 +900,7 @@ class WaveManager(
                 if (!isWaveMode || currentWaveSeeds != seeds) return@launch
                 ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
                 if (result.tracks.isNotEmpty()) {
-                    effectiveWaveSource = result.effectiveSource
-                    isWaveFallback = result.isFallback
+                    applyOurWaveSourceState(result)
                     val keepCount = (waveCurrentIndex + 1).coerceIn(0, waveTracks.size)
                     val keptIds = waveTracks.take(keepCount).mapTo(HashSet()) { it.id }
                     val freshTail = result.tracks.filter { it.id !in keptIds }
@@ -987,8 +1002,7 @@ class WaveManager(
                 if (currentWaveSeeds != seeds) return@launch
                 ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
                 if (batch.isNotEmpty()) {
-                    effectiveWaveSource = result.effectiveSource
-                    isWaveFallback = result.isFallback
+                    applyOurWaveSourceState(result)
                 }
                 waveTracks.clear()
                 waveTracks.addAll(batch)

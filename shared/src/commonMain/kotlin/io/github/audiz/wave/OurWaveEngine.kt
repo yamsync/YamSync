@@ -454,6 +454,7 @@ data class OurWaveBatchResult(
     val trackOriginSeeds: Map<String, String> = emptyMap(),
     val effectiveSource: WaveEngineSource = WaveEngineSource.OUR_YOUTUBE,
     val isFallback: Boolean = false,
+    val fallbackReason: String? = null,
 )
 
 class OurWaveEngine internal constructor(
@@ -592,7 +593,11 @@ class OurWaveEngine internal constructor(
             collectYouTubeRadioCandidates(seedTracks)
         } else {
             AppLogger.w(TAG, "YouTube недоступен — пропускаем YouTube Radio и используем офлайн-фоллбэк")
-            RadioCollectionResult(emptyList(), emptyMap())
+            RadioCollectionResult(
+                candidates = emptyList(),
+                resolvedVideoIdsBySeedId = emptyMap(),
+                failureReason = "YouTube Music недоступен (проверьте сеть или прокси)",
+            )
         }
         if (radioResult.candidates.isEmpty() && downloaded.isNotEmpty()) {
             return generateOfflineBatch(
@@ -606,6 +611,7 @@ class OurWaveEngine internal constructor(
                 batchSize = batchSize,
                 now = now,
                 isFallback = true,
+                fallbackReason = radioResult.failureReason ?: "YouTube Music не вернул рекомендации",
             )
         }
         recordRadioSimilarityEdges(seedTracks, radioResult)
@@ -735,6 +741,7 @@ class OurWaveEngine internal constructor(
         batchSize: Int,
         now: Long,
         isFallback: Boolean = false,
+        fallbackReason: String? = null,
     ): OurWaveBatchResult {
         val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst()
         val enrichedDownloaded = OfflineWaveMetadataTools.enrichLocalTracksMetadata(
@@ -770,12 +777,14 @@ class OurWaveEngine internal constructor(
             tracks = ranked,
             effectiveSource = WaveEngineSource.OUR_OFFLINE,
             isFallback = isFallback,
+            fallbackReason = fallbackReason,
         )
     }
 
     private data class RadioCollectionResult(
         val candidates: List<Pair<String, FullTrackInfo>>,
         val resolvedVideoIdsBySeedId: Map<String, String>,
+        val failureReason: String? = null,
     )
 
     private suspend fun collectYouTubeRadioCandidates(seedTracks: List<FullTrackInfo>): RadioCollectionResult {
@@ -808,22 +817,42 @@ class OurWaveEngine internal constructor(
 
         if (resolvedVideoIds.isEmpty()) return RadioCollectionResult(emptyList(), resolvedBySeedId)
 
-        val candidates = coroutineScope {
+        val perSeedResults = coroutineScope {
             resolvedVideoIds.map { vid ->
                 val seedKey = "yt:$vid"
                 async(DispatcherIO) {
                     try {
-                        repository.getYouTubeRadioTracks(vid, limit = 18).map { seedKey to it }
+                        repository.getYouTubeRadioTracks(vid, limit = 18).map { seedKey to it } to null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
                         AppLogger.w(TAG, "Ошибка YouTube Radio для $vid: ${e.message}")
-                        emptyList()
+                        emptyList<Pair<String, FullTrackInfo>>() to formatRadioErrorReason(e)
                     }
                 }
-            }.flatMap { it.await() }
+            }.map { it.await() }
         }
-        return RadioCollectionResult(candidates = candidates, resolvedVideoIdsBySeedId = resolvedBySeedId)
+        val candidates = perSeedResults.flatMap { it.first }
+        val failureReason = if (candidates.isEmpty()) {
+            perSeedResults.firstNotNullOfOrNull { it.second }
+        } else {
+            null
+        }
+        return RadioCollectionResult(
+            candidates = candidates,
+            resolvedVideoIdsBySeedId = resolvedBySeedId,
+            failureReason = failureReason,
+        )
+    }
+
+    private fun formatRadioErrorReason(error: Throwable): String {
+        val raw = error.message?.trim().orEmpty()
+        return when {
+            "403" in raw -> "YouTube Music вернул HTTP 403 (ограничение сети или прокси)"
+            "429" in raw -> "YouTube Music вернул HTTP 429 (слишком много запросов)"
+            raw.isNotEmpty() -> raw
+            else -> "YouTube Music недоступен (проверьте сеть или прокси)"
+        }
     }
 
     private fun recordRadioSimilarityEdges(
