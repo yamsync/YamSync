@@ -233,7 +233,7 @@ private fun VolumeNormalizationSettings(state: SettingsState, actions: SettingsA
                 style = MaterialTheme.typography.labelLarge,
             )
             Text(
-                text = "Приглушает слишком громкие треки YouTube и Яндекс Музыки к единому уровню (−14 LUFS) без искажений.",
+                text = "Приводит громкие и тихие треки YouTube и Яндекс Музыки к единому уровню (−14 LUFS) с мягким лимитером.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

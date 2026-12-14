@@ -420,7 +420,7 @@ actual class AudioPlayer actual constructor() {
     }
 
     actual fun setTrackGain(gain: Float) {
-        currentTrackGain = gain.coerceIn(0.1f, 1f)
+        currentTrackGain = gain.coerceIn(0.1f, 3.0f)
         javaFxBackend.setTrackGain(currentTrackGain)
         ffmpegPumpBackend.setTrackGain(currentTrackGain)
         jlayerBackend.setTrackGain(currentTrackGain)

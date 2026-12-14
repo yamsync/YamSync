@@ -281,7 +281,7 @@ class FfmpegAudioPumpBackend(
             }
             line.analyzePcmChunk(chunk, alignedSize)
         }
-        val totalGain = (volumeToGain(currentVolume) * trackGain).coerceIn(0f, 1f)
+        val totalGain = (volumeToGain(currentVolume) * trackGain).coerceIn(0f, 3.0f)
         PcmGainProcessor.applyGainDirect(chunk, alignedSize, totalGain)
         line.write(chunk, 0, alignedSize)
     }
@@ -363,8 +363,8 @@ class FfmpegAudioPumpBackend(
                 var activeChunkTrackGain = active.trackGain
                 if (durNano > 0L && elapsedNano < durNano) {
                     val p = (elapsedNano.toDouble() / durNano.toDouble()).coerceIn(0.0, 1.0)
-                    val gainActive = (kotlin.math.sin(p * (kotlin.math.PI / 2)).toFloat() * active.trackGain).coerceIn(0f, 1f)
-                    val gainFading = (kotlin.math.cos(p * (kotlin.math.PI / 2)).toFloat() * (fading?.trackGain ?: 1f)).coerceIn(0f, 1f)
+                    val gainActive = (kotlin.math.sin(p * (kotlin.math.PI / 2)).toFloat() * active.trackGain).coerceIn(0f, 3.0f)
+                    val gainFading = (kotlin.math.cos(p * (kotlin.math.PI / 2)).toFloat() * (fading?.trackGain ?: 1f)).coerceIn(0f, 3.0f)
 
                     val fadingChunk = if (fading != null && !fading.isClosed) {
                         fading.pcmQueue.poll(10, TimeUnit.MILLISECONDS)
@@ -495,7 +495,7 @@ class FfmpegAudioPumpBackend(
     }
 
     override fun setTrackGain(gain: Float) {
-        val clamped = gain.coerceIn(0.1f, 1f)
+        val clamped = gain.coerceIn(0.1f, 3.0f)
         currentTrackGain = clamped
         activeSession?.trackGain = clamped
     }

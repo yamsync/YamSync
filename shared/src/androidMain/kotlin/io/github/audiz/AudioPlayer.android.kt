@@ -344,8 +344,8 @@ actual class AudioPlayer actual constructor() {
                     val inFactor = kotlin.math.sin(t * (kotlin.math.PI / 2)).toFloat().coerceIn(0f, 1f)
 
                     val baseGain = volumeToGain(currentVolume)
-                    val outGain = baseGain * outFactor * fadingTrackGain
-                    val inGain = baseGain * inFactor * activeTrackGain
+                    val outGain = (baseGain * outFactor * fadingTrackGain).coerceIn(0f, 1f)
+                    val inGain = (baseGain * inFactor * activeTrackGain).coerceIn(0f, 1f)
 
                     try { fadingPlayer?.volume = outGain } catch (_: Exception) {}
                     try { newPlayer.volume = inGain } catch (_: Exception) {}
@@ -357,7 +357,7 @@ actual class AudioPlayer actual constructor() {
                 fadingStreamSession?.close()
                 fadingStreamSession = null
 
-                val finalGain = volumeToGain(currentVolume) * activeTrackGain
+                val finalGain = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
                 try { newPlayer.volume = finalGain } catch (_: Exception) {}
             }
         } else {
@@ -377,7 +377,7 @@ actual class AudioPlayer actual constructor() {
 
             activePlayer = newPlayer
             activeStreamSession = newStreamSession
-            val gain = volumeToGain(currentVolume) * activeTrackGain
+            val gain = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
             try { newPlayer.volume = gain } catch (_: Exception) {}
 
             val newAudioSessionId = newPlayer.audioSessionId
@@ -402,7 +402,7 @@ actual class AudioPlayer actual constructor() {
             preparingStreamSession = streamSession
 
             val wasPlaying = try { activePlayer?.isPlaying == true } catch (_: Exception) { false }
-            val initialGain = volumeToGain(currentVolume) * (preparingTrackGain ?: activeTrackGain)
+            val initialGain = (volumeToGain(currentVolume) * (preparingTrackGain ?: activeTrackGain)).coerceIn(0f, 1f)
             newPlayer.volume = if (crossfadeMs > 0L && wasPlaying) 0f else initialGain
 
             var hasNotifiedStarted = false
@@ -798,7 +798,7 @@ actual class AudioPlayer actual constructor() {
         currentVolume = volume.coerceIn(0f, 1f)
         runOnMain {
             if (crossfadeJob?.isActive != true) {
-                val gain = volumeToGain(currentVolume) * activeTrackGain
+                val gain = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
                 try {
                     activePlayer?.volume = gain
                 } catch (_: Exception) {}
@@ -807,14 +807,14 @@ actual class AudioPlayer actual constructor() {
     }
 
     actual fun setTrackGain(gain: Float) {
-        val clamped = gain.coerceIn(0.1f, 1f)
+        val clamped = gain.coerceIn(0.1f, 3.0f)
         runOnMain {
             if (preparingPlayer != null) {
                 preparingTrackGain = clamped
             } else {
                 activeTrackGain = clamped
                 if (crossfadeJob?.isActive != true) {
-                    val totalGain = volumeToGain(currentVolume) * activeTrackGain
+                    val totalGain = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
                     try {
                         activePlayer?.volume = totalGain
                     } catch (_: Exception) {}

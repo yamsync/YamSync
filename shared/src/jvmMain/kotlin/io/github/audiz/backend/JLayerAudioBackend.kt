@@ -109,8 +109,8 @@ class JLayerAudioBackend(
 
                 while (header != null && !isPausedState && !Thread.currentThread().isInterrupted && sessionId == currentSessionId) {
                     val sampleBuffer = decoder.decodeFrame(header, bitstream) as SampleBuffer
-                    val gain = (volumeToGain(currentVolume) * currentTrackGain).coerceIn(0f, 1f)
-                    if (gain < 0.999f) {
+                    val gain = (volumeToGain(currentVolume) * currentTrackGain).coerceIn(0f, 3.0f)
+                    if (gain !in 0.999f..1.001f) {
                         val sBuf = sampleBuffer.buffer
                         val sLen = sampleBuffer.bufferLength
                         if (gain <= 0.0001f) {
@@ -259,7 +259,7 @@ class JLayerAudioBackend(
                                 EqualizerEngine.processPcm(buffer, readBytes)
                             }
                             line.analyzePcmChunk(buffer, readBytes)
-                            val totalGain = (volumeToGain(currentVolume) * currentTrackGain).coerceIn(0f, 1f)
+                            val totalGain = (volumeToGain(currentVolume) * currentTrackGain).coerceIn(0f, 3.0f)
                             PcmGainProcessor.applyGainDirect(buffer, readBytes, totalGain)
                         }
                         line.write(buffer, 0, readBytes)
@@ -347,7 +347,7 @@ class JLayerAudioBackend(
     }
 
     override fun setTrackGain(gain: Float) {
-        currentTrackGain = gain.coerceIn(0.1f, 1f)
+        currentTrackGain = gain.coerceIn(0.1f, 3.0f)
     }
 
     override fun getDurationMs(): Long = durationMs

@@ -262,8 +262,8 @@ actual class AudioPlayer actual constructor() {
                     val outFactor = kotlin.math.cos(t * (kotlin.math.PI / 2)).toFloat().coerceIn(0f, 1f)
                     val inFactor = kotlin.math.sin(t * (kotlin.math.PI / 2)).toFloat().coerceIn(0f, 1f)
 
-                    val outGain = volumeToGain(currentVolume * outFactor) * fadingTrackGain
-                    val inGain = volumeToGain(currentVolume * inFactor) * activeTrackGain
+                    val outGain = (volumeToGain(currentVolume * outFactor) * fadingTrackGain).coerceIn(0f, 1f)
+                    val inGain = (volumeToGain(currentVolume * inFactor) * activeTrackGain).coerceIn(0f, 1f)
 
                     try { fadingAvPlayer?.volume = outGain } catch (_: Throwable) {}
                     try { newPlayer.volume = inGain } catch (_: Throwable) {}
@@ -271,14 +271,14 @@ actual class AudioPlayer actual constructor() {
 
                 fadingAvPlayer?.let { discardPlayer(it) }
                 fadingAvPlayer = null
-                newPlayer.volume = volumeToGain(currentVolume) * activeTrackGain
+                newPlayer.volume = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
             }
         } else {
             if (outgoing != null && outgoing !== newPlayer) discardPlayer(outgoing)
             fadingAvPlayer = null
             avPlayer = newPlayer
             attachTimeObserver(newPlayer)
-            newPlayer.volume = volumeToGain(currentVolume) * activeTrackGain
+            newPlayer.volume = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
         }
     }
 
@@ -344,7 +344,7 @@ actual class AudioPlayer actual constructor() {
             if (crossfadeMs > 0L && (avPlayer?.rate ?: 0f) > 0f) {
                 newPlayer.volume = 0f
             } else {
-                newPlayer.volume = volumeToGain(currentVolume) * activeTrackGain
+                newPlayer.volume = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
             }
             newPlayer.play()
             startIosCrossfade(newPlayer, crossfadeMs)
@@ -418,7 +418,7 @@ actual class AudioPlayer actual constructor() {
             if (crossfadeMs > 0L && (avPlayer?.rate ?: 0f) > 0f) {
                 newPlayer.volume = 0f
             } else {
-                newPlayer.volume = volumeToGain(currentVolume) * activeTrackGain
+                newPlayer.volume = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
             }
             newPlayer.play()
             startIosCrossfade(newPlayer, crossfadeMs)
@@ -499,14 +499,14 @@ actual class AudioPlayer actual constructor() {
     actual fun setVolume(volume: Float) {
         currentVolume = volume.coerceIn(0f, 1f)
         if (crossfadeJob?.isActive != true) {
-            avPlayer?.volume = volumeToGain(currentVolume) * activeTrackGain
+            avPlayer?.volume = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
         }
     }
 
     actual fun setTrackGain(gain: Float) {
-        activeTrackGain = gain.coerceIn(0.1f, 1f)
+        activeTrackGain = gain.coerceIn(0.1f, 3.0f)
         if (crossfadeJob?.isActive != true) {
-            avPlayer?.volume = volumeToGain(currentVolume) * activeTrackGain
+            avPlayer?.volume = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
         }
     }
 

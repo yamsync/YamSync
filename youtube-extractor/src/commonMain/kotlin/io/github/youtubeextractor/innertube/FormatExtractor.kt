@@ -36,24 +36,43 @@ internal class FormatExtractor(
         val contentLengthBytes: Long,
         val itag: Int?,
         val protocol: StreamProtocol,
+        val loudnessDb: Double? = null,
     )
 
     fun extractVideoDetails(playerResponse: JsonObject): ParsedVideoDetails {
         val details = playerResponse["videoDetails"]?.jsonObject
         val title = details?.get("title")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         val durationSec = details?.get("lengthSeconds")?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
-        val loudnessDb = extractLoudnessDb(playerResponse)
+        val loudnessDb = extractRelativeLoudnessDb(playerResponse)
         return ParsedVideoDetails(title = title, durationMs = durationSec * 1000L, loudnessDb = loudnessDb)
     }
 
-    private fun extractLoudnessDb(playerResponse: JsonObject): Double? {
+    /**
+     * Возвращает относительную громкость в дБ относительно целевого уровня YouTube (-14 LUFS):
+     * положительное значение = трек громче нормы (нужно приглушить), отрицательное = тише нормы.
+     * Клиент iOS/visionOS отдаёт абсолютные значения (trackAbsoluteLoudnessLkfs / perceptualLoudnessDb + loudnessTargetLkfs),
+     * поэтому их необходимо переводить в относительные.
+     */
+    private fun extractRelativeLoudnessDb(playerResponse: JsonObject): Double? {
         val audioConfig = playerResponse["playerConfig"]?.jsonObject
             ?.get("audioConfig")?.jsonObject
             ?: return null
-        val raw = audioConfig["loudnessDb"]?.jsonPrimitive?.doubleOrNull
+
+        val directRelative = audioConfig["loudnessDb"]?.jsonPrimitive?.doubleOrNull
+            ?.takeIf { it.isFinite() }
+        if (directRelative != null) return directRelative
+
+        val targetLkfs = audioConfig["loudnessTargetLkfs"]?.jsonPrimitive?.doubleOrNull
+            ?.takeIf { it.isFinite() }
+            ?: -14.0
+
+        val absoluteLkfs = audioConfig["trackAbsoluteLoudnessLkfs"]?.jsonPrimitive?.doubleOrNull
+            ?.takeIf { it.isFinite() }
             ?: audioConfig["perceptualLoudnessDb"]?.jsonPrimitive?.doubleOrNull
+                ?.takeIf { it.isFinite() }
             ?: return null
-        return raw.takeIf { it.isFinite() }
+
+        return absoluteLkfs - targetLkfs
     }
 
     suspend fun extractAudioStreams(
@@ -116,7 +135,7 @@ internal class FormatExtractor(
             ChallengeSolveResult(emptyMap(), emptyMap())
         }
 
-        val loudnessDb = extractLoudnessDb(playerResponse)
+        val fallbackLoudnessDb = extractRelativeLoudnessDb(playerResponse)
 
         return candidates.mapNotNull { candidate ->
             var finalUrl = candidate.baseUrl
@@ -154,7 +173,7 @@ internal class FormatExtractor(
                 protocol = candidate.protocol,
                 clientName = profile.id,
                 poTokenApplied = !poToken.isNullOrBlank(),
-                loudnessDb = loudnessDb,
+                loudnessDb = candidate.loudnessDb ?: fallbackLoudnessDb,
             )
         }
     }
@@ -196,6 +215,7 @@ internal class FormatExtractor(
             val bitrateKbps = (bitrateBps / 1000L).toInt().takeIf { it > 0 }
             val contentLength = obj["contentLength"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
             val itag = obj["itag"]?.jsonPrimitive?.intOrNull
+            val formatLoudnessDb = obj["loudnessDb"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() }
 
             out.add(
                 RawCandidate(
@@ -208,6 +228,7 @@ internal class FormatExtractor(
                     contentLengthBytes = contentLength,
                     itag = itag,
                     protocol = StreamProtocol.HTTPS,
+                    loudnessDb = formatLoudnessDb,
                 )
             )
         }

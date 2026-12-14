@@ -483,7 +483,7 @@ class PlaybackManager(
         if (currentId != null) {
             applyTrackNormalizationGain(currentId)
         } else {
-            audioPlayer.setTrackGain(VolumeNormalization.MAX_GAIN)
+            audioPlayer.setTrackGain(VolumeNormalization.NEUTRAL_GAIN)
         }
     }
 
@@ -504,6 +504,12 @@ class PlaybackManager(
             loudnessDb = loudnessDb,
             r128 = r128,
         )
+        if (loudnessDb != null || r128 != null) {
+            io.github.audiz.util.AppLogger.d(
+                "PlaybackManager",
+                "🎚️ Нормализация [$targetTrackId]: enabled=$isVolumeNormalizationEnabled, loudnessDb=$loudnessDb, r128=${r128?.integratedLoudness}, gain=$gain",
+            )
+        }
         audioPlayer.setTrackGain(gain)
     }
 

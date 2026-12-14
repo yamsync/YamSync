@@ -125,4 +125,73 @@ class FormatExtractorTest {
         assertEquals(AudioCodec.OPUS, opus.codec)
         assertEquals("SOLVED_nRaw2", UrlQueryUtils.extractQueryParam(opus.url, "n"))
     }
+
+    @Test
+    fun convertsAbsoluteVisionOsLoudnessToRelativeAndPrefersFormatLoudness() = runBlocking {
+        val fakeSolver = object : JsChallengeSolver {
+            override suspend fun solve(
+                playerUrl: String,
+                loadPlayerCode: suspend () -> String,
+                nChallenges: Collection<String>,
+                sigChallenges: Collection<String>,
+            ): ChallengeSolveResult = ChallengeSolveResult(emptyMap(), emptyMap())
+
+            override fun close() = Unit
+        }
+
+        val playerJson = """
+            {
+              "videoDetails": {
+                "title": "It Must Have Been Love",
+                "lengthSeconds": "258"
+              },
+              "playerConfig": {
+                "audioConfig": {
+                  "perceptualLoudnessDb": -10.8,
+                  "enablePerFormatLoudness": true,
+                  "trackAbsoluteLoudnessLkfs": -10.8,
+                  "loudnessTargetLkfs": -14
+                }
+              },
+              "streamingData": {
+                "adaptiveFormats": [
+                  {
+                    "itag": 140,
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "averageBitrate": 129000,
+                    "contentLength": "4100000",
+                    "loudnessDb": 3.2,
+                    "url": "https://rr1.googlevideo.com/videoplayback?itag=140"
+                  },
+                  {
+                    "itag": 251,
+                    "mimeType": "audio/webm; codecs=\"opus\"",
+                    "averageBitrate": 160000,
+                    "contentLength": "5000000",
+                    "url": "https://rr1.googlevideo.com/videoplayback?itag=251"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val root = Json.parseToJsonElement(playerJson).jsonObject
+        val extractor = FormatExtractor(fakeSolver)
+        val details = extractor.extractVideoDetails(root)
+        assertTrue(kotlin.math.abs((details.loudnessDb ?: 0.0) - 3.2) < 0.001)
+
+        val streams = extractor.extractAudioStreams(
+            playerResponse = root,
+            profile = YouTubeClientProfiles.all.getValue("visionos"),
+            playerUrl = null,
+            loadPlayerCode = { "" },
+            poToken = null,
+        )
+
+        val aac = streams.first { it.itag == 140 }
+        assertTrue(kotlin.math.abs((aac.loudnessDb ?: 0.0) - 3.2) < 0.001)
+
+        val opus = streams.first { it.itag == 251 }
+        assertTrue(kotlin.math.abs((opus.loudnessDb ?: 0.0) - 3.2) < 0.001)
+    }
 }
