@@ -207,10 +207,20 @@ class MediaStreamClient(
         val external = isExternalMediaUrl(directUrl)
         val isGoogleVideo = "googlevideo.com" in directUrl.lowercase()
         var currentBaseUrl = if (isGoogleVideo) youTubeClient.resolveCurrentUrl(directUrl) else directUrl
+        if (currentBaseUrl.startsWith(YouTubeMusicClient.HLS_URL_PREFIX)) {
+            return youTubeClient.readHlsRange(currentBaseUrl, startByte, endByte)
+        }
         val httpClient = if (external) getExternalClient() else client
-        val maxAttempts = if (external) 3 else 1
+        val maxAttempts = when {
+            isGoogleVideo -> 5
+            external -> 3
+            else -> 1
+        }
 
         for (attempt in 1..maxAttempts) {
+            if (currentBaseUrl.startsWith(YouTubeMusicClient.HLS_URL_PREFIX)) {
+                return youTubeClient.readHlsRange(currentBaseUrl, startByte, endByte)
+            }
             val requestUrl = if (isGoogleVideo) {
                 YouTubeMusicClient.appendRangeQuery(currentBaseUrl, startByte, endByte)
             } else {

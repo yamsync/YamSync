@@ -39,6 +39,8 @@ interface YouTubeExtractor {
 
     suspend fun downloadAudio(videoId: String): DownloadedAudio
 
+    suspend fun reportClientFailure(clientName: String)
+
     fun close()
 
     companion object {
@@ -114,14 +116,20 @@ internal class DefaultYouTubeExtractor(
         return if (best.protocol == StreamProtocol.HLS) {
             streamDownloader.downloadHlsAudio(best)
         } else {
+            val failedClients = LinkedHashSet<String>()
             streamDownloader.downloadHttpsAudio(best) { failed ->
                 markDeprioritized(failed.clientName)
+                failedClients.add(failed.clientName)
                 runCatching {
-                    resolveBestAudioStream(videoId, excludeClients = setOf(failed.clientName))
-                }.getOrNull() ?: runCatching {
-                    resolveBestAudioStream(videoId)
+                    resolveBestAudioStream(videoId, excludeClients = failedClients)
                 }.getOrNull()
             }
+        }
+    }
+
+    override suspend fun reportClientFailure(clientName: String) {
+        if (clientName.isNotBlank()) {
+            markDeprioritized(clientName)
         }
     }
 

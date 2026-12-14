@@ -33,7 +33,24 @@ internal class YouTubeStreamDownloader(
     }
 
     suspend fun probeHttpsStream(stream: AudioStream): ProbeResult {
-        val probeUrl = UrlQueryUtils.upsertQueryParam(stream.url, "range", "0-0")
+        // YouTube CDN часто отдаёт первый 1 MiB для ограниченных клиентов и возвращает HTTP 403 ровно с байта 1048576.
+        // Проба сразу за границей 1 MiB отсекает такие потоки до старта воспроизведения.
+        val initialOffset = if (stream.contentLengthBytes > PROBE_PAST_1MB_OFFSET) PROBE_PAST_1MB_OFFSET else 0L
+        val initialResult = probeRangeByte(stream, initialOffset)
+        if (initialResult !is ProbeResult.Ready) return initialResult
+
+        if (initialOffset == 0L && initialResult.contentLengthBytes > PROBE_PAST_1MB_OFFSET) {
+            return when (probeRangeByte(stream, PROBE_PAST_1MB_OFFSET)) {
+                is ProbeResult.Ready -> initialResult
+                ProbeResult.Forbidden -> ProbeResult.Forbidden
+                ProbeResult.Failed -> ProbeResult.Failed
+            }
+        }
+        return initialResult
+    }
+
+    private suspend fun probeRangeByte(stream: AudioStream, offset: Long): ProbeResult {
+        val probeUrl = UrlQueryUtils.upsertQueryParam(stream.url, "range", "$offset-$offset")
         val response = getHttpClient().get(probeUrl) {
             header(HttpHeaders.UserAgent, stream.userAgent)
         }
@@ -41,7 +58,7 @@ internal class YouTubeStreamDownloader(
             logger?.log(
                 YouTubeLogger.Level.WARN,
                 TAG,
-                "Проверка потока ${stream.clientName} (itag=${stream.itag}) вернула HTTP 403",
+                "Проверка потока ${stream.clientName} (itag=${stream.itag}, offset=$offset) вернула HTTP 403",
             )
             return ProbeResult.Forbidden
         }
@@ -49,7 +66,7 @@ internal class YouTubeStreamDownloader(
             logger?.log(
                 YouTubeLogger.Level.WARN,
                 TAG,
-                "Проверка потока ${stream.clientName} (itag=${stream.itag}) вернула HTTP ${response.status.value}",
+                "Проверка потока ${stream.clientName} (itag=${stream.itag}, offset=$offset) вернула HTTP ${response.status.value}",
             )
             return ProbeResult.Failed
         }
@@ -178,14 +195,14 @@ internal class YouTubeStreamDownloader(
             var chunk: ByteArray? = null
             var restarted = false
 
-            for (attempt in 1..2) {
+            for (attempt in 1..4) {
                 try {
                     chunk = downloadRange(currentStream, offset, end)
                     break
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: HttpRangeException) {
-                    if (e.statusCode == 403 && attempt == 1) {
+                    if (e.statusCode == 403 && attempt < 4) {
                         val refreshed = onRefreshOnForbidden(currentStream)
                         if (refreshed != null) {
                             if (refreshed.protocol == StreamProtocol.HLS) {
@@ -273,6 +290,7 @@ internal class YouTubeStreamDownloader(
     companion object {
         private const val TAG = "StreamDownloader"
         private const val CHUNK_BYTES = 1024L * 1024L
+        private const val PROBE_PAST_1MB_OFFSET = 1024L * 1024L
         private val HLS_URI_ATTR_REGEX = Regex("""URI="([^"]+)"""")
         private val EXT_X_MAP_URI_REGEX = Regex("""#EXT-X-MAP:[^\n]*URI="([^"]+)"""")
     }

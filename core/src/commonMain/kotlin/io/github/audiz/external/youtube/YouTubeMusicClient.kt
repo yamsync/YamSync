@@ -89,6 +89,7 @@ class YouTubeMusicClient(
     private val urlToVideoId = mutableMapOf<String, String>()
     private val urlToClientName = mutableMapOf<String, String>()
     private val activeUrlByVideoId = mutableMapOf<String, String>()
+    private val failedClientsByVideoId = mutableMapOf<String, MutableSet<String>>()
     private val hlsAudioCache = LinkedHashMap<String, CachedHlsAudio>()
 
     fun userAgentForUrl(url: String): String = urlUserAgents[url] ?: DEFAULT_STREAM_USER_AGENT
@@ -110,26 +111,33 @@ class YouTubeMusicClient(
         val videoId = stateMutex.withLock { urlToVideoId[failedUrl] } ?: return null
         // Отдельный refreshMutex исключает deadlock с registerStream(), который берет stateMutex.
         return refreshMutex.withLock {
-            val (latest, failedClient) = stateMutex.withLock {
-                activeUrlByVideoId[videoId] to urlToClientName[failedUrl]
+            val (latest, failedClient, excludedClients) = stateMutex.withLock {
+                val currentLatest = activeUrlByVideoId[videoId]
+                val client = urlToClientName[failedUrl]
+                val failedSet = failedClientsByVideoId.getOrPut(videoId) { LinkedHashSet() }
+                if (client != null) {
+                    failedSet.add(client)
+                }
+                Triple(currentLatest, client, failedSet.toSet())
+            }
+            if (failedClient != null) {
+                extractor.reportClientFailure(failedClient)
             }
             if (latest != null && latest != failedUrl) {
                 return@withLock latest
             }
-            val exclude = failedClient?.let(::setOf) ?: emptySet()
             val meta = try {
-                getTrackStreamMeta(videoId, excludeProfiles = exclude)
+                getTrackStreamMeta(videoId, excludeProfiles = excludedClients)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                try {
-                    getTrackStreamMeta(videoId)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
+                null
             } ?: return@withLock null
+            if (meta.directUrl.startsWith(HLS_URL_PREFIX)) {
+                stateMutex.withLock {
+                    activeUrlByVideoId[videoId] = meta.directUrl
+                }
+            }
             meta.directUrl
         }
     }
@@ -1084,6 +1092,12 @@ class YouTubeMusicClient(
         videoId: String,
         excludeProfiles: Set<String> = emptySet(),
     ): TrackStreamMeta {
+        if (excludeProfiles.isEmpty()) {
+            stateMutex.withLock {
+                failedClientsByVideoId.remove(videoId)
+            }
+        }
+
         hlsAudioCache[videoId]?.let { cached ->
             return TrackStreamMeta(
                 directUrl = "$HLS_URL_PREFIX$videoId",

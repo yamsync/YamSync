@@ -62,11 +62,11 @@ data class YouTubeExtractorConfig(
         val DEFAULT_CLIENT_ORDER: List<String> = listOf(
             "visionos",
             "tv_simply",
+            "tv_downgraded",
             "ios",
             "android_vr",
-            "tv_samsung",
-            "tv_downgraded",
             "web_safari",
+            "tv_samsung",
         )
     }
 }
