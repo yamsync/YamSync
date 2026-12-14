@@ -60,8 +60,8 @@ fun SearchResultsList(
     onDeleteTrack: ((trackId: String, trackTitle: String, artistName: String) -> Unit)? = null,
     onAddToPlaylist: ((FullTrackInfo) -> Unit)? = null,
     searchSource: SearchSource = SearchSource.YANDEX,
-    isYouTubeEnabled: Boolean = true,
-    isSoundCloudEnabled: Boolean = true,
+    isYouTubeEnabled: Boolean = false,
+    isSoundCloudEnabled: Boolean = false,
     onSelectSearchSource: ((SearchSource) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {

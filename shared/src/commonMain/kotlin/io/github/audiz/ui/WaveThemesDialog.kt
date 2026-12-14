@@ -84,7 +84,7 @@ internal data class WaveThemesUiState(
     val currentWaveSeeds: List<String>,
     val activeWaveSource: WaveEngineSource = WaveEngineSource.YANDEX,
     val isWaveFallback: Boolean = false,
-    val isYouTubeEnabled: Boolean = true,
+    val isYouTubeEnabled: Boolean = false,
     val isWaveMode: Boolean,
     val isWaveLoading: Boolean,
     val isWaveCatalogLoading: Boolean,

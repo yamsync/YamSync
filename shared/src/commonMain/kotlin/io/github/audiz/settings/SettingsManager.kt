@@ -324,12 +324,12 @@ class SettingsManager(
         private set
 
     var isYouTubeEnabled by mutableStateOf(
-        loadAppConfig(AppConfigKeys.YOUTUBE_ENABLED)?.toBooleanStrictOrNull() ?: true
+        loadAppConfig(AppConfigKeys.YOUTUBE_ENABLED)?.toBooleanStrictOrNull() ?: false
     )
         private set
 
     var isSoundCloudEnabled by mutableStateOf(
-        loadAppConfig(AppConfigKeys.SOUNDCLOUD_ENABLED)?.toBooleanStrictOrNull() ?: true
+        loadAppConfig(AppConfigKeys.SOUNDCLOUD_ENABLED)?.toBooleanStrictOrNull() ?: false
     )
         private set
 

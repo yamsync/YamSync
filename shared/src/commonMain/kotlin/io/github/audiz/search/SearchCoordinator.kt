@@ -46,8 +46,8 @@ class SearchCoordinator(
     private val onPlayExternalTrackId: (String) -> Unit,
     private val onError: (String?) -> Unit,
     private val onSearchCleared: () -> Unit,
-    private val isYouTubeEnabled: () -> Boolean = { true },
-    private val isSoundCloudEnabled: () -> Boolean = { true },
+    private val isYouTubeEnabled: () -> Boolean = { false },
+    private val isSoundCloudEnabled: () -> Boolean = { false },
 ) {
     var searchQuery by mutableStateOf("")
     var activeSearchQuery by mutableStateOf<String?>(null)

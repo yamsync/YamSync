@@ -64,7 +64,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
 
     ExternalSourceToggleRow(
         title = "YouTube Music",
-        subtitle = "Поиск, Наша Волна, новые релизы и свежие треки",
+        subtitle = "Поиск, Наша Волна, новые релизы и свежие треки. На слабом устройстве загрузка треков может притормаживать и работать не быстро.",
         checked = state.isYouTubeEnabled,
         onCheckedChange = actions.onToggleYouTube,
     )
