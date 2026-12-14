@@ -515,5 +515,25 @@ class YamSyncTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun testSourceFolderDetectionAndWhitelistResolution() {
+        assertEquals("YouTube", YamSyncManager.detectSourceFolder("/music/YouTube/Enigma/Enigma — Mea Culpa.m4a"))
+        assertEquals("SoundCloud", YamSyncManager.detectSourceFolder("C:\\Music\\SoundCloud\\Artist\\Track.mp3"))
+        assertEquals("HQ", YamSyncManager.detectSourceFolder("/music/HQ/Artist/Track.flac"))
+        assertEquals("LQ", YamSyncManager.detectSourceFolder("/music/LQ/Artist/Track.m4a"))
+        assertNull(YamSyncManager.detectSourceFolder("/music/YamSync/Artist/Track.m4a"))
+
+        assertEquals("YouTube", YamSyncManager.resolveTargetSyncFolder("youtube"))
+        assertEquals("SoundCloud", YamSyncManager.resolveTargetSyncFolder("SoundCloud"))
+        assertEquals("HQ", YamSyncManager.resolveTargetSyncFolder("HQ"))
+        assertEquals("LQ", YamSyncManager.resolveTargetSyncFolder("LQ"))
+        assertEquals("YamSync", YamSyncManager.resolveTargetSyncFolder(null))
+        assertEquals("YamSync", YamSyncManager.resolveTargetSyncFolder("../etc"))
+
+        val local = YamSyncTrack(fileName = "Track.m4a", artist = "Enigma", title = "Mea Culpa", durationMs = 200_000L)
+        val remote = YamSyncTrack(fileName = "Track.m4a", artist = "Enigma", title = "Mea Culpa", sourceFolder = "YouTube")
+        assertEquals("YouTube", YamSyncDiffEngine.pickBestTrackRepresentation(local, remote).sourceFolder)
+    }
 }
 

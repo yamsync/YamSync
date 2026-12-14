@@ -194,6 +194,8 @@ actual fun resolveLocalPath(path: String): String {
                 candidateDirs.add(File(baseDir, "YamSync/$sanitizedParent"))
                 candidateDirs.add(File(baseDir, "HQ/$sanitizedParent"))
                 candidateDirs.add(File(baseDir, "LQ/$sanitizedParent"))
+                candidateDirs.add(File(baseDir, "YouTube/$sanitizedParent"))
+                candidateDirs.add(File(baseDir, "SoundCloud/$sanitizedParent"))
             }
         }
 
@@ -207,12 +209,16 @@ actual fun resolveLocalPath(path: String): String {
                     candidateDirs.add(File(baseDir, "YamSync/$potentialArtist"))
                     candidateDirs.add(File(baseDir, "HQ/$potentialArtist"))
                     candidateDirs.add(File(baseDir, "LQ/$potentialArtist"))
+                    candidateDirs.add(File(baseDir, "YouTube/$potentialArtist"))
+                    candidateDirs.add(File(baseDir, "SoundCloud/$potentialArtist"))
                     val sanArtist = sanitizeDirName(potentialArtist)
                     if (sanArtist != potentialArtist) {
                         candidateDirs.add(File(baseDir, sanArtist))
                         candidateDirs.add(File(baseDir, "YamSync/$sanArtist"))
                         candidateDirs.add(File(baseDir, "HQ/$sanArtist"))
                         candidateDirs.add(File(baseDir, "LQ/$sanArtist"))
+                        candidateDirs.add(File(baseDir, "YouTube/$sanArtist"))
+                        candidateDirs.add(File(baseDir, "SoundCloud/$sanArtist"))
                     }
                 }
                 break
@@ -574,7 +580,14 @@ actual fun deleteTrackFile(basePath: String, artist: String, trackTitle: String,
         val cleanTitle = trackTitle.trim()
         val sanitizedArtist = sanitizeDirName(cleanArtist.ifBlank { "Unknown Artist" })
         val knownExtensions = listOf("flac", "m4a", "aac", "mp3", "opus", "wav", "ogg")
-        val candidateFolders = listOf(File(basePath, "HQ"), File(basePath, "LQ"), File(basePath, "YouTube"), File(basePath, "SoundCloud"), File(basePath))
+        val candidateFolders = listOf(
+            File(basePath, "HQ"),
+            File(basePath, "LQ"),
+            File(basePath, "YouTube"),
+            File(basePath, "SoundCloud"),
+            File(basePath, "YamSync"),
+            File(basePath),
+        )
 
         var wasDeleted = false
         for (folder in candidateFolders) {

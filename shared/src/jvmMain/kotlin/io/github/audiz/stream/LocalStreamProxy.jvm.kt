@@ -532,6 +532,16 @@ actual object LocalStreamProxy {
             onTrackSavedCallback?.invoke(session.trackId, finalPath)
             return
         }
+        val resolvedElsewhere = io.github.audiz.resolveLocalPath(finalPath)
+        val elsewhereFile = File(resolvedElsewhere)
+        if (resolvedElsewhere != finalPath && elsewhereFile.exists() && elsewhereFile.length() > 0L) {
+            val isHqUpgrade = qualityFolder == "HQ" && !resolvedElsewhere.replace('\\', '/').contains("/HQ/", ignoreCase = true)
+            if (!isHqUpgrade) {
+                AppLogger.d("LocalStreamProxy", "⏭️ [StreamProxy] Дубликат пропущен, трек уже есть на диске: $resolvedElsewhere")
+                onTrackSavedCallback?.invoke(session.trackId, resolvedElsewhere)
+                return
+            }
+        }
 
         for (i in 0 until session.totalChunks) {
             if (!session.chunkCache.containsKey(i)) {

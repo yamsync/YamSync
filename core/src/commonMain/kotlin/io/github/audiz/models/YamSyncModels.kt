@@ -23,7 +23,8 @@ data class YamSyncTrack(
     val album: String = "",
     val durationMs: Long = 0L,
     val fileSize: Long = 0L,
-    val checksum: String = ""
+    val checksum: String = "",
+    val sourceFolder: String? = null,
 ) {
     /** Уникальный ключ трека для надежной дедупликации без привязки к наличию файла на диске */
     val matchKey: String

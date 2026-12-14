@@ -176,6 +176,15 @@ actual object LocalStreamProxy {
                     onTrackSavedCallback?.invoke(trackId, finalPath)
                     return@launch
                 }
+                val resolvedElsewhere = io.github.audiz.resolveLocalPath(finalPath)
+                if (resolvedElsewhere != finalPath && localFileExists(resolvedElsewhere)) {
+                    val isHqUpgrade = qualityFolder == "HQ" && !resolvedElsewhere.replace('\\', '/').contains("/HQ/", ignoreCase = true)
+                    if (!isHqUpgrade) {
+                        CoreLogger.d("LocalStreamProxy", "Дубликат пропущен: $resolvedElsewhere")
+                        onTrackSavedCallback?.invoke(trackId, resolvedElsewhere)
+                        return@launch
+                    }
+                }
 
                 val repo = repository ?: return@launch
                 val totalSize = meta.totalSizeBytes

@@ -156,12 +156,22 @@ class DownloadManager(
             downloadingTrackId = trackId
             try {
                 val quality = getSelectedQuality()
+                val cleanArtist = artistName.trim()
+                val cleanTitle = trackTitle.trim()
+                val isHqUpgradeTarget = quality == "2" && !io.github.audiz.external.isExternalTrackId(trackId)
+                val existingLocal = withContext(DispatcherIO) {
+                    localTrackResolver.findLocalTrackFile(trackId, cleanArtist, cleanTitle, quality)
+                }
+                if (existingLocal != null && (!isHqUpgradeTarget || existingLocal.contains("/HQ/", ignoreCase = true) || existingLocal.contains("\\HQ\\", ignoreCase = true))) {
+                    AppLogger.d("DownloadManager", "⏭️ Трек уже существует на диске: $existingLocal")
+                    onError("✅ Уже скачан: $cleanTitle")
+                    return@launch
+                }
+
                 val audioData = repository.downloadTrackAudio(trackId, quality = quality)
 
                 val rawExtension = audioData.type.substringBefore("-")
                 val extension = if (rawExtension.equals("aac", ignoreCase = true)) "m4a" else rawExtension
-                val cleanArtist = artistName.trim()
-                val cleanTitle = trackTitle.trim()
                 val fullFileName = sanitizeKeepSpaces(if (cleanArtist.isNotEmpty()) {
                     "$cleanArtist — $cleanTitle.$extension"
                 } else {
