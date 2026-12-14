@@ -262,7 +262,76 @@ class PlaybackManager(
     val systemMediaControls = SystemMediaControls()
     var isTrackLiked: ((String?) -> Boolean)? = null
     internal var trackLoudnessStore: TrackLoudnessStore? = null
+    private suspend fun resolveDeezerTrackForPlayback(
+        deezerTrackId: String,
+        artist: String,
+        title: String,
+    ): Pair<String, Long?>? {
+        resolvedDeezerIds[deezerTrackId]?.let { return it }
+        val query = listOf(artist.trim(), title.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+        if (query.isBlank()) return null
+
+        val normArtist = artist.trim().lowercase()
+        val normTitle = title.trim().lowercase()
+
+        val resolved: Pair<String, Long?>? = withContext(DispatcherIO) {
+            if (repository.getAccessToken().isNotBlank()) {
+                val ymTracks = try {
+                    repository.searchInstant(query).items.mapNotNull { it.track }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                val bestYm = ymTracks.firstOrNull { t ->
+                    t.title.trim().lowercase() == normTitle &&
+                        t.artists.any { it.name.trim().lowercase() == normArtist }
+                } ?: ymTracks.firstOrNull()
+                if (bestYm != null) {
+                    return@withContext bestYm.id to bestYm.albums.firstOrNull()?.id
+                }
+            }
+
+            if (isSoundCloudEnabled?.invoke() == true) {
+                val scTrack = try {
+                    repository.searchSoundCloudTracks(query, limit = 3).firstOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (scTrack != null) {
+                    return@withContext scTrack.id to null
+                }
+            }
+
+            if (checkYouTubeAvailable?.invoke() != false) {
+                val ytTrack = try {
+                    repository.searchYouTubeTracks(query, limit = 3).firstOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (ytTrack != null) {
+                    return@withContext ytTrack.id to null
+                }
+            }
+            null
+        }
+
+        if (resolved != null) {
+            if (resolvedDeezerIds.size >= 256) {
+                resolvedDeezerIds.keys.firstOrNull()?.let { resolvedDeezerIds.remove(it) }
+            }
+            resolvedDeezerIds[deezerTrackId] = resolved
+        }
+        return resolved
+    }
+
     internal var checkYouTubeAvailable: (suspend () -> Boolean)? = null
+    internal var isSoundCloudEnabled: (() -> Boolean)? = null
+    private val resolvedDeezerIds = LinkedHashMap<String, Pair<String, Long?>>()
     internal var isRecordOnlyListened: () -> Boolean = { false }
 
     var isPlaying by mutableStateOf(false)
@@ -916,8 +985,26 @@ class PlaybackManager(
                     return@launch
                 }
 
+                // 2.2. Ленивый резолв рекомендаций Deezer (dz:...) в реальный воспроизводимый источник
+                var effectiveTrackId = targetTrackId
+                var effectiveAlbumId = resolvedAlbumId
+                if (io.github.audiz.external.deezer.DeezerRecommendationClient.isDeezerTrackId(effectiveTrackId)) {
+                    val resolved = resolveDeezerTrackForPlayback(effectiveTrackId, cleanArtist, cleanTitle)
+                    if (resolved == null) {
+                        io.github.audiz.util.AppLogger.w("PlaybackManager", "Не удалось найти поток для Deezer-трека: $cleanArtist — $cleanTitle")
+                        skipFailedUpNext(targetTrackId)
+                        releasePlaybackWakeLock()
+                        isNextLoading = false
+                        isPrevLoading = false
+                        isPlayLoading = false
+                        return@launch
+                    }
+                    effectiveTrackId = resolved.first
+                    if (effectiveAlbumId == null) effectiveAlbumId = resolved.second
+                }
+
                 // 2.5. Быстрая проверка доступности YouTube до запуска прокси/FFmpeg (исключает 3-минутные таймауты).
-                if (io.github.audiz.external.isYouTubeTrackId(targetTrackId)) {
+                if (io.github.audiz.external.isYouTubeTrackId(effectiveTrackId)) {
                     val ytAvailable = checkYouTubeAvailable?.invoke() ?: true
                     if (!ytAvailable) {
                         audioPlayer.stop()
@@ -933,14 +1020,14 @@ class PlaybackManager(
                     }
                 }
 
-                val isPreloadedInMemory = preloaded?.trackId == targetTrackId && preloaded.quality == selectedQuality && preloaded.audioData != null
+                val isPreloadedInMemory = preloaded?.trackId == effectiveTrackId && preloaded.quality == selectedQuality && preloaded.audioData != null
 
                 if (!isPreloadedInMemory && LocalStreamProxy.isRunning()) {
-                    trackId = targetTrackId
-                    albumId = resolvedAlbumId
+                    trackId = effectiveTrackId
+                    albumId = effectiveAlbumId
                     trackTitle = cleanTitle
                     artistName = cleanArtist
-                    val knownDuration = findTrackInfo(targetTrackId)?.durationMs?.takeIf { it > 0 } ?: 0L
+                    val knownDuration = (findTrackInfo(effectiveTrackId) ?: findTrackInfo(targetTrackId))?.durationMs?.takeIf { it > 0 } ?: 0L
                     positionMs = 0L
                     durationMs = knownDuration
                     bitrate = DownloadedAudioWriter.defaultBitrate(selectedQuality)
@@ -949,14 +1036,14 @@ class PlaybackManager(
                     currentPlayingSizeBytes = null
 
                     val streamUrl = LocalStreamProxy.getStreamUrl(
-                        trackId = targetTrackId,
+                        trackId = effectiveTrackId,
                         quality = selectedQuality,
                         title = cleanTitle,
                         artist = cleanArtist
                     )
                     println("⚡ [Стриминг] Мгновенный запуск потока через LocalStreamProxy: $streamUrl")
                     isStreamingStarted = true
-                    startPlayerWithNormalization(targetTrackId, effectiveCrossfade) {
+                    startPlayerWithNormalization(effectiveTrackId, effectiveCrossfade) {
                         audioPlayer.playFromUrl(streamUrl, effectiveCrossfade)
                     }
 
@@ -971,12 +1058,12 @@ class PlaybackManager(
                         cleanArtist,
                         "",
                         durationMs,
-                        targetTrackId,
+                        effectiveTrackId,
                         coverUri,
-                        isLiked = isTrackLiked?.invoke(targetTrackId) == true
+                        isLiked = isTrackLiked?.invoke(effectiveTrackId) == true
                     )
                     systemMediaControls.updatePlaybackState(true, false, 0L)
-                    onTrackStarted?.invoke(targetTrackId, cleanTitle, cleanArtist, coverUri, isWave, source)
+                    onTrackStarted?.invoke(effectiveTrackId, cleanTitle, cleanArtist, coverUri, isWave, source)
                     startProgressPolling()
                     preloader.clearAudio()
                     planNextAndPreload()
@@ -987,22 +1074,22 @@ class PlaybackManager(
                     println("⚡ [Предзагрузка] Используем готовое аудио из памяти для: $cleanTitle")
                     preloaded.audioData
                 } else {
-                    repository.downloadTrackAudio(targetTrackId, quality = selectedQuality)
+                    repository.downloadTrackAudio(effectiveTrackId, quality = selectedQuality)
                 }
                 preloader.clearAudio()
 
-                trackId = targetTrackId
-                albumId = resolvedAlbumId
+                trackId = effectiveTrackId
+                albumId = effectiveAlbumId
                 trackTitle = cleanTitle
                 artistName = cleanArtist
-                applyDownloadedAudioInfo(audioData, targetTrackId, selectedQuality)
+                applyDownloadedAudioInfo(audioData, effectiveTrackId, selectedQuality)
 
                 if (isRecordToDisk() && !isRecordOnlyListened() && musicStoragePath.isNotBlank()) {
-                    val savedPath = audioWriter.save(targetTrackId, cleanTitle, cleanArtist, selectedQuality, audioData, coverUri)
+                    val savedPath = audioWriter.save(effectiveTrackId, cleanTitle, cleanArtist, selectedQuality, audioData, coverUri)
                     localTrackResolver.invalidateCache()
                     onTrackSavedToDisk?.invoke()
                     val resolvedFile = localTrackResolver.findLocalTrackFile(
-                        trackId = targetTrackId,
+                        trackId = effectiveTrackId,
                         artist = cleanArtist,
                         title = cleanTitle,
                         selectedQuality = selectedQuality
@@ -1012,16 +1099,16 @@ class PlaybackManager(
                         filePath = resolvedFile,
                         artist = cleanArtist,
                         title = cleanTitle,
-                        loudnessDb = audioData.loudnessDb ?: streamLoudnessDbCache[targetTrackId],
-                        r128 = findTrackInfo(targetTrackId)?.r128,
+                        loudnessDb = audioData.loudnessDb ?: streamLoudnessDbCache[effectiveTrackId],
+                        r128 = findTrackInfo(effectiveTrackId)?.r128,
                     )
-                    startPlayerWithNormalization(targetTrackId, effectiveCrossfade, audioData.loudnessDb) {
+                    startPlayerWithNormalization(effectiveTrackId, effectiveCrossfade, audioData.loudnessDb) {
                         audioPlayer.playFromFile(resolvedFile, effectiveCrossfade)
                     }
                 } else {
                     println("💾 Record to disk выключен: воспроизводим трек без сохранения в библиотеку")
                     currentPlayingFilePath = null
-                    startPlayerWithNormalization(targetTrackId, effectiveCrossfade, audioData.loudnessDb) {
+                    startPlayerWithNormalization(effectiveTrackId, effectiveCrossfade, audioData.loudnessDb) {
                         audioPlayer.playFromBytes(audioData.result, effectiveCrossfade)
                     }
                 }
@@ -1037,12 +1124,12 @@ class PlaybackManager(
                     cleanArtist,
                     "",
                     durationMs,
-                    targetTrackId,
+                    effectiveTrackId,
                     coverUri,
-                    isLiked = isTrackLiked?.invoke(targetTrackId) == true
+                    isLiked = isTrackLiked?.invoke(effectiveTrackId) == true
                 )
                 systemMediaControls.updatePlaybackState(true, false, 0L)
-                onTrackStarted?.invoke(targetTrackId, cleanTitle, cleanArtist, coverUri, isWave, source)
+                onTrackStarted?.invoke(effectiveTrackId, cleanTitle, cleanArtist, coverUri, isWave, source)
                 startProgressPolling()
                 planNextAndPreload()
 

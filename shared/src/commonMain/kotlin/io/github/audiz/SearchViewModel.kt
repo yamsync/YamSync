@@ -1011,6 +1011,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     ).also {
         it.trackLoudnessStore = trackLoudnessStore
         it.checkYouTubeAvailable = { youTubeAvailabilityMonitor.checkAvailability() }
+        it.isSoundCloudEnabled = { settingsManager.isSoundCloudEnabled }
         it.isRecordOnlyListened = { downloadManager.isRecordOnlyListenedActive }
     }
 

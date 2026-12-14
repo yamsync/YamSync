@@ -819,15 +819,21 @@ class WaveManager(
         result: OurWaveBatchResult,
         notifyOnInitialFallback: Boolean = false,
     ) {
+        val prevSource = effectiveWaveSource
         val wasFallback = isWaveFallback
         effectiveWaveSource = result.effectiveSource
         isWaveFallback = result.isFallback
-        if (result.isFallback && (!wasFallback || notifyOnInitialFallback)) {
+        if (result.isFallback && (!wasFallback || prevSource != result.effectiveSource || notifyOnInitialFallback)) {
+            val targetLabel = when (result.effectiveSource) {
+                WaveEngineSource.OUR_DEEZER -> "Deezer"
+                WaveEngineSource.OUR_OFFLINE -> "диск"
+                else -> result.effectiveSource.badgeLabel
+            }
             val reason = result.fallbackReason?.takeIf { it.isNotBlank() }
             val message = if (reason != null) {
-                "Наша Волна перешла на диск: $reason"
+                "Наша Волна перешла на $targetLabel: $reason"
             } else {
-                "Наша Волна перешла на диск: YouTube Music недоступен"
+                "Наша Волна перешла на $targetLabel: YouTube Music недоступен"
             }
             onError?.invoke(message)
         }

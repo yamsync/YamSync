@@ -481,6 +481,7 @@ class OurWaveEngine internal constructor(
     )
 
     private val radioCache = LinkedHashMap<String, CachedRadioEntry>()
+    private val deezerRadioCache = LinkedHashMap<String, CachedRadioEntry>()
     private val seedSearchCache = LinkedHashMap<String, CachedSeedResolution>()
     private var rateLimitedUntilMs: Long = 0L
     private var lastRateLimitReason: String? = null
@@ -603,15 +604,30 @@ class OurWaveEngine internal constructor(
             }
         }
 
-        val radioResult = if (checkYouTubeAvailable()) {
+        val ytRadioResult = if (checkYouTubeAvailable()) {
             collectYouTubeRadioCandidates(seedTracks)
         } else {
-            AppLogger.w(TAG, "YouTube недоступен — пропускаем YouTube Radio и используем офлайн-фоллбэк")
+            AppLogger.w(TAG, "YouTube недоступен — пропускаем YouTube Radio и пробуем Deezer")
             RadioCollectionResult(
                 candidates = emptyList(),
                 resolvedVideoIdsBySeedId = emptyMap(),
                 failureReason = "YouTube Music недоступен (проверьте сеть или прокси)",
             )
+        }
+        val usingDeezerFallback: Boolean
+        val radioResult: RadioCollectionResult = if (ytRadioResult.candidates.isNotEmpty()) {
+            usingDeezerFallback = false
+            ytRadioResult
+        } else {
+            val deezerResult = collectDeezerRadioCandidates(seedTracks)
+            if (deezerResult.candidates.isNotEmpty()) {
+                usingDeezerFallback = true
+                AppLogger.i(TAG, "Переключились на Deezer Radio (${deezerResult.candidates.size} кандидатов)")
+                deezerResult.copy(failureReason = ytRadioResult.failureReason)
+            } else {
+                usingDeezerFallback = false
+                ytRadioResult
+            }
         }
         if (radioResult.candidates.isEmpty() && downloaded.isNotEmpty()) {
             return generateOfflineBatch(
@@ -625,7 +641,7 @@ class OurWaveEngine internal constructor(
                 batchSize = batchSize,
                 now = now,
                 isFallback = true,
-                fallbackReason = radioResult.failureReason ?: "YouTube Music не вернул рекомендации",
+                fallbackReason = radioResult.failureReason ?: "YouTube Music и Deezer не вернули рекомендации",
             )
         }
         recordRadioSimilarityEdges(seedTracks, radioResult)
@@ -739,8 +755,9 @@ class OurWaveEngine internal constructor(
         return OurWaveBatchResult(
             tracks = finalTracks,
             trackOriginSeeds = rankedOrigins,
-            effectiveSource = WaveEngineSource.OUR_YOUTUBE,
-            isFallback = false,
+            effectiveSource = if (usingDeezerFallback) WaveEngineSource.OUR_DEEZER else WaveEngineSource.OUR_YOUTUBE,
+            isFallback = usingDeezerFallback,
+            fallbackReason = if (usingDeezerFallback) radioResult.failureReason else null,
         )
     }
 
@@ -956,6 +973,72 @@ class OurWaveEngine internal constructor(
         }
     }
 
+    private suspend fun collectDeezerRadioCandidates(seedTracks: List<FullTrackInfo>): RadioCollectionResult {
+        val uniqueArtists = ArrayList<String>(MAX_RADIO_SEEDS_PER_BATCH)
+        val seenArtists = HashSet<String>()
+        for (seed in seedTracks) {
+            if (uniqueArtists.size >= MAX_RADIO_SEEDS_PER_BATCH) break
+            val artist = seed.artists.firstOrNull()?.name?.trim().orEmpty()
+            val norm = artist.lowercase()
+            if (artist.isNotEmpty() && norm != "unknown artist" && seenArtists.add(norm)) {
+                uniqueArtists.add(artist)
+            }
+        }
+        if (uniqueArtists.isEmpty()) {
+            return RadioCollectionResult(emptyList(), emptyMap())
+        }
+
+        val candidates = ArrayList<Pair<String, FullTrackInfo>>()
+        var networkCalls = 0
+        for (artist in uniqueArtists) {
+            val cacheKey = artist.lowercase()
+            val seedKey = "$DEEZER_ORIGIN_PREFIX$artist"
+            val cached = getCachedDeezerRadio(cacheKey)
+            if (cached != null) {
+                for (t in cached) candidates.add(seedKey to t)
+                if (candidates.size >= TARGET_RADIO_CANDIDATES) break
+                continue
+            }
+
+            if (networkCalls > 0) delay(INTER_REQUEST_DELAY_MS)
+            networkCalls++
+
+            val tracks = try {
+                withContext(DispatcherIO) {
+                    repository.getDeezerRadioTracks(artist, limit = 20)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.w(TAG, "Ошибка Deezer Radio для '$artist': ${e.message}")
+                emptyList()
+            }
+
+            if (tracks.isNotEmpty()) {
+                putCachedDeezerRadio(cacheKey, tracks)
+                for (t in tracks) candidates.add(seedKey to t)
+                if (candidates.size >= TARGET_RADIO_CANDIDATES) break
+            }
+        }
+        return RadioCollectionResult(candidates = candidates, resolvedVideoIdsBySeedId = emptyMap())
+    }
+
+    private fun getCachedDeezerRadio(artistKey: String): List<FullTrackInfo>? {
+        val entry = deezerRadioCache[artistKey] ?: return null
+        if (nowMs() - entry.cachedAtMs > RADIO_CACHE_TTL_MS) {
+            deezerRadioCache.remove(artistKey)
+            return null
+        }
+        return entry.tracks
+    }
+
+    private fun putCachedDeezerRadio(artistKey: String, tracks: List<FullTrackInfo>) {
+        if (deezerRadioCache.size >= RADIO_CACHE_MAX_SIZE && artistKey !in deezerRadioCache) {
+            deezerRadioCache.keys.firstOrNull()?.let { deezerRadioCache.remove(it) }
+        }
+        deezerRadioCache[artistKey] = CachedRadioEntry(tracks = tracks, cachedAtMs = nowMs())
+    }
+
     private fun recordRadioSimilarityEdges(
         seedTracks: List<FullTrackInfo>,
         radioResult: RadioCollectionResult,
@@ -965,8 +1048,11 @@ class OurWaveEngine internal constructor(
         val seedArtistByOriginKey = HashMap<String, String>(seedTracks.size)
         for (seed in seedTracks) {
             val artist = seed.artists.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: continue
-            val vid = radioResult.resolvedVideoIdsBySeedId[seed.id] ?: extractYouTubeVideoId(seed.id) ?: continue
-            seedArtistByOriginKey["yt:$vid"] = artist
+            val vid = radioResult.resolvedVideoIdsBySeedId[seed.id] ?: extractYouTubeVideoId(seed.id)
+            if (vid != null) {
+                seedArtistByOriginKey["yt:$vid"] = artist
+            }
+            seedArtistByOriginKey["$DEEZER_ORIGIN_PREFIX$artist"] = artist
         }
         val candidatesByOrigin = HashMap<String, MutableList<String>>()
         for ((originKey, candidate) in radioResult.candidates) {
@@ -1076,6 +1162,7 @@ class OurWaveEngine internal constructor(
 
     companion object {
         private const val TAG = "OurWaveEngine"
+        private const val DEEZER_ORIGIN_PREFIX = "dz_artist:"
         private const val RADIO_CACHE_TTL_MS = 20 * 60_000L
         private const val RADIO_CACHE_MAX_SIZE = 64
         private const val SEED_SEARCH_CACHE_TTL_MS = 30 * 60_000L

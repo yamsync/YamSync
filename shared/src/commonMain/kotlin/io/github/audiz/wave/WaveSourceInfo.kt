@@ -10,6 +10,7 @@ enum class WaveEngineSource(
 ) {
     YANDEX(badgeLabel = "Яндекс", compactBadgeLabel = "ЯМ", headerPrefix = "МОЯ ВОЛНА"),
     OUR_YOUTUBE(badgeLabel = "YouTube", compactBadgeLabel = "YT", headerPrefix = "НАША ВОЛНА"),
+    OUR_DEEZER(badgeLabel = "Deezer", compactBadgeLabel = "DZ", headerPrefix = "НАША ВОЛНА"),
     OUR_OFFLINE(badgeLabel = "Диск", compactBadgeLabel = "ОФ", headerPrefix = "ОФЛАЙН-ВОЛНА"),
 }
 
@@ -28,6 +29,7 @@ fun resolveTrackSourceShortLabel(trackId: String?, isLocalTrack: Boolean): Strin
         isLocalTrack || trimmed.startsWith("local:") -> "Диск"
         isYouTubeTrackId(trimmed) -> "YT"
         isSoundCloudTrackId(trimmed) -> "SC"
+        trimmed.startsWith("dz:") -> "DZ"
         trimmed.startsWith("liked:") -> null
         else -> "ЯМ"
     }

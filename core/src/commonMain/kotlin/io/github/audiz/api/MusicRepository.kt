@@ -1,5 +1,6 @@
 package io.github.audiz.api
 
+import io.github.audiz.external.deezer.DeezerRecommendationClient
 import io.github.audiz.external.isYouTubeBrowseId
 import io.github.audiz.external.soundcloud.SoundCloudClient
 import io.github.audiz.external.youtube.YouTubeMusicClient
@@ -15,6 +16,7 @@ class MusicRepository(
         getProxySettings = { externalHttpClientHolder.currentProxy },
     ),
     val soundCloudClient: SoundCloudClient = SoundCloudClient { externalHttpClientHolder.client },
+    val deezerRecommendationClient: DeezerRecommendationClient = DeezerRecommendationClient { externalHttpClientHolder.client },
     val searchClient: SearchClient = SearchClient(context),
     val playlistsClient: PlaylistsClient = PlaylistsClient(context, searchClient),
     val mediaStreamClient: MediaStreamClient = MediaStreamClient(
@@ -46,6 +48,9 @@ class MusicRepository(
 
     suspend fun getYouTubeRadioTracks(videoId: String, limit: Int = 25): List<FullTrackInfo> =
         youTubeMusicClient.getRadioTracks(videoId, limit)
+
+    suspend fun getDeezerRadioTracks(artistName: String, limit: Int = 25): List<FullTrackInfo> =
+        deezerRecommendationClient.getArtistRadioTracks(artistName, limit)
 
     suspend fun searchSoundCloudTracks(query: String, limit: Int = 25): List<TrackInfo> =
         soundCloudClient.searchTracks(query, limit)
