@@ -43,6 +43,7 @@ class YamSyncManager(
     private val getMusicStoragePath: () -> String,
     private val onPlaylistsUpdated: () -> Unit
 ) {
+    internal var trackLoudnessStore: io.github.audiz.player.TrackLoudnessStore? = null
     var connectionState by mutableStateOf<YamSyncConnectionState>(YamSyncConnectionState.Disconnected)
         private set
 
@@ -365,6 +366,7 @@ class YamSyncManager(
                 fileSize = getFileSize(cleanPath),
                 checksum = "${artistName.lowercase()}_${titleName.lowercase()}",
                 sourceFolder = detectSourceFolder(cleanPath),
+                loudnessDb = trackLoudnessStore?.findLoudnessDb(cleanPath, artistName, titleName),
             )
             availableFiles.add(syncTrack)
             seenAvailablePaths.add(pathLower)
@@ -404,6 +406,7 @@ class YamSyncManager(
                         fileSize = getFileSize(existing),
                         checksum = "${artist.lowercase()}_${title.lowercase()}",
                         sourceFolder = detectSourceFolder(existing),
+                        loudnessDb = trackLoudnessStore?.findLoudnessDb(existing, artist, title),
                     )
                     availableFiles.add(syncTrack)
                     seenAvailablePaths.add(existing.lowercase())
@@ -1229,6 +1232,9 @@ class YamSyncManager(
                 onSuccess = { size ->
                     downloadedFilePathsByFileName[cleanFileName.lowercase()] = savedFilePath
                     downloadedFilePathsByFileName[track.fileName.lowercase()] = savedFilePath
+                    track.loudnessDb?.let { db ->
+                        trackLoudnessStore?.recordSavedTrack(savedFilePath, track.artist, track.title, db)
+                    }
                     successCount++
                     fileTransfers[track.matchKey] = YamSyncTransferProgress(
                         fileName = track.fileName,
@@ -1319,7 +1325,12 @@ class YamSyncManager(
                 val existingOnDisk = resolveLocalPath(syncTrack.fileName).takeIf { localFileExists(it) }
                     ?: resolveLocalPath(fallbackCandidate).takeIf { localFileExists(it) }
                     ?: resolveLocalPath(legacyCandidate).takeIf { localFileExists(it) }
-                if (existingOnDisk != null) return@mapNotNull existingOnDisk
+                if (existingOnDisk != null) {
+                    syncTrack.loudnessDb?.let { db ->
+                        trackLoudnessStore?.recordSavedTrack(existingOnDisk, syncTrack.artist, syncTrack.title, db)
+                    }
+                    return@mapNotNull existingOnDisk
+                }
 
                 val found = downloadedTracks.firstOrNull {
                     val fn = (it.realId ?: it.id.removePrefix("local:")).substringAfterLast('/').substringAfterLast('\\')

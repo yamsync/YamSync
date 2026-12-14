@@ -973,6 +973,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getMusicStoragePath = { settingsManager.musicStoragePath },
         onPlaylistsUpdated = { playlistManager.loadLocalPlaylistsFromDisk() }
     ).apply {
+        trackLoudnessStore = this@SearchViewModel.trackLoudnessStore
         playlistManager.onLocalPlaylistsChanged = {
             invalidateLocalManifestAndRefresh()
         }

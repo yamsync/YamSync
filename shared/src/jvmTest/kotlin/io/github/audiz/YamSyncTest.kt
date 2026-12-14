@@ -532,8 +532,10 @@ class YamSyncTest {
         assertEquals("YamSync", YamSyncManager.resolveTargetSyncFolder("../etc"))
 
         val local = YamSyncTrack(fileName = "Track.m4a", artist = "Enigma", title = "Mea Culpa", durationMs = 200_000L)
-        val remote = YamSyncTrack(fileName = "Track.m4a", artist = "Enigma", title = "Mea Culpa", sourceFolder = "YouTube")
-        assertEquals("YouTube", YamSyncDiffEngine.pickBestTrackRepresentation(local, remote).sourceFolder)
+        val remote = YamSyncTrack(fileName = "Track.m4a", artist = "Enigma", title = "Mea Culpa", sourceFolder = "YouTube", loudnessDb = -11.2)
+        val picked = YamSyncDiffEngine.pickBestTrackRepresentation(local, remote)
+        assertEquals("YouTube", picked.sourceFolder)
+        assertEquals(-11.2, picked.loudnessDb)
     }
 }
 

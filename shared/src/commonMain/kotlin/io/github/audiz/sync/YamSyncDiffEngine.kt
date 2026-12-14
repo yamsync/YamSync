@@ -287,8 +287,10 @@ object YamSyncDiffEngine {
         val remoteScore = scoreTrackMetadata(remote)
         val winner = if (localScore >= remoteScore) local else remote
         val other = if (winner === local) remote else local
-        return if (winner.sourceFolder == null && !other.sourceFolder.isNullOrBlank()) {
-            winner.copy(sourceFolder = other.sourceFolder)
+        val mergedFolder = winner.sourceFolder ?: other.sourceFolder
+        val mergedLoudness = winner.loudnessDb ?: other.loudnessDb
+        return if (mergedFolder != winner.sourceFolder || mergedLoudness != winner.loudnessDb) {
+            winner.copy(sourceFolder = mergedFolder, loudnessDb = mergedLoudness)
         } else {
             winner
         }
