@@ -131,6 +131,7 @@ jobs:
         run: |
           mkdir -p release-android
           VERSION="${APP_VERSION#v}"
+          VERSION="${VERSION%%-*}"
           [ -z "$VERSION" ] && VERSION="1.0.0"
           APK_FILE=$(find androidApp/build/outputs/apk/release -name "*.apk" 2>/dev/null | head -n 1)
           if [ -z "$APK_FILE" ]; then
@@ -205,6 +206,9 @@ jobs:
           chmod +x gradlew
           ./gradlew :shared:compileKotlinIosArm64 --stacktrace
           ./gradlew --stop
+          VERSION="${APP_VERSION#v}"
+          VERSION="${VERSION%%-*}"
+          [ -z "$VERSION" ] && VERSION="1.0.0"
           mkdir -p build release-ios/Payload
           xcodebuild -project iosApp/iosApp.xcodeproj \
             -scheme iosApp \
@@ -212,12 +216,11 @@ jobs:
             -destination 'generic/platform=iOS' \
             -archivePath build/iosApp.xcarchive \
             archive \
+            MARKETING_VERSION="$VERSION" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-          VERSION="${APP_VERSION#v}"
-          [ -z "$VERSION" ] && VERSION="1.0.0"
           mkdir -p release-ios/Payload
           cp -r build/iosApp.xcarchive/Products/Applications/*.app release-ios/Payload/
           cd release-ios && zip -r -9 "yamsync-${VERSION}.ipa" Payload
@@ -257,7 +260,7 @@ jobs:
         with:
           files: release-files/*
           draft: false
-          prerelease: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           tag_name: ${{ github.ref_name }}
         env:
