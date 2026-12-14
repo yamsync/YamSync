@@ -232,9 +232,8 @@ class OurWaveEngineTest {
             excludedNormalizedIds = emptySet(),
             excludedTasteKeys = emptySet(),
         )
-        assertEquals(2, discoverExploring.size)
+        assertEquals(1, discoverExploring.size)
         assertEquals("yt:vidA1", discoverExploring[0].second.id)
-        assertEquals("yt:b2", discoverExploring[1].second.id)
 
         val personalExploring = OurWaveRanker.buildCalibrationAnchors(
             seedTracks = seeds,
@@ -244,7 +243,7 @@ class OurWaveEngineTest {
             excludedNormalizedIds = emptySet(),
             excludedTasteKeys = emptySet(),
         )
-        assertEquals(3, personalExploring.size)
+        assertEquals(1, personalExploring.size)
 
         val discoverLocked = OurWaveRanker.buildCalibrationAnchors(
             seedTracks = seeds,

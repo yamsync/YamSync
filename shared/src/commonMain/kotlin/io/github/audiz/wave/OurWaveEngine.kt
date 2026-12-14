@@ -192,6 +192,7 @@ internal object OurWaveRanker {
         recentArtistNames: List<String> = emptyList(),
         sessionMood: OurWaveSessionSnapshot = OurWaveSessionSnapshot.EMPTY,
         originSeedsByTrackId: Map<String, String> = emptyMap(),
+        startsAfterFamiliar: Boolean = false,
         random: Random = Random.Default,
     ): List<FullTrackInfo> {
         if (candidates.isEmpty() || limit <= 0) return emptyList()
@@ -239,7 +240,7 @@ internal object OurWaveRanker {
             val jitter = random.nextFloat() * 0.65f
             val baseScore = artistContribution + genreContribution + moodAdjustment + modeAdjustment + sessionCooldown + jitter
             val originSeed = originSeedsByTrackId[normalizeCanonicalTrackId(track.id)]
-            RankedCandidate(track, primaryArtist, originSeed, baseScore)
+            RankedCandidate(track, primaryArtist, originSeed, isLiked, baseScore)
         }.toMutableList()
 
         val selected = ArrayList<FullTrackInfo>(minOf(limit, scored.size))
@@ -250,6 +251,7 @@ internal object OurWaveRanker {
         }
         val artistCountsInBatch = HashMap<String, Int>()
         var lastOriginSeed: String? = null
+        var tracksSinceLastFamiliar = if (startsAfterFamiliar) 0 else FAMILIAR_MIN_SPACING
         val interleaveClusters = sessionMood.phase == WaveMoodPhase.EXPLORING && originSeedsByTrackId.isNotEmpty()
 
         while (selected.size < limit && scored.isNotEmpty()) {
@@ -263,7 +265,8 @@ internal object OurWaveRanker {
                 val artist = cand.primaryArtist
                 val batchCount = if (artist.isEmpty()) 0 else artistCountsInBatch[artist] ?: 0
                 val recentOccurrences = if (artist.isEmpty()) 0 else recentWindow.count { it == artist }
-                val satisfiesStrict = artist.isEmpty() || (batchCount < maxPerArtistInBatch && recentOccurrences == 0)
+                val familiarSpacingOk = !cand.isFamiliar || mode == OurWaveMode.OFFLINE || tracksSinceLastFamiliar >= FAMILIAR_MIN_SPACING
+                val satisfiesStrict = (artist.isEmpty() || (batchCount < maxPerArtistInBatch && recentOccurrences == 0)) && familiarSpacingOk
                 val clusterBonus = if (interleaveClusters && cand.originSeed != null && cand.originSeed != lastOriginSeed) 0.55f else 0f
                 val effectiveBase = cand.baseScore + clusterBonus
 
@@ -272,7 +275,8 @@ internal object OurWaveRanker {
                     bestStrictIdx = i
                 }
 
-                val fallbackScore = effectiveBase - recentOccurrences * 8.0f - batchCount * 6.0f
+                val familiarPenalty = if (!familiarSpacingOk) 5.0f else 0f
+                val fallbackScore = effectiveBase - recentOccurrences * 8.0f - batchCount * 6.0f - familiarPenalty
                 if (fallbackScore > bestFallbackScore) {
                     bestFallbackScore = fallbackScore
                     bestFallbackIdx = i
@@ -283,6 +287,7 @@ internal object OurWaveRanker {
             val picked = scored.removeAt(chosenIdx)
             selected.add(picked.track)
             lastOriginSeed = picked.originSeed
+            tracksSinceLastFamiliar = if (picked.isFamiliar) 0 else (tracksSinceLastFamiliar + 1)
             if (picked.primaryArtist.isNotEmpty()) {
                 artistCountsInBatch[picked.primaryArtist] = (artistCountsInBatch[picked.primaryArtist] ?: 0) + 1
                 if (recentWindow.size >= minArtistSpacing) recentWindow.removeFirst()
@@ -319,6 +324,7 @@ internal object OurWaveRanker {
         val track: FullTrackInfo,
         val primaryArtist: String,
         val originSeed: String?,
+        val isFamiliar: Boolean,
         val baseScore: Float,
     )
 
@@ -332,16 +338,8 @@ internal object OurWaveRanker {
         isDisliked: (FullTrackInfo) -> Boolean = { false },
     ): List<Pair<String, FullTrackInfo>> {
         if (sessionMood.phase != WaveMoodPhase.EXPLORING) return emptyList()
-        val maxAnchors = when (mode) {
-            OurWaveMode.DISCOVER -> 2
-            OurWaveMode.PERSONAL -> 3
-            OurWaveMode.OFFLINE, OurWaveMode.TRACK -> return emptyList()
-        }
-        val result = ArrayList<Pair<String, FullTrackInfo>>(maxAnchors)
-        val usedArtists = HashSet<String>()
-        val usedIds = HashSet<String>()
+        if (mode == OurWaveMode.OFFLINE || mode == OurWaveMode.TRACK) return emptyList()
         for (seed in seedTracks) {
-            if (result.size >= maxAnchors) break
             val resolvedVid = resolvedVideoIdsBySeedId[seed.id]
             val playable = if (seed.id.startsWith("liked:")) {
                 if (resolvedVid.isNullOrBlank()) continue
@@ -350,16 +348,14 @@ internal object OurWaveRanker {
                 seed
             }
             val normId = normalizeCanonicalTrackId(playable.id)
-            if (normId.isBlank() || normId in excludedNormalizedIds || !usedIds.add(normId)) continue
+            if (normId.isBlank() || normId in excludedNormalizedIds) continue
             val keys = trackTasteKeys(playable)
             if (keys.any { it in excludedTasteKeys }) continue
             if (isDisliked(playable)) continue
-            val primaryArtist = normalizeTrackTastePart(playable.artists.firstOrNull()?.name.orEmpty())
-            if (primaryArtist.isNotEmpty() && !usedArtists.add(primaryArtist)) continue
             val originSeedKey = resolvedVid?.let { "yt:$it" } ?: normId
-            result.add(originSeedKey to playable)
+            return listOf(originSeedKey to playable)
         }
-        return result
+        return emptyList()
     }
 
     fun trackTasteKeys(track: FullTrackInfo): List<String> {
@@ -368,6 +364,7 @@ internal object OurWaveRanker {
     }
 
     private const val SESSION_COOLDOWN_WINDOW = 14
+    private const val FAMILIAR_MIN_SPACING = 4
 }
 
 data class OurWaveBatchResult(
@@ -529,7 +526,7 @@ class OurWaveEngine internal constructor(
         }
 
         if (mode == OurWaveMode.PERSONAL) {
-            val familiarLimit = (batchSize / 4).coerceAtLeast(3)
+            val familiarLimit = (if (calibrationAnchors.isNotEmpty()) 1 else 2).coerceAtMost((batchSize / 6).coerceAtLeast(1))
             val familiarPool = (likes.map { it.toPlaybackTrackInfo() } + downloaded).shuffled()
             var addedFamiliar = 0
             for (fam in familiarPool) {
@@ -564,6 +561,7 @@ class OurWaveEngine internal constructor(
             recentArtistNames = recentArtists,
             sessionMood = sessionMood,
             originSeedsByTrackId = originByTrackId,
+            startsAfterFamiliar = anchorTracks.isNotEmpty(),
         )
         val finalTracks = anchorTracks + tailRanked
         val rankedOrigins = buildMap {
