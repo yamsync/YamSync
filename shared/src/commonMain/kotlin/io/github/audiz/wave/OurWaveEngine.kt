@@ -338,7 +338,7 @@ internal object OurWaveRanker {
         isDisliked: (FullTrackInfo) -> Boolean = { false },
     ): List<Pair<String, FullTrackInfo>> {
         if (sessionMood.phase != WaveMoodPhase.EXPLORING) return emptyList()
-        if (mode == OurWaveMode.OFFLINE || mode == OurWaveMode.TRACK) return emptyList()
+        if (mode != OurWaveMode.PERSONAL) return emptyList()
         for (seed in seedTracks) {
             val resolvedVid = resolvedVideoIdsBySeedId[seed.id]
             val playable = if (seed.id.startsWith("liked:")) {
@@ -364,7 +364,7 @@ internal object OurWaveRanker {
     }
 
     private const val SESSION_COOLDOWN_WINDOW = 14
-    private const val FAMILIAR_MIN_SPACING = 4
+    private const val FAMILIAR_MIN_SPACING = 5
 }
 
 data class OurWaveBatchResult(
@@ -404,6 +404,7 @@ class OurWaveEngine internal constructor(
         excludedIds: Set<String> = emptySet(),
         recentPastTracks: List<FullTrackInfo> = emptyList(),
         sessionMood: OurWaveSessionSnapshot = OurWaveSessionSnapshot.EMPTY,
+        allowCalibrationAnchor: Boolean = false,
         batchSize: Int = 18,
     ): OurWaveBatchResult {
         likedTracksStore.awaitLoaded()
@@ -489,15 +490,19 @@ class OurWaveEngine internal constructor(
         }
 
         val radioResult = collectYouTubeRadioCandidates(seedTracks)
-        val calibrationAnchors = OurWaveRanker.buildCalibrationAnchors(
-            seedTracks = seedTracks,
-            resolvedVideoIdsBySeedId = radioResult.resolvedVideoIdsBySeedId,
-            mode = mode,
-            sessionMood = sessionMood,
-            excludedNormalizedIds = excludedNormalized,
-            excludedTasteKeys = excludedTasteKeys,
-            isDisliked = isTrackDisliked,
-        )
+        val calibrationAnchors = if (allowCalibrationAnchor) {
+            OurWaveRanker.buildCalibrationAnchors(
+                seedTracks = seedTracks,
+                resolvedVideoIdsBySeedId = radioResult.resolvedVideoIdsBySeedId,
+                mode = mode,
+                sessionMood = sessionMood,
+                excludedNormalizedIds = excludedNormalized,
+                excludedTasteKeys = excludedTasteKeys,
+                isDisliked = isTrackDisliked,
+            )
+        } else {
+            emptyList()
+        }
         val combinedPool = LinkedHashMap<String, FullTrackInfo>()
         val originByTrackId = HashMap<String, String>()
         val seenIds = HashSet<String>()
@@ -550,9 +555,18 @@ class OurWaveEngine internal constructor(
 
         val anchorTracks = calibrationAnchors.map { it.second }
         val tailLimit = (batchSize - anchorTracks.size).coerceAtLeast(0)
-        val filtered = filterCandidates(combinedPool.values.toList(), excludedNormalized, excludedTasteKeys)
+        val rawFiltered = filterCandidates(combinedPool.values.toList(), excludedNormalized, excludedTasteKeys)
+        val filtered = if (mode == OurWaveMode.DISCOVER) {
+            val nonLiked = rawFiltered.filterNot { track ->
+                OurWaveRanker.trackTasteKeys(track).any { it in profile.likedKeys }
+            }
+            nonLiked.ifEmpty { rawFiltered }
+        } else {
+            rawFiltered
+        }
         val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name } +
             anchorTracks.mapNotNull { it.artists.firstOrNull()?.name }
+        val delayFamiliarAtFront = anchorTracks.isNotEmpty() || !allowCalibrationAnchor
         val tailRanked = OurWaveRanker.rankAndDiversify(
             candidates = filtered,
             profile = profile,
@@ -561,7 +575,7 @@ class OurWaveEngine internal constructor(
             recentArtistNames = recentArtists,
             sessionMood = sessionMood,
             originSeedsByTrackId = originByTrackId,
-            startsAfterFamiliar = anchorTracks.isNotEmpty(),
+            startsAfterFamiliar = delayFamiliarAtFront,
         )
         val finalTracks = anchorTracks + tailRanked
         val rankedOrigins = buildMap {

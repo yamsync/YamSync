@@ -746,6 +746,7 @@ class WaveManager(
                     excludedIds = emptySet(),
                     recentPastTracks = wavePastTracks.toList(),
                     sessionMood = ourWaveSessionMood.snapshot(),
+                    allowCalibrationAnchor = restoredTrack == null,
                 )
                 val generated = result.tracks
                 ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)

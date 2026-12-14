@@ -232,8 +232,7 @@ class OurWaveEngineTest {
             excludedNormalizedIds = emptySet(),
             excludedTasteKeys = emptySet(),
         )
-        assertEquals(1, discoverExploring.size)
-        assertEquals("yt:vidA1", discoverExploring[0].second.id)
+        assertTrue(discoverExploring.isEmpty(), "В Открытиях не должно подставляться залайканных якорей")
 
         val personalExploring = OurWaveRanker.buildCalibrationAnchors(
             seedTracks = seeds,
@@ -244,6 +243,7 @@ class OurWaveEngineTest {
             excludedTasteKeys = emptySet(),
         )
         assertEquals(1, personalExploring.size)
+        assertEquals("yt:vidA1", personalExploring[0].second.id)
 
         val discoverLocked = OurWaveRanker.buildCalibrationAnchors(
             seedTracks = seeds,
