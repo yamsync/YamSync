@@ -132,9 +132,10 @@ fun DesktopPlayerBar(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (state.isWave) {
-                                WaveEqualizerIcon(
-                                    color = primary,
-                                    modifier = Modifier.size(13.dp)
+                                WaveSourcePill(
+                                    source = state.waveSource,
+                                    emphasized = true,
+                                    compact = true,
                                 )
                             }
                             Text(
@@ -145,9 +146,6 @@ fun DesktopPlayerBar(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (state.isWave) {
-                                WaveSourcePill(source = state.waveSource, emphasized = true)
-                            }
                         }
                         if (state.isThematicWave) {
                             CompactPlayerAction(

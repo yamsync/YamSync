@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.audiz.models.ThematicWavePreset
@@ -268,27 +269,28 @@ internal fun WaveThemesDialog(
                                     .ifBlank { state.currentWaveTitle?.takeIf { it.isNotBlank() } ?: "Персональная" }
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         ActiveWaveBanner(
                             title = activeWaveName,
                             source = activeWaveSource,
                             isLoading = state.isWaveLoading,
+                            compact = compact,
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
 
                     WaveThemesSearchBar(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
                         onClear = { searchQuery = "" }
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
 
                     Box(Modifier.fillMaxWidth().weight(1f)) {
                         LazyColumn(
                             Modifier.fillMaxSize().padding(end = 6.dp),
                             state = listState,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (!hasAnySearchResult) {
                                 item(key = "empty_search") {
@@ -306,6 +308,7 @@ internal fun WaveThemesDialog(
                                             title = option.title,
                                             subtitle = option.subtitle,
                                             source = resolveWaveEngineSource(option.seeds),
+                                            compact = compact,
                                             theme = preset,
                                             isWaveMode = state.isWaveMode,
                                             currentWaveSeeds = state.currentWaveSeeds,
@@ -328,6 +331,7 @@ internal fun WaveThemesDialog(
                                             title = "Персональная",
                                             subtitle = "Под ваш вкус",
                                             source = WaveEngineSource.YANDEX,
+                                            compact = compact,
                                             theme = null,
                                             isWaveMode = state.isWaveMode,
                                             currentWaveSeeds = state.currentWaveSeeds,
@@ -351,6 +355,7 @@ internal fun WaveThemesDialog(
                                             title = visibleCurrentTrack.title,
                                             subtitle = visibleCurrentTrack.subtitle,
                                             source = resolveWaveEngineSource(visibleCurrentTrack.seeds),
+                                            compact = compact,
                                             theme = trackTheme,
                                             isWaveMode = state.isWaveMode,
                                             currentWaveSeeds = state.currentWaveSeeds,
@@ -371,6 +376,7 @@ internal fun WaveThemesDialog(
                                             title = display.compactTitle,
                                             subtitle = display.fullTitle.takeIf { display.tags.size > 1 },
                                             source = resolveWaveEngineSource(theme.seeds),
+                                            compact = compact,
                                             theme = theme,
                                             isWaveMode = state.isWaveMode,
                                             currentWaveSeeds = state.currentWaveSeeds,
@@ -1014,16 +1020,17 @@ private fun ActiveWaveBanner(
     title: String,
     source: WaveEngineSource,
     isLoading: Boolean,
+    compact: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
-        color = colors.primary.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+        color = colors.primary.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.28f)),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1031,16 +1038,32 @@ private fun ActiveWaveBanner(
                 color = colors.primary,
                 modifier = Modifier.size(15.dp),
             )
-            Text(
-                text = if (isLoading) "Загрузка: $title" else "Сейчас играет: $title",
+            Column(
                 modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            WaveSourcePill(source = source, emphasized = true)
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = if (isLoading) "ЗАГРУЗКА ВОЛНЫ" else "СЕЙЧАС ИГРАЕТ",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.sp,
+                        lineHeight = 11.sp,
+                        letterSpacing = 0.7.sp,
+                    ),
+                    fontWeight = FontWeight.Bold,
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            WaveSourcePill(source = source, emphasized = true, compact = compact)
         }
     }
 }
@@ -1050,6 +1073,7 @@ private fun WaveThemeItem(
     title: String,
     subtitle: String? = null,
     source: WaveEngineSource? = null,
+    compact: Boolean = false,
     theme: ThematicWavePreset?,
     isWaveMode: Boolean,
     currentWaveSeeds: List<String>,
@@ -1057,57 +1081,68 @@ private fun WaveThemeItem(
     onSelect: () -> Unit,
 ) {
     val selected = isWaveMode && currentWaveSeeds == theme?.seeds.orEmpty()
-    val accent = MaterialTheme.colorScheme.primary
-    ListItem(
-        modifier = Modifier.clip(RoundedCornerShape(10.dp))
+    val colors = MaterialTheme.colorScheme
+    val accent = colors.primary
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
             .clickable(enabled = !isWaveLoading, role = Role.Button, onClick = onSelect)
             .pointerHoverIcon(PointerIcon.Hand),
-        colors = ListItemDefaults.colors(
-            containerColor = if (selected) accent.copy(alpha = 0.12f)
-            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-        ),
-        headlineContent = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    title,
-                    modifier = Modifier.weight(1f, fill = false),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (source != null) {
-                    WaveSourcePill(source = source, emphasized = selected)
-                }
-            }
-        },
-        supportingContent = subtitle?.let {
-            {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        },
-        leadingContent = {
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) accent.copy(alpha = 0.13f) else colors.surfaceVariant.copy(alpha = 0.4f),
+        border = if (selected) BorderStroke(1.dp, accent.copy(alpha = 0.35f)) else null,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = if (subtitle != null) 7.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
             Icon(
                 Icons.Filled.Waves,
-                null,
-                tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                contentDescription = null,
+                tint = if (selected) accent else colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
             )
-        },
-        trailingContent = {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = title,
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 18.sp),
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (source != null) {
+                        WaveSourcePill(source = source, emphasized = selected, compact = compact)
+                    }
+                }
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             Icon(
                 if (selected) Icons.Filled.Check else Icons.Filled.PlayArrow,
-                null,
-                tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
+                contentDescription = null,
+                tint = if (selected) accent else colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
             )
         }
-    )
+    }
 }

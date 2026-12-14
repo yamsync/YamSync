@@ -5,11 +5,12 @@ import io.github.audiz.external.isYouTubeTrackId
 
 enum class WaveEngineSource(
     val badgeLabel: String,
+    val compactBadgeLabel: String,
     val headerPrefix: String,
 ) {
-    YANDEX(badgeLabel = "Яндекс", headerPrefix = "МОЯ ВОЛНА"),
-    OUR_YOUTUBE(badgeLabel = "YouTube", headerPrefix = "НАША ВОЛНА"),
-    OUR_OFFLINE(badgeLabel = "Диск", headerPrefix = "ОФЛАЙН-ВОЛНА"),
+    YANDEX(badgeLabel = "Яндекс", compactBadgeLabel = "ЯМ", headerPrefix = "МОЯ ВОЛНА"),
+    OUR_YOUTUBE(badgeLabel = "YouTube", compactBadgeLabel = "YT", headerPrefix = "НАША ВОЛНА"),
+    OUR_OFFLINE(badgeLabel = "Диск", compactBadgeLabel = "ОФ", headerPrefix = "ОФЛАЙН-ВОЛНА"),
 }
 
 fun resolveWaveEngineSource(seeds: List<String>): WaveEngineSource {

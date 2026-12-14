@@ -259,9 +259,10 @@ fun MobileMiniPlayerBar(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                WaveEqualizerIcon(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(12.dp)
+                                WaveSourcePill(
+                                    source = state.waveSource,
+                                    emphasized = true,
+                                    compact = true,
                                 )
                                 Text(
                                     text = state.contextLabel,
@@ -271,7 +272,6 @@ fun MobileMiniPlayerBar(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                WaveSourcePill(source = state.waveSource, emphasized = true)
                                 if (state.isThematicWave && actions.onResetWave != null) {
                                     Box(
                                         modifier = Modifier
@@ -739,18 +739,16 @@ private fun MobileFullPlayerPage(
                         modifier = waveHeaderModifier
                     ) {
                         if (state.isWave) {
-                            WaveEqualizerIcon(
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(15.dp)
+                            WaveSourcePill(
+                                source = state.waveSource,
+                                emphasized = true,
+                                compact = true,
                             )
                         }
                         FullPlayerContextLabel(
                             state = state,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (state.isWave) {
-                            WaveSourcePill(source = state.waveSource, emphasized = true)
-                        }
                     }
                     if (state.isThematicWave && actions.onResetWave != null) {
                         Box(
