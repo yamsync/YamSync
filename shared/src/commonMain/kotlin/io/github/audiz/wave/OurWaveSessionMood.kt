@@ -24,6 +24,7 @@ data class SessionMoodAction(
 data class OurWaveSessionSnapshot(
     val phase: WaveMoodPhase = WaveMoodPhase.EXPLORING,
     val positiveAnchors: List<FullTrackInfo> = emptyList(),
+    val softAttentionAnchors: List<FullTrackInfo> = emptyList(),
     val rejectedSeedIds: Set<String> = emptySet(),
     val cooledGenres: Set<String> = emptySet(),
     val lockedGenres: Set<String> = emptySet(),
@@ -63,6 +64,7 @@ internal class OurWaveSessionMood {
         private set
 
     private val positiveAnchors = ArrayDeque<FullTrackInfo>()
+    private val softAttentionAnchors = ArrayDeque<FullTrackInfo>()
     private val trackOriginSeeds = HashMap<String, String>()
     private val seedSkipCounts = HashMap<String, Int>()
     private val rejectedSeedIds = LinkedHashSet<String>()
@@ -74,6 +76,7 @@ internal class OurWaveSessionMood {
         phase = WaveMoodPhase.EXPLORING
         consecutiveMoodSkips = 0
         positiveAnchors.clear()
+        softAttentionAnchors.clear()
         trackOriginSeeds.clear()
         seedSkipCounts.clear()
         rejectedSeedIds.clear()
@@ -125,6 +128,7 @@ internal class OurWaveSessionMood {
             }
             TrackListenVerdict.NEUTRAL -> {
                 consecutiveMoodSkips = 0
+                recordSoftAttention(track)
                 SessionMoodAction()
             }
             TrackListenVerdict.SKIP_NOT_IN_MOOD -> {
@@ -152,6 +156,7 @@ internal class OurWaveSessionMood {
                     }
                     if (originSeed != null) addRejectedSeed(originSeed)
                     positiveAnchors.clear()
+                    softAttentionAnchors.clear()
                     lockedGenres.clear()
                     lockedYears.clear()
                     phase = WaveMoodPhase.EXPLORING
@@ -177,11 +182,36 @@ internal class OurWaveSessionMood {
     fun snapshot(): OurWaveSessionSnapshot = OurWaveSessionSnapshot(
         phase = phase,
         positiveAnchors = positiveAnchors.toList(),
+        softAttentionAnchors = softAttentionAnchors.toList(),
         rejectedSeedIds = rejectedSeedIds.toSet(),
         cooledGenres = cooledGenres.toSet(),
         lockedGenres = lockedGenres.toSet(),
         lockedYears = lockedYears.toList(),
     )
+
+    private fun recordSoftAttention(track: FullTrackInfo) {
+        val normId = normalizeCanonicalTrackId(track.id)
+        if (normId.isNotEmpty()) {
+            softAttentionAnchors.removeAll { normalizeCanonicalTrackId(it.id) == normId }
+            softAttentionAnchors.addLast(track)
+            while (softAttentionAnchors.size > MAX_SOFT_ANCHORS) {
+                softAttentionAnchors.removeFirst()
+            }
+            rejectedSeedIds.remove(normId)
+        }
+        val genre = track.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart).orEmpty()
+        if (genre.isNotEmpty()) {
+            cooledGenres.remove(genre)
+            lockedGenres.add(genre)
+        }
+        val year = track.albums.firstOrNull()?.year?.takeIf { it > 1900 }
+        if (year != null) {
+            lockedYears.addLast(year)
+            while (lockedYears.size > MAX_POSITIVE_ANCHORS) {
+                lockedYears.removeFirst()
+            }
+        }
+    }
 
     private fun applyPositiveVibe(track: FullTrackInfo, reason: String): SessionMoodAction {
         consecutiveMoodSkips = 0
@@ -224,6 +254,7 @@ internal class OurWaveSessionMood {
 
     private companion object {
         const val MAX_POSITIVE_ANCHORS = 3
+        const val MAX_SOFT_ANCHORS = 2
         const val MAX_REJECTED_SEEDS = 24
         const val MAX_TRACKED_ORIGINS = 300
     }

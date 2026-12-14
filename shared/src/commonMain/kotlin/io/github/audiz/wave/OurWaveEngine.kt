@@ -230,16 +230,21 @@ internal object OurWaveRanker {
             val moodAdjustment = computeMoodAdjustment(track, normGenre, mode, sessionMood)
             val tasteKeys = trackTasteKeys(track)
             val isLiked = tasteKeys.any { it in profile.likedKeys }
+            val originSeed = originSeedsByTrackId[normalizeCanonicalTrackId(track.id)]
+            val isVibeMatchedLike = isLiked && originSeed != null
             val modeAdjustment = when (mode) {
                 OurWaveMode.DISCOVER -> if (isLiked) -4.5f else 0.5f
                 OurWaveMode.OFFLINE -> if (isLiked) 1.2f else 0.2f
-                OurWaveMode.PERSONAL -> if (isLiked) 0.45f else 0.35f
+                OurWaveMode.PERSONAL -> when {
+                    isVibeMatchedLike -> 1.35f
+                    isLiked -> 0.35f
+                    else -> 0.4f
+                }
                 OurWaveMode.TRACK -> 0.2f
             }
             val sessionCooldown = if (primaryArtist.isNotEmpty() && primaryArtist in sessionCooldownArtists) -1.8f else 0f
             val jitter = random.nextFloat() * 0.65f
             val baseScore = artistContribution + genreContribution + moodAdjustment + modeAdjustment + sessionCooldown + jitter
-            val originSeed = originSeedsByTrackId[normalizeCanonicalTrackId(track.id)]
             RankedCandidate(track, primaryArtist, originSeed, isLiked, baseScore)
         }.toMutableList()
 
@@ -458,7 +463,12 @@ class OurWaveEngine internal constructor(
                 val moodSeeds = if (sessionMood.phase == WaveMoodPhase.LOCKED && sessionMood.positiveAnchors.isNotEmpty()) {
                     val anchors = sessionMood.positiveAnchors.asReversed().take(3)
                     val anchorIds = anchors.mapTo(HashSet()) { normalizeCanonicalTrackId(it.id) }
-                    val extraCount = (5 - anchors.size).coerceAtLeast(1)
+                    val softExtra = sessionMood.softAttentionAnchors.asReversed()
+                        .filter { normalizeCanonicalTrackId(it.id) !in anchorIds }
+                        .take(1)
+                    val combinedAnchors = anchors + softExtra
+                    val combinedAnchorIds = combinedAnchors.mapTo(HashSet()) { normalizeCanonicalTrackId(it.id) }
+                    val extraCount = (5 - combinedAnchors.size).coerceAtLeast(1)
                     val extra = OurWaveRanker.selectDiverseSeeds(
                         likes = likes,
                         historyFallback = historyTracks,
@@ -467,20 +477,24 @@ class OurWaveEngine internal constructor(
                         avoidArtists = avoidArtists,
                         preferredGenres = sessionMood.lockedGenres,
                         avoidGenres = sessionMood.cooledGenres,
-                        avoidSeedIds = sessionMood.rejectedSeedIds + anchorIds,
-                    ).filter { normalizeCanonicalTrackId(it.id) !in anchorIds }
-                    anchors + extra
+                        avoidSeedIds = sessionMood.rejectedSeedIds + combinedAnchorIds,
+                    ).filter { normalizeCanonicalTrackId(it.id) !in combinedAnchorIds }
+                    combinedAnchors + extra
                 } else {
-                    OurWaveRanker.selectDiverseSeeds(
+                    val softProbe = sessionMood.softAttentionAnchors.asReversed().take(1)
+                    val softIds = softProbe.mapTo(HashSet()) { normalizeCanonicalTrackId(it.id) }
+                    val exploreSeeds = OurWaveRanker.selectDiverseSeeds(
                         likes = likes,
                         historyFallback = historyTracks,
-                        maxSeeds = 5,
+                        maxSeeds = (5 - softProbe.size).coerceAtLeast(1),
                         nowMs = now,
                         avoidArtists = avoidArtists,
+                        preferredGenres = sessionMood.lockedGenres,
                         avoidGenres = sessionMood.cooledGenres,
-                        avoidSeedIds = sessionMood.rejectedSeedIds,
+                        avoidSeedIds = sessionMood.rejectedSeedIds + softIds,
                         preferDistinctGenres = true,
-                    )
+                    ).filter { normalizeCanonicalTrackId(it.id) !in softIds }
+                    softProbe + exploreSeeds
                 }
 
                 moodSeeds.ifEmpty {
@@ -530,11 +544,20 @@ class OurWaveEngine internal constructor(
             addCandidate(candidate, originSeed = originSeed)
         }
 
-        if (mode == OurWaveMode.PERSONAL) {
-            val familiarLimit = (if (calibrationAnchors.isNotEmpty()) 1 else 2).coerceAtMost((batchSize / 6).coerceAtLeast(1))
-            val familiarPool = (likes.map { it.toPlaybackTrackInfo() } + downloaded).shuffled()
+        if (mode == OurWaveMode.PERSONAL && (sessionMood.lockedGenres.isNotEmpty() || sessionMood.lockedYears.isNotEmpty())) {
+            val familiarLimit = if (calibrationAnchors.isNotEmpty()) 1 else 2
+            val vibeMatchedLikes = likes
+                .filter { entry ->
+                    val g = entry.genre?.let(::normalizeTrackTastePart).orEmpty()
+                    val genreHit = g.isNotEmpty() && g in sessionMood.lockedGenres
+                    val yearHit = entry.year != null && entry.year > 1900 &&
+                        sessionMood.lockedYears.any { abs(it - entry.year) <= 7 }
+                    genreHit || yearHit
+                }
+                .map { it.toPlaybackTrackInfo() }
+                .shuffled()
             var addedFamiliar = 0
-            for (fam in familiarPool) {
+            for (fam in vibeMatchedLikes) {
                 if (addedFamiliar >= familiarLimit) break
                 if (fam.id.startsWith("liked:")) continue
                 if (normalizeCanonicalTrackId(fam.id) !in excludedNormalized &&

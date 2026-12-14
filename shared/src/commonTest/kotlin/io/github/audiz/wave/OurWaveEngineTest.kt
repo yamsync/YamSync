@@ -255,4 +255,15 @@ class OurWaveEngineTest {
         )
         assertTrue(discoverLocked.isEmpty())
     }
+
+    @Test
+    fun neutralListenOverMinuteRecordsSoftAttentionAnchorWithoutLockingOrRebuilding() {
+        val mood = OurWaveSessionMood()
+        val t1 = sampleTrack("yt:soft1", "Atmospheric Band", "Long Intro")
+        val action = mood.onTrackOutcome(t1, listenedMs = 95_000L, durationMs = 210_000L, completed = false)
+
+        assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
+        assertEquals(false, action.shouldRebuildTail)
+        assertEquals(listOf("yt:soft1"), mood.snapshot().softAttentionAnchors.map { it.id })
+    }
 }
