@@ -69,7 +69,6 @@ internal enum class SettingsBlock {
     Logs,
     HomeBackgrounds,
     HomeSections,
-    HomeFreshSource,
     Proxy,
     AiFilter;
 
@@ -104,7 +103,6 @@ internal enum class SettingsBlock {
             AiFilter -> AiFilterSettings(state, actions)
             HomeBackgrounds -> HomeBackgroundsSettings(state, actions)
             HomeSections -> HomeSectionsSettings(state, actions)
-            HomeFreshSource -> HomeFreshSourceSettings(state, actions)
             Proxy -> ProxyNetworkSettings(state, actions)
         }
     }

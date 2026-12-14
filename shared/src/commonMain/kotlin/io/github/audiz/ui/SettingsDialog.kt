@@ -78,8 +78,6 @@ data class SettingsState(
     val isHomeRowCoversEnabled: Boolean = true,
     val isHomeRowCoversPinned: Boolean = false,
     val homeLayout: HomeLayout = HomeLayout(),
-    val homeFreshSourceKey: String? = null,
-    val homeFreshSources: List<HomeFreshSource> = emptyList(),
     val proxySettings: ProxySettings = ProxySettings(),
     val isTestingProxy: Boolean = false,
     val proxyTestResult: ProxyTestResult? = null,
@@ -121,7 +119,6 @@ data class SettingsActions(
     val onToggleHomeRowCovers: (Boolean) -> Unit = {},
     val onToggleHomeRowCoversPinned: (Boolean) -> Unit = {},
     val onSaveHomeLayout: (HomeLayout) -> Unit = {},
-    val onSaveHomeFreshSource: (String?) -> Unit = {},
     val onSaveProxySettings: (ProxySettings) -> Unit = {},
     val onTestProxyConnection: (ProxySettings) -> Unit = {},
 )
@@ -285,7 +282,7 @@ private enum class SettingsSection(
     ),
     Home(
         "Главная", Icons.Filled.Home,
-        listOf(SettingsBlock.HomeBackgrounds, SettingsBlock.HomeSections, SettingsBlock.HomeFreshSource)
+        listOf(SettingsBlock.HomeBackgrounds, SettingsBlock.HomeSections)
     ),
     Account("Аккаунт Яндекса", Icons.Filled.PersonOutline, listOf(SettingsBlock.YandexAccount)),
     Network("Сеть и прокси", Icons.Filled.Public, listOf(SettingsBlock.Proxy)),

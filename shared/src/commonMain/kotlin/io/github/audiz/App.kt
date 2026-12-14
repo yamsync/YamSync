@@ -54,7 +54,6 @@ import io.github.audiz.ui.AppNotificationController
 import io.github.audiz.ui.AppNotificationKind
 import io.github.audiz.ui.AppNotificationOverlay
 import io.github.audiz.ui.classifyNotificationKind
-import io.github.audiz.ui.buildHomeFreshSources
 import io.github.audiz.ui.rememberAppNavigationState
 import io.github.audiz.ui.SearchInputField
 import io.github.audiz.ui.SearchResultsList
@@ -508,17 +507,16 @@ fun App() {
                                             )
                                             Spacer(modifier = Modifier.height(12.dp))
                                         }
-                                        val homeFreshSources = buildHomeFreshSources(
-                                            editorialPlaylists = searchViewModel.editorialPlaylists,
-                                            editorialCharts = searchViewModel.editorialCharts,
-                                            personalPlaylists = searchViewModel.personalPlaylists,
-                                            userPlaylists = searchViewModel.userPlaylists,
-                                        )
+                                        LaunchedEffect(searchViewModel.editorialPlaylists.size) {
+                                            if (searchViewModel.editorialPlaylists.isNotEmpty()) {
+                                                searchViewModel.refreshHomeFreshTracks()
+                                            }
+                                        }
                                         HomeHub(
                                             state = HomeHubUiState(
                                                 homeLayout = searchViewModel.homeLayout,
-                                                homeFreshSourceKey = searchViewModel.homeFreshSourceKey,
-                                                homeFreshSources = homeFreshSources,
+                                                homeFreshTracks = searchViewModel.homeFreshTracks,
+                                                canReshuffleHomeFreshTracks = searchViewModel.canReshuffleHomeFreshTracks,
                                                 editorialCharts = searchViewModel.editorialCharts,
                                                 editorialNewReleases = searchViewModel.combinedNewReleases,
                                                 lastSession = searchViewModel.playbackSessionManager.currentSession,
@@ -555,6 +553,7 @@ fun App() {
                                                 onOpenNewRelease = { release -> searchViewModel.openNewRelease(release, origin = TracksListOrigin.HOME) },
                                                 onTogglePlayPause = searchViewModel::togglePlayPause,
                                                 onPlayHomeFreshTrack = searchViewModel::playHomeFreshTrack,
+                                                onReshuffleHomeFreshTracks = searchViewModel::reshuffleHomeFreshTracks,
                                                 onAddToUpNext = { track -> searchViewModel.addToUpNext(track) },
                                                 onLoadDownloadedTracksPlaylist = { searchViewModel.loadDownloadedTracksPlaylist() },
                                                 onLoadLikesPlaylist = { searchViewModel.loadLikesPlaylist() },

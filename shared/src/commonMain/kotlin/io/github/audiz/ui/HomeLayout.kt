@@ -9,7 +9,7 @@ enum class HomeSection(val key: String, val title: String, val description: Stri
     WAVE("wave", "Моя волна", "Заголовок волны с выбором темы"),
     NEW_RELEASES("releases", "Новые релизы", "Подборка свежих альбомов"),
     QUICK_ACCESS("quick", "Быстрый доступ", "Скачанное, Любимые, Подборки и чарты"),
-    FRESH_TRACKS("fresh", "Свежие треки", "Первые три трека из выбранного плейлиста"),
+    FRESH_TRACKS("fresh", "Свежие треки", "Случайные новинки из Яндекса и YouTube"),
     LIBRARY("library", "Медиатека, История, Устройства", "Дополнительные разделы"),
     CONTINUE("continue", "Продолжить", "Возврат к последнему плейлисту"),
     LOCAL_LIBRARY("local", "Папки и плейлисты", "Локальные папки и плейлисты");

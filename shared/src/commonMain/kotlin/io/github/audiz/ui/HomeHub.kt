@@ -86,8 +86,8 @@ import io.github.audiz.wave.resolveWaveEngineSource
 
 internal data class HomeHubUiState(
     val homeLayout: HomeLayout,
-    val homeFreshSourceKey: String?,
-    val homeFreshSources: List<HomeFreshSource>,
+    val homeFreshTracks: List<FullTrackInfo>,
+    val canReshuffleHomeFreshTracks: Boolean,
     val editorialCharts: List<ChartCollection>,
     val editorialNewReleases: List<NewReleaseAlbum>,
     val lastSession: LastPlaybackSession?,
@@ -124,7 +124,8 @@ internal data class HomeHubActions(
     val onLoadPlaylist: (PlaylistInfo) -> Unit,
     val onOpenNewRelease: (NewReleaseAlbum) -> Unit,
     val onTogglePlayPause: () -> Unit,
-    val onPlayHomeFreshTrack: (FullTrackInfo, HomeFreshSource) -> Unit,
+    val onPlayHomeFreshTrack: (FullTrackInfo) -> Unit,
+    val onReshuffleHomeFreshTracks: () -> Unit,
     val onAddToUpNext: (FullTrackInfo) -> Unit,
     val onLoadDownloadedTracksPlaylist: () -> Unit,
     val onLoadLikesPlaylist: () -> Unit,
@@ -150,11 +151,7 @@ internal fun HomeHub(
     modifier: Modifier = Modifier,
 ) {
     val layout = state.homeLayout
-    val freshTracks = rememberHomeFreshTracks(
-        state = state,
-        fetchPlaylistTracks = actions.onFetchPlaylistTracksForHome,
-        enabled = layout.isVisible(HomeSection.FRESH_TRACKS),
-    )
+    val hasFreshTracks = layout.isVisible(HomeSection.FRESH_TRACKS) && state.homeFreshTracks.isNotEmpty()
     val lastSession = state.lastSession
     val hasContinue = lastSession != null && lastSession.type != LastPlaybackType.WAVE && !state.playerIsPlaying
     val hasNewReleases = state.editorialNewReleases.any { !it.coverUri.isNullOrBlank() }
@@ -164,7 +161,7 @@ internal fun HomeHub(
     val sections = layout.visibleSections.filter {
         when (it) {
             HomeSection.NEW_RELEASES -> hasNewReleases
-            HomeSection.FRESH_TRACKS -> freshTracks != null
+            HomeSection.FRESH_TRACKS -> hasFreshTracks
             HomeSection.CONTINUE -> hasContinue
             HomeSection.LOCAL_LIBRARY -> hasLocalLibrary
             else -> true
@@ -238,11 +235,11 @@ internal fun HomeHub(
                                     onOpenCollections = onOpenCollections,
                                     modifier = positionModifier,
                                 )
-                                HomeSection.FRESH_TRACKS -> freshTracks?.let {
+                                HomeSection.FRESH_TRACKS -> if (state.homeFreshTracks.isNotEmpty()) {
                                     HomeFreshTracksSection(
                                         state = state,
                                         actions = actions,
-                                        fresh = it,
+                                        tracks = state.homeFreshTracks,
                                         onAddToPlaylist = onAddToPlaylist,
                                         modifier = positionModifier,
                                     )
@@ -287,68 +284,53 @@ internal fun HomeHub(
     }
 }
 
-private class HomeFreshTracks(val source: HomeFreshSource, val tracks: List<FullTrackInfo>)
-
-@Composable
-private fun rememberHomeFreshTracks(
-    state: HomeHubUiState,
-    fetchPlaylistTracks: suspend (uuid: String?, uid: Long, kind: Long, limit: Int) -> List<FullTrackInfo>,
-    enabled: Boolean,
-): HomeFreshTracks? {
-    val key = state.homeFreshSourceKey.takeIf { enabled }
-    val source = key?.let { k -> state.homeFreshSources.firstOrNull { it.key == k } }
-    val chart = source?.chartId?.let { id -> state.editorialCharts.firstOrNull { it.chartId == id } }
-    val result by produceState<List<FullTrackInfo>?>(initialValue = null, source?.key, chart?.tracks?.size) {
-        if (source == null) {
-            value = null
-            return@produceState
-        }
-        value = try {
-            if (chart != null && chart.tracks.isNotEmpty()) {
-                chart.tracks.take(3).map { it.track }
-            } else {
-                fetchPlaylistTracks(source.uuid, source.uid, source.kind, 3)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-    }
-    val tracks = result
-    return if (source != null && !tracks.isNullOrEmpty()) HomeFreshTracks(source, tracks) else null
-}
-
 @Composable
 private fun HomeFreshTracksSection(
     state: HomeHubUiState,
     actions: HomeHubActions,
-    fresh: HomeFreshTracks,
+    tracks: List<FullTrackInfo>,
     onAddToPlaylist: ((FullTrackInfo) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    val source = fresh.source
-    fun open() {
-        val chart = source.chartId?.let { id -> state.editorialCharts.firstOrNull { it.chartId == id } }
-        if (chart != null) {
-            actions.onLoadChart(chart)
-        } else {
-            actions.onLoadPlaylist(source.toPlaylistInfo())
-        }
-    }
+    val colors = MaterialTheme.colorScheme
+    val textShadow = LocalHeroTextShadow.current
     Column(modifier = modifier) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(role = Role.Button, onClick = ::open)
-                .pointerHoverIcon(PointerIcon.Hand)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            HomeSectionHeading("Свежие треки · ${source.title}")
+            Text(
+                text = "Свежие треки",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall.copy(shadow = textShadow),
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (state.canReshuffleHomeFreshTracks) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = actions.onReshuffleHomeFreshTracks)
+                        .pointerHoverIcon(PointerIcon.Hand),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ShadowedIcon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Другие свежие треки",
+                        tint = colors.onSurfaceVariant,
+                        shadow = textShadow,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val narrow = maxWidth < 360.dp
             Column(modifier = Modifier.fillMaxWidth()) {
-                fresh.tracks.forEachIndexed { index, track ->
+                tracks.forEachIndexed { index, track ->
                     key(track.id) {
                         val artists = track.artists.joinToString(", ") { it.name }
                         val isActive = (state.playerIsPlaying || state.playerIsPaused) &&
@@ -358,14 +340,14 @@ private fun HomeFreshTracksSection(
                             artists = artists,
                             loadThumbnail = true,
                             isFirst = index == 0,
-                            isLast = index == fresh.tracks.lastIndex,
+                            isLast = index == tracks.lastIndex,
                             isActive = isActive,
                             isPlaying = isActive && state.playerIsPlaying && !state.playerIsPaused,
                             chartPosition = null,
                             narrow = narrow,
                             onActivate = {
                                 if (isActive) actions.onTogglePlayPause()
-                                else actions.onPlayHomeFreshTrack(track, source)
+                                else actions.onPlayHomeFreshTrack(track)
                             },
                             onAddToPlaylist = onAddToPlaylist?.let { add -> { add(track) } },
                             onQueue = { actions.onAddToUpNext(track) },

@@ -416,6 +416,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         proxyTestJob?.cancel()
         settingsManager.saveProxySettings(settings)
         youTubeAvailabilityMonitor.invalidate()
+        homeFreshTracksCoordinator.clearYouTubePool()
         refreshYouTubeNewReleases(force = true)
     }
 
@@ -719,6 +720,23 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     private val youtubeNewReleases = mutableStateListOf<io.github.audiz.models.NewReleaseAlbum>()
     private var youtubeReleasesJob: Job? = null
 
+    private val homeFreshTracksCoordinator by lazy {
+        io.github.audiz.releases.HomeFreshTracksCoordinator(
+            repository = repository,
+            availability = youTubeAvailabilityMonitor,
+            fetchEditorialTracks = homeMediaCoordinator::fetchPlaylistTracksForHome,
+            isTrackExcluded = { track ->
+                playlistManager.isTrackOrArtistHidden(track) ||
+                    aiFilterCoordinator.shouldSkipInWave(track) { playlistManager.isTrackLiked(track) }
+            },
+        )
+    }
+
+    val homeFreshTracks = mutableStateListOf<FullTrackInfo>()
+    var canReshuffleHomeFreshTracks by mutableStateOf(false)
+        private set
+    private var homeFreshTracksJob: Job? = null
+
     val combinedNewReleases: List<io.github.audiz.models.NewReleaseAlbum> by derivedStateOf {
         io.github.audiz.releases.mergeNewReleases(
             yandexReleases = editorialNewReleases.toList(),
@@ -739,7 +757,40 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             }
             youtubeNewReleases.clear()
             youtubeNewReleases.addAll(loaded)
+            refreshHomeFreshTracks()
         }
+    }
+
+    fun refreshHomeFreshTracks() {
+        homeFreshTracksJob?.cancel()
+        homeFreshTracksJob = viewModelScope.launch {
+            val trio = try {
+                homeFreshTracksCoordinator.loadTrio(
+                    editorialPlaylists = editorialPlaylists.toList(),
+                    youtubeReleases = youtubeNewReleases.toList(),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.w("SearchViewModel", "Не удалось обновить свежие треки: ${e.message}")
+                emptyList()
+            }
+            if (trio.isNotEmpty()) {
+                homeFreshTracks.clear()
+                homeFreshTracks.addAll(trio)
+            }
+            canReshuffleHomeFreshTracks = homeFreshTracksCoordinator.hasEnoughForReshuffle
+        }
+    }
+
+    fun reshuffleHomeFreshTracks() {
+        val currentIds = homeFreshTracks.mapTo(HashSet()) { it.id }
+        val next = homeFreshTracksCoordinator.reshuffle(currentIds)
+        if (next.isNotEmpty()) {
+            homeFreshTracks.clear()
+            homeFreshTracks.addAll(next)
+        }
+        canReshuffleHomeFreshTracks = homeFreshTracksCoordinator.hasEnoughForReshuffle
     }
 
     private val ourWaveEngine: io.github.audiz.wave.OurWaveEngine by lazy {
@@ -1759,6 +1810,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun loadEditorialShowcase(forceRefresh: Boolean = false) {
         playlistManager.loadEditorialShowcase(forceRefresh = forceRefresh)
         refreshYouTubeNewReleases(force = forceRefresh)
+        refreshHomeFreshTracks()
     }
 
     fun openNewRelease(
@@ -2185,45 +2237,14 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
      * Мгновенно запускает выбранный трек с главной, оставаясь на главной,
      * и параллельно загружает источник в активную очередь воспроизведения без открытия экрана списка.
      */
-    fun playHomeFreshTrack(track: FullTrackInfo, source: io.github.audiz.ui.HomeFreshSource) {
+    fun playHomeFreshTrack(track: FullTrackInfo) {
         closeTrackListPreview()
         val active = trackListNavigation.active
-        val chart = source.chartId?.let { id -> editorialCharts.firstOrNull { it.chartId == id } }
-        val expectedCacheKey = if (chart != null) {
-            "chart_${chart.chartId.ifBlank { "russia" }}"
-        } else {
-            when {
-                source.kind > 0L && source.uid > 0L -> "playlist_${source.uid}_${source.kind}"
-                !source.uuid.isNullOrBlank() -> "playlist_${source.uuid}"
-                else -> "playlist_${source.title}"
-            }
-        }
-        val alreadyActiveSource = !active.isDownloadedTracksScreen &&
-            active.currentCacheKey == expectedCacheKey &&
-            active.loadedTracks.isNotEmpty() &&
-            playbackSessionManager.currentSession?.type != LastPlaybackType.WAVE
-        if (!alreadyActiveSource) {
-            if (chart != null) {
-                active.loadChart(
-                    chartId = chart.chartId,
-                    chartTitle = chart.title,
-                    preloadedChart = chart,
-                    origin = TracksListOrigin.HOME,
-                    openScreen = false,
-                    onTracksLoaded = { playbackManager.refreshUpNextPreload() },
-                )
-            } else {
-                val playlist = userPlaylists.firstOrNull {
-                    (source.kind > 0L && it.kind == source.kind && it.uid == source.uid) ||
-                        (!source.uuid.isNullOrBlank() && it.playlistUuid == source.uuid)
-                } ?: source.toPlaylistInfo()
-                active.loadPlaylist(
-                    playlist = playlist,
-                    origin = TracksListOrigin.HOME,
-                    openScreen = false,
-                    onTracksLoaded = { playbackManager.refreshUpNextPreload() },
-                )
-            }
+        val trio = homeFreshTracks.toList()
+        if (trio.isNotEmpty()) {
+            active.loadedTracks.clear()
+            active.loadedTracks.addAll(trio)
+            playbackManager.refreshUpNextPreload()
         }
         playStandaloneTrack(track)
     }

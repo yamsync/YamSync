@@ -49,7 +49,6 @@ import io.github.audiz.ui.UpNextDialog
 import io.github.audiz.ui.WaveThemesActions
 import io.github.audiz.ui.WaveThemesDialog
 import io.github.audiz.ui.WaveThemesUiState
-import io.github.audiz.ui.buildHomeFreshSources
 import io.github.audiz.ui.playlists.DeletePlaylistConfirmDialog
 import io.github.audiz.ui.sync.YamSyncDialog
 import kotlinx.coroutines.CoroutineScope
@@ -115,13 +114,6 @@ internal fun AppDialogsHost(
             isHomeRowCoversEnabled = searchViewModel.isHomeRowCoversEnabled,
             isHomeRowCoversPinned = searchViewModel.isHomeRowCoversPinned,
             homeLayout = searchViewModel.homeLayout,
-            homeFreshSourceKey = searchViewModel.homeFreshSourceKey,
-            homeFreshSources = buildHomeFreshSources(
-                editorialPlaylists = searchViewModel.editorialPlaylists,
-                editorialCharts = searchViewModel.editorialCharts,
-                personalPlaylists = searchViewModel.personalPlaylists,
-                userPlaylists = searchViewModel.userPlaylists,
-            ),
             proxySettings = searchViewModel.proxySettings,
             isTestingProxy = searchViewModel.isTestingProxy,
             proxyTestResult = searchViewModel.proxyTestResult,
@@ -170,7 +162,6 @@ internal fun AppDialogsHost(
             onToggleHomeRowCovers = searchViewModel::toggleHomeRowCovers,
             onToggleHomeRowCoversPinned = searchViewModel.homeMediaCoordinator::toggleHomeRowCoversPinned,
             onSaveHomeLayout = searchViewModel::saveHomeLayout,
-            onSaveHomeFreshSource = searchViewModel::saveHomeFreshSource,
             onSaveProxySettings = searchViewModel::saveProxySettings,
             onTestProxyConnection = searchViewModel::testProxyConnection,
         )
