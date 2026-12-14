@@ -1064,6 +1064,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             hasTrackCandidate = target != null,
             playlistCount = library?.playlistCount ?: 0,
             isWave = isWave,
+            waveSource = io.github.audiz.wave.resolveWaveEngineSource(currentWaveSeeds),
             waveTitle = wave?.fullTitle,
             waveCompactTitle = wave?.compactTitle,
             waveTags = wave?.tags.orEmpty(),

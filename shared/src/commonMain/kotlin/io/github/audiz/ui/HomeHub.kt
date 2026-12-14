@@ -82,6 +82,7 @@ import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.sync.YamSyncConnectionState
 import io.github.audiz.ui.playlists.formatTrackPlural
 import io.github.audiz.wave.WaveDisplayInfo
+import io.github.audiz.wave.resolveWaveEngineSource
 
 internal data class HomeHubUiState(
     val homeLayout: HomeLayout,
@@ -397,10 +398,12 @@ private fun HomeWaveSection(
         ?: state.currentWaveTitle?.takeIf { hasThematicWave && it.isNotBlank() }
         ?: personalWaveTitle
     val activeTags = activeWaveDisplay?.tags.orEmpty()
+    val waveSource = resolveWaveEngineSource(state.currentWaveSeeds)
     val eyebrowText = when {
-        state.isWaveLoading -> "МОЯ ВОЛНА · ЗАГРУЗКА…"
-        isWavePaused -> "МОЯ ВОЛНА · НА ПАУЗЕ"
-        else -> "МОЯ ВОЛНА"
+        state.isWaveLoading -> "${waveSource.headerPrefix} · ЗАГРУЗКА…"
+        isWavePaused -> "${waveSource.headerPrefix} · НА ПАУЗЕ"
+        isCurrentTrackFromWave && state.playerIsPlaying -> "${waveSource.headerPrefix} · ИГРАЕТ"
+        else -> waveSource.headerPrefix
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -445,6 +448,7 @@ private fun HomeWaveSection(
                     )
                     Text(
                         text = eyebrowText,
+                        modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.labelSmall.copy(
                             letterSpacing = 0.9.sp,
                             fontSize = 11.sp,
@@ -454,6 +458,10 @@ private fun HomeWaveSection(
                         color = accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                    WaveSourcePill(
+                        source = waveSource,
+                        emphasized = state.isWaveMode || state.isWaveLoading,
                     )
                 }
 

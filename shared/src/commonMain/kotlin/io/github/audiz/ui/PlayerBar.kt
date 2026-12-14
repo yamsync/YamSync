@@ -139,11 +139,15 @@ fun DesktopPlayerBar(
                             }
                             Text(
                                 text = state.contextLabel,
+                                modifier = Modifier.weight(1f, fill = false),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (state.isWave) primary else tint,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (state.isWave) {
+                                WaveSourcePill(source = state.waveSource, emphasized = true)
+                            }
                         }
                         if (state.isThematicWave) {
                             CompactPlayerAction(
@@ -165,15 +169,21 @@ fun DesktopPlayerBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        state.bitrate?.takeIf { it > 0 }?.let { bitrate ->
-                            val bitrateText = if (bitrate >= 1000) "${bitrate / 1000}M" else "${bitrate}k"
+                        val qualityLabel = buildList {
+                            state.trackSourceLabel?.let(::add)
+                            state.bitrate?.takeIf { it > 0 }?.let { bitrate ->
+                                val bitrateText = if (bitrate >= 1000) "${bitrate / 1000}M" else "${bitrate}k"
+                                add("${if (bitrate >= 256) "HQ" else "LQ"} · $bitrateText")
+                            }
+                        }.joinToString(" · ")
+                        if (qualityLabel.isNotEmpty()) {
                             Text(
-                                text = "${if (bitrate >= 256) "HQ" else "LQ"} · $bitrateText",
+                                text = qualityLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Normal
                                 ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

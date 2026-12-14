@@ -67,9 +67,11 @@ import io.github.audiz.models.WaveThemeCategory
 import io.github.audiz.models.WaveThemeOption
 import io.github.audiz.wave.OurWaveSeeds
 import io.github.audiz.wave.WaveCatalogOrganizer
+import io.github.audiz.wave.WaveEngineSource
 import io.github.audiz.wave.WaveGenreFamilyGroup
 import io.github.audiz.wave.WaveManager
 import io.github.audiz.wave.WaveTitleFormatter
+import io.github.audiz.wave.resolveWaveEngineSource
 
 internal data class WaveThemesUiState(
     val recentThematicWaves: List<ThematicWavePreset>,
@@ -77,6 +79,7 @@ internal data class WaveThemesUiState(
     val suggestedWaveArtists: List<WaveThemeOption>,
     val currentWaveTrackCandidate: WaveThemeOption?,
     val waveCategories: List<WaveThemeCategory>,
+    val currentWaveTitle: String? = null,
     val currentWaveSeeds: List<String>,
     val isWaveMode: Boolean,
     val isWaveLoading: Boolean,
@@ -252,6 +255,26 @@ internal fun WaveThemesDialog(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (state.isWaveMode) {
+                        val activeWaveSource = remember(state.currentWaveSeeds) {
+                            resolveWaveEngineSource(state.currentWaveSeeds)
+                        }
+                        val activeWaveName = remember(state.currentWaveTitle, state.currentWaveSeeds, categories) {
+                            if (state.currentWaveSeeds.isEmpty()) {
+                                "Персональная"
+                            } else {
+                                WaveTitleFormatter.format(state.currentWaveTitle, state.currentWaveSeeds, categories)
+                                    .compactTitle
+                                    .ifBlank { state.currentWaveTitle?.takeIf { it.isNotBlank() } ?: "Персональная" }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        ActiveWaveBanner(
+                            title = activeWaveName,
+                            source = activeWaveSource,
+                            isLoading = state.isWaveLoading,
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
 
                     WaveThemesSearchBar(
@@ -275,11 +298,36 @@ internal fun WaveThemesDialog(
                                     )
                                 }
                             } else {
+                                if (visibleOurWaveOptions.isNotEmpty()) {
+                                    item(key = "our_wave_header") { WaveThemesHeading("Наша Волна · YouTube и диск") }
+                                    items(visibleOurWaveOptions, key = { "our_${it.id}" }) { option ->
+                                        val preset = ThematicWavePreset(option.title, option.seeds, option.subtitle)
+                                        WaveThemeItem(
+                                            title = option.title,
+                                            subtitle = option.subtitle,
+                                            source = resolveWaveEngineSource(option.seeds),
+                                            theme = preset,
+                                            isWaveMode = state.isWaveMode,
+                                            currentWaveSeeds = state.currentWaveSeeds,
+                                            isWaveLoading = state.isWaveLoading,
+                                            onSelect = {
+                                                actions.onStartThematicWave(option.title, option.seeds)
+                                                onDismiss()
+                                            },
+                                        )
+                                    }
+                                }
+
+                                if (showPersonalRow || visibleCurrentTrack != null) {
+                                    item(key = "yandex_wave_header") { WaveThemesHeading("Яндекс Музыка") }
+                                }
+
                                 if (showPersonalRow) {
                                     item(key = "personal") {
                                         WaveThemeItem(
                                             title = "Персональная",
                                             subtitle = "Под ваш вкус",
+                                            source = WaveEngineSource.YANDEX,
                                             theme = null,
                                             isWaveMode = state.isWaveMode,
                                             currentWaveSeeds = state.currentWaveSeeds,
@@ -302,6 +350,7 @@ internal fun WaveThemesDialog(
                                         WaveThemeItem(
                                             title = visibleCurrentTrack.title,
                                             subtitle = visibleCurrentTrack.subtitle,
+                                            source = resolveWaveEngineSource(visibleCurrentTrack.seeds),
                                             theme = trackTheme,
                                             isWaveMode = state.isWaveMode,
                                             currentWaveSeeds = state.currentWaveSeeds,
@@ -314,22 +363,6 @@ internal fun WaveThemesDialog(
                                     }
                                 }
 
-                                if (visibleOurWaveOptions.isNotEmpty()) {
-                                    item(key = "our_wave_header") { WaveThemesHeading("Наша Волна") }
-                                    item(key = "our_wave_chips") {
-                                        WaveOptionFlowRow(
-                                            options = visibleOurWaveOptions,
-                                            icon = Icons.Filled.Waves,
-                                            isWaveLoading = state.isWaveLoading,
-                                            isSelected = { state.isWaveMode && state.currentWaveSeeds == it.seeds },
-                                            onOptionClick = { option ->
-                                                actions.onStartThematicWave(option.title, option.seeds)
-                                                onDismiss()
-                                            }
-                                        )
-                                    }
-                                }
-
                                 if (visibleRecent.isNotEmpty()) {
                                     item(key = "recent_header") { WaveThemesHeading("Недавно слушали") }
                                     items(visibleRecent, key = { "recent_${it.seeds.joinToString()}" }) { theme ->
@@ -337,6 +370,7 @@ internal fun WaveThemesDialog(
                                         WaveThemeItem(
                                             title = display.compactTitle,
                                             subtitle = display.fullTitle.takeIf { display.tags.size > 1 },
+                                            source = resolveWaveEngineSource(theme.seeds),
                                             theme = theme,
                                             isWaveMode = state.isWaveMode,
                                             currentWaveSeeds = state.currentWaveSeeds,
@@ -976,9 +1010,46 @@ private fun WaveQuickActionChip(
 }
 
 @Composable
+private fun ActiveWaveBanner(
+    title: String,
+    source: WaveEngineSource,
+    isLoading: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = colors.primary.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            WaveEqualizerIcon(
+                color = colors.primary,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = if (isLoading) "Загрузка: $title" else "Сейчас играет: $title",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            WaveSourcePill(source = source, emphasized = true)
+        }
+    }
+}
+
+@Composable
 private fun WaveThemeItem(
     title: String,
     subtitle: String? = null,
+    source: WaveEngineSource? = null,
     theme: ThematicWavePreset?,
     isWaveMode: Boolean,
     currentWaveSeeds: List<String>,
@@ -996,13 +1067,22 @@ private fun WaveThemeItem(
             else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
         ),
         headlineContent = {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (source != null) {
+                    WaveSourcePill(source = source, emphasized = selected)
+                }
+            }
         },
         supportingContent = subtitle?.let {
             {

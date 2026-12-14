@@ -267,15 +267,22 @@ internal fun FullPlayerTimeline(
                 modifier = Modifier.align(Alignment.CenterStart)
             )
 
-            if (state.bitrate != null && state.bitrate > 0) {
-                val bitrateText = if (state.bitrate >= 1000) "${state.bitrate / 1000}M" else "${state.bitrate}k"
+            val centerMeta = buildList {
+                state.trackSourceLabel?.let(::add)
+                state.bitrate?.takeIf { it > 0 }?.let { bitrate ->
+                    add(if (bitrate >= 1000) "${bitrate / 1000}M" else "${bitrate}k")
+                }
+            }.joinToString(" · ")
+            if (centerMeta.isNotEmpty()) {
                 Text(
-                    text = bitrateText,
+                    text = centerMeta,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFeatureSettings = "tnum",
                         fontWeight = FontWeight.Normal
                     ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.align(Alignment.Center)
                 )
             }

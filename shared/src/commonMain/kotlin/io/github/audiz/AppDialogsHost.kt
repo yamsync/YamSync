@@ -293,6 +293,7 @@ internal fun AppDialogsHost(
                     suggestedWaveArtists = searchViewModel.suggestedWaveArtists,
                     currentWaveTrackCandidate = currentTrackCandidate,
                     waveCategories = searchViewModel.waveCategories,
+                    currentWaveTitle = searchViewModel.currentWaveTitle,
                     currentWaveSeeds = searchViewModel.currentWaveSeeds,
                     isWaveMode = searchViewModel.isWaveMode,
                     isWaveLoading = searchViewModel.isWaveLoading,
