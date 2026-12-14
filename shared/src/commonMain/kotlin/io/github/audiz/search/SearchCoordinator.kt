@@ -46,6 +46,8 @@ class SearchCoordinator(
     private val onPlayExternalTrackId: (String) -> Unit,
     private val onError: (String?) -> Unit,
     private val onSearchCleared: () -> Unit,
+    private val isYouTubeEnabled: () -> Boolean = { true },
+    private val isSoundCloudEnabled: () -> Boolean = { true },
 ) {
     var searchQuery by mutableStateOf("")
     var activeSearchQuery by mutableStateOf<String?>(null)
@@ -55,9 +57,16 @@ class SearchCoordinator(
     var searchResult by mutableStateOf<SearchResults?>(null)
         private set
 
+    private fun resolveAllowedSource(source: SearchSource): SearchSource = when (source) {
+        SearchSource.YOUTUBE -> if (isYouTubeEnabled()) source else SearchSource.YANDEX
+        SearchSource.SOUNDCLOUD -> if (isSoundCloudEnabled()) source else SearchSource.YANDEX
+        SearchSource.YANDEX, SearchSource.LOCAL -> source
+    }
+
     fun selectSearchSource(source: SearchSource) {
-        if (searchSource == source) return
-        searchSource = source
+        val allowed = resolveAllowedSource(source)
+        if (searchSource == allowed) return
+        searchSource = allowed
         if (searchQuery.isNotBlank()) {
             performSearch(force = true)
         }
@@ -138,7 +147,7 @@ class SearchCoordinator(
         val userPlaylistsSnapshot = getUserPlaylistsSnapshot()
         val userPlaylistTrackIdsSnapshot = getUserPlaylistTrackIdsSnapshot()
         val accessToken = getAccessToken()
-        val targetSource = searchSource
+        val targetSource = resolveAllowedSource(searchSource)
         return flow {
             val text = query.trim()
             if (text.isEmpty() || DeepLinkHandler.extractTrackId(text) != null) return@flow
@@ -184,7 +193,10 @@ class SearchCoordinator(
             return
         }
 
-        val targetSource = searchSource
+        val targetSource = resolveAllowedSource(searchSource)
+        if (targetSource != searchSource) {
+            searchSource = targetSource
+        }
         searchResult = null
         onError(null)
         activeSearchQuery = query

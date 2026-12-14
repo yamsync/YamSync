@@ -62,6 +62,25 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
     val hasChanges = buildDraft().normalized() != saved.normalized() ||
         (enabled && !isPortValid)
 
+    ExternalSourceToggleRow(
+        title = "YouTube Music",
+        subtitle = "Поиск, Наша Волна, новые релизы и свежие треки",
+        checked = state.isYouTubeEnabled,
+        onCheckedChange = actions.onToggleYouTube,
+    )
+    Spacer(Modifier.height(4.dp))
+    ExternalSourceToggleRow(
+        title = "SoundCloud",
+        subtitle = "Поиск треков в SoundCloud",
+        checked = state.isSoundCloudEnabled,
+        onCheckedChange = actions.onToggleSoundCloud,
+    )
+
+    HorizontalDivider(
+        modifier = Modifier.padding(vertical = 10.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+    )
+
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -284,58 +303,64 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
         }
     }
 
-    Spacer(Modifier.height(12.dp))
-    OutlinedTextField(
-        value = poTokenUrl,
-        onValueChange = { poTokenUrl = it },
-        label = { Text("PO Token сервер для YouTube (необязательно)") },
-        placeholder = { Text("http://127.0.0.1:4416", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Spacer(Modifier.height(4.dp))
-    Text(
-        text = "URL сервиса bgutil-ytdlp-pot-provider для обхода ограничения 1 МБ на YouTube (Desktop, Android, iOS).",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    if (state.isYouTubeEnabled) {
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = poTokenUrl,
+            onValueChange = { poTokenUrl = it },
+            label = { Text("PO Token сервер для YouTube (необязательно)") },
+            placeholder = { Text("http://127.0.0.1:4416", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "URL сервиса bgutil-ytdlp-pot-provider для обхода ограничения 1 МБ на YouTube (Desktop, Android, iOS).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 
-    Spacer(Modifier.height(12.dp))
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (enabled || hasChanges) {
-            Button(
-                onClick = { actions.onSaveProxySettings(buildDraft()) },
-                enabled = hasChanges && isHostValid && (!enabled || isPortValid),
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-            ) {
-                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Сохранить", maxLines = 1, softWrap = false)
-            }
-        }
-        OutlinedButton(
-            onClick = { actions.onTestProxyConnection(buildDraft()) },
-            enabled = !state.isTestingProxy && (!enabled || (isHostValid && isPortValid)),
-            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+    if (enabled || hasChanges || state.isSoundCloudEnabled) {
+        Spacer(Modifier.height(12.dp))
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (state.isTestingProxy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                )
-            } else {
-                Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+            if (enabled || hasChanges) {
+                Button(
+                    onClick = { actions.onSaveProxySettings(buildDraft()) },
+                    enabled = hasChanges && isHostValid && (!enabled || isPortValid),
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Сохранить", maxLines = 1, softWrap = false)
+                }
             }
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = if (state.isTestingProxy) "Проверка..." else "Проверить SoundCloud",
-                maxLines = 1,
-                softWrap = false,
-            )
+            if (state.isSoundCloudEnabled) {
+                OutlinedButton(
+                    onClick = { actions.onTestProxyConnection(buildDraft()) },
+                    enabled = !state.isTestingProxy && (!enabled || (isHostValid && isPortValid)),
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    if (state.isTestingProxy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (state.isTestingProxy) "Проверка..." else "Проверить SoundCloud",
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 
@@ -366,5 +391,38 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                 color = tint,
             )
         }
+    }
+}
+
+@Composable
+private fun ExternalSourceToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+        )
     }
 }

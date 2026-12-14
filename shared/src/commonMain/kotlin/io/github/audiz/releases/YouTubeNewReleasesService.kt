@@ -32,6 +32,7 @@ enum class YouTubeAvailabilityStatus {
 
 internal class YouTubeAvailabilityMonitor(
     private val probe: suspend () -> Boolean,
+    private val isEnabled: () -> Boolean = { true },
     private val nowMs: () -> Long = ::currentTimeMillis,
     private val availableTtlMs: Long = AVAILABLE_TTL_MS,
     private val unavailableCooldownMs: Long = UNAVAILABLE_COOLDOWN_MS,
@@ -44,27 +45,31 @@ internal class YouTubeAvailabilityMonitor(
 
     private var lastCheckedAtMs: Long = 0L
 
-    suspend fun checkAvailability(force: Boolean = false): Boolean = mutex.withLock {
-        val now = nowMs()
-        if (!force && lastCheckedAtMs > 0L) {
-            val elapsed = (now - lastCheckedAtMs).coerceAtLeast(0L)
-            if (status == YouTubeAvailabilityStatus.AVAILABLE && elapsed < availableTtlMs) {
-                return@withLock true
+    suspend fun checkAvailability(force: Boolean = false): Boolean {
+        if (!isEnabled()) return false
+        return mutex.withLock {
+            if (!isEnabled()) return@withLock false
+            val now = nowMs()
+            if (!force && lastCheckedAtMs > 0L) {
+                val elapsed = (now - lastCheckedAtMs).coerceAtLeast(0L)
+                if (status == YouTubeAvailabilityStatus.AVAILABLE && elapsed < availableTtlMs) {
+                    return@withLock true
+                }
+                if (status == YouTubeAvailabilityStatus.UNAVAILABLE && elapsed < unavailableCooldownMs) {
+                    return@withLock false
+                }
             }
-            if (status == YouTubeAvailabilityStatus.UNAVAILABLE && elapsed < unavailableCooldownMs) {
-                return@withLock false
+            val reachable = try {
+                probe()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                false
             }
+            status = if (reachable) YouTubeAvailabilityStatus.AVAILABLE else YouTubeAvailabilityStatus.UNAVAILABLE
+            lastCheckedAtMs = nowMs()
+            reachable
         }
-        val reachable = try {
-            probe()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            false
-        }
-        status = if (reachable) YouTubeAvailabilityStatus.AVAILABLE else YouTubeAvailabilityStatus.UNAVAILABLE
-        lastCheckedAtMs = nowMs()
-        reachable
     }
 
     fun invalidate() {

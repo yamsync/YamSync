@@ -84,6 +84,7 @@ internal data class WaveThemesUiState(
     val currentWaveSeeds: List<String>,
     val activeWaveSource: WaveEngineSource = WaveEngineSource.YANDEX,
     val isWaveFallback: Boolean = false,
+    val isYouTubeEnabled: Boolean = true,
     val isWaveMode: Boolean,
     val isWaveLoading: Boolean,
     val isWaveCatalogLoading: Boolean,
@@ -153,8 +154,13 @@ internal fun WaveThemesDialog(
         }
     }
 
-    val visibleRecent = remember(recent, trimmedQuery) {
-        if (!isSearching) recent else recent.filter { WaveCatalogOrganizer.matchesQuery(it, trimmedQuery) }
+    val visibleRecent = remember(recent, trimmedQuery, state.isYouTubeEnabled) {
+        val allowed = if (state.isYouTubeEnabled) {
+            recent
+        } else {
+            recent.filter { resolveWaveEngineSource(it.seeds) != WaveEngineSource.OUR_YOUTUBE }
+        }
+        if (!isSearching) allowed else allowed.filter { WaveCatalogOrganizer.matchesQuery(it, trimmedQuery) }
     }
     val visiblePersonalStations = remember(personalStations, trimmedQuery) {
         if (!isSearching) personalStations else filterAndRankOptions(personalStations, trimmedQuery)
@@ -169,19 +175,22 @@ internal fun WaveThemesDialog(
         query = trimmedQuery
     ) > 0
     val visibleCurrentTrack = currentTrackCandidate?.takeIf {
-        !isSearching || WaveCatalogOrganizer.matchesQuery(it, trimmedQuery)
+        (state.isYouTubeEnabled || resolveWaveEngineSource(it.seeds) != WaveEngineSource.OUR_YOUTUBE) &&
+            (!isSearching || WaveCatalogOrganizer.matchesQuery(it, trimmedQuery))
     }
-    val ourWaveOptions = remember {
-        OurWaveSeeds.PRESETS.map { preset ->
-            WaveThemeOption(
-                id = preset.seeds.first(),
-                title = preset.title,
-                seeds = preset.seeds,
-                categoryId = "our_wave",
-                subtitle = preset.subTitle,
-                isPersonal = true,
-            )
-        }
+    val ourWaveOptions = remember(state.isYouTubeEnabled) {
+        OurWaveSeeds.PRESETS
+            .filter { state.isYouTubeEnabled || resolveWaveEngineSource(it.seeds) != WaveEngineSource.OUR_YOUTUBE }
+            .map { preset ->
+                WaveThemeOption(
+                    id = preset.seeds.first(),
+                    title = preset.title,
+                    seeds = preset.seeds,
+                    categoryId = "our_wave",
+                    subtitle = preset.subTitle,
+                    isPersonal = true,
+                )
+            }
     }
     val visibleOurWaveOptions = remember(ourWaveOptions, trimmedQuery) {
         if (trimmedQuery.isEmpty()) ourWaveOptions else filterAndRankOptions(ourWaveOptions, trimmedQuery)
@@ -301,7 +310,11 @@ internal fun WaveThemesDialog(
                                 }
                             } else {
                                 if (visibleOurWaveOptions.isNotEmpty()) {
-                                    item(key = "our_wave_header") { WaveThemesHeading("Наша Волна · YouTube и диск") }
+                                    item(key = "our_wave_header") {
+                                        WaveThemesHeading(
+                                            if (state.isYouTubeEnabled) "Наша Волна · YouTube и диск" else "Офлайн-волна · диск"
+                                        )
+                                    }
                                     items(visibleOurWaveOptions, key = { "our_${it.id}" }) { option ->
                                         val preset = ThematicWavePreset(option.title, option.seeds, option.subtitle)
                                         val isSelected = state.isWaveMode && state.currentWaveSeeds == option.seeds

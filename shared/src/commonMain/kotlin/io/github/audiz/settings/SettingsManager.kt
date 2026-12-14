@@ -323,6 +323,16 @@ class SettingsManager(
     var proxySettings by mutableStateOf(loadProxySettings())
         private set
 
+    var isYouTubeEnabled by mutableStateOf(
+        loadAppConfig(AppConfigKeys.YOUTUBE_ENABLED)?.toBooleanStrictOrNull() ?: true
+    )
+        private set
+
+    var isSoundCloudEnabled by mutableStateOf(
+        loadAppConfig(AppConfigKeys.SOUNDCLOUD_ENABLED)?.toBooleanStrictOrNull() ?: true
+    )
+        private set
+
     var isTestingProxy by mutableStateOf(false)
         private set
 
@@ -339,6 +349,18 @@ class SettingsManager(
         proxyTestResult = null
         saveAppConfig(AppConfigKeys.PROXY_SETTINGS, settingsJson.encodeToString(normalized))
         repository.updateProxy(normalized)
+    }
+
+    fun toggleYouTubeEnabled(enabled: Boolean) {
+        if (isYouTubeEnabled == enabled) return
+        isYouTubeEnabled = enabled
+        saveAppConfig(AppConfigKeys.YOUTUBE_ENABLED, enabled.toString())
+    }
+
+    fun toggleSoundCloudEnabled(enabled: Boolean) {
+        if (isSoundCloudEnabled == enabled) return
+        isSoundCloudEnabled = enabled
+        saveAppConfig(AppConfigKeys.SOUNDCLOUD_ENABLED, enabled.toString())
     }
 
     suspend fun testProxyConnection(settings: ProxySettings) {

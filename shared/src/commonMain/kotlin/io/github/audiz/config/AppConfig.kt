@@ -57,6 +57,8 @@ object AppConfigKeys {
     const val WINDOW_HEIGHT = "window_height"
     const val WINDOW_IS_MAXIMIZED = "window_is_maximized"
     const val PROXY_SETTINGS = "proxy_settings"
+    const val YOUTUBE_ENABLED = "youtube_enabled"
+    const val SOUNDCLOUD_ENABLED = "soundcloud_enabled"
 
     fun eqBand(index: Int): String = "eq_band_$index"
 }

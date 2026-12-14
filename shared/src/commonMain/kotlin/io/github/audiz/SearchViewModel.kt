@@ -269,7 +269,11 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val suggestedWaveArtists: List<WaveThemeOption>
         get() = buildSuggestedWaveArtists()
     val quickWaveChips: List<ThematicWavePreset>
-        get() = waveManager.buildQuickWaveChips(artistWaves = suggestedWaveArtists, limit = 4)
+        get() = waveManager.buildQuickWaveChips(
+            artistWaves = suggestedWaveArtists,
+            limit = 4,
+            includeYouTube = isYouTubeEnabled,
+        )
     val currentWaveTrackCandidate: WaveThemeOption?
         get() = buildCurrentTrackWaveCandidate()
     val currentWaveDisplay: WaveDisplayInfo?
@@ -410,6 +414,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun saveHomeFreshSource(key: String?) = settingsManager.saveHomeFreshSource(key)
 
     val proxySettings: io.github.audiz.network.ProxySettings get() = settingsManager.proxySettings
+    val isYouTubeEnabled: Boolean get() = settingsManager.isYouTubeEnabled
+    val isSoundCloudEnabled: Boolean get() = settingsManager.isSoundCloudEnabled
     val isTestingProxy: Boolean get() = settingsManager.isTestingProxy
     val proxyTestResult: io.github.audiz.network.ProxyTestResult? get() = settingsManager.proxyTestResult
     private var proxyTestJob: Job? = null
@@ -419,7 +425,34 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         settingsManager.saveProxySettings(settings)
         youTubeAvailabilityMonitor.invalidate()
         homeFreshTracksCoordinator.clearYouTubePool()
-        refreshYouTubeNewReleases(force = true)
+        if (settingsManager.isYouTubeEnabled) {
+            refreshYouTubeNewReleases(force = true)
+        }
+    }
+
+    fun setYouTubeEnabled(enabled: Boolean) {
+        if (settingsManager.isYouTubeEnabled == enabled) return
+        settingsManager.toggleYouTubeEnabled(enabled)
+        youTubeAvailabilityMonitor.invalidate()
+        homeFreshTracksCoordinator.clearYouTubePool()
+        if (!enabled) {
+            youtubeReleasesJob?.cancel()
+            youtubeNewReleases.clear()
+            if (searchCoordinator.searchSource == io.github.audiz.search.SearchSource.YOUTUBE) {
+                searchCoordinator.selectSearchSource(io.github.audiz.search.SearchSource.YANDEX)
+            }
+            refreshHomeFreshTracks()
+        } else {
+            refreshYouTubeNewReleases(force = true)
+        }
+    }
+
+    fun setSoundCloudEnabled(enabled: Boolean) {
+        if (settingsManager.isSoundCloudEnabled == enabled) return
+        settingsManager.toggleSoundCloudEnabled(enabled)
+        if (!enabled && searchCoordinator.searchSource == io.github.audiz.search.SearchSource.SOUNDCLOUD) {
+            searchCoordinator.selectSearchSource(io.github.audiz.search.SearchSource.YANDEX)
+        }
     }
 
     fun testProxyConnection(settings: io.github.audiz.network.ProxySettings) {
@@ -705,6 +738,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     private val youTubeAvailabilityMonitor = io.github.audiz.releases.YouTubeAvailabilityMonitor(
         probe = { repository.probeYouTubeReachable() },
+        isEnabled = { settingsManager.isYouTubeEnabled },
     )
 
     private val youTubeNewReleasesCoordinator by lazy {
@@ -748,6 +782,11 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     fun refreshYouTubeNewReleases(force: Boolean = false) {
         youtubeReleasesJob?.cancel()
+        if (!settingsManager.isYouTubeEnabled) {
+            youtubeNewReleases.clear()
+            refreshHomeFreshTracks()
+            return
+        }
         youtubeReleasesJob = viewModelScope.launch {
             val loaded = try {
                 youTubeNewReleasesCoordinator.loadPersonalizedReleases(force = force)
@@ -1539,6 +1578,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             onSearchCleared = {
                 if (!trackListNavigation.isPreview) currentOpenUserPlaylist = null
             },
+            isYouTubeEnabled = { settingsManager.isYouTubeEnabled },
+            isSoundCloudEnabled = { settingsManager.isSoundCloudEnabled },
         )
     }
 

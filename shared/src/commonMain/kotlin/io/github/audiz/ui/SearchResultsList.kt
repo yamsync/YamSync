@@ -60,6 +60,8 @@ fun SearchResultsList(
     onDeleteTrack: ((trackId: String, trackTitle: String, artistName: String) -> Unit)? = null,
     onAddToPlaylist: ((FullTrackInfo) -> Unit)? = null,
     searchSource: SearchSource = SearchSource.YANDEX,
+    isYouTubeEnabled: Boolean = true,
+    isSoundCloudEnabled: Boolean = true,
     onSelectSearchSource: ((SearchSource) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -122,25 +124,29 @@ fun SearchResultsList(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        FilledTonalButton(
-                            onClick = {
-                                dismissKeyboard()
-                                onSelectSearchSource(SearchSource.SOUNDCLOUD)
-                            },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
-                        ) {
-                            Text("SoundCloud", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (isSoundCloudEnabled) {
+                            FilledTonalButton(
+                                onClick = {
+                                    dismissKeyboard()
+                                    onSelectSearchSource(SearchSource.SOUNDCLOUD)
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Text("SoundCloud", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
-                        FilledTonalButton(
-                            onClick = {
-                                dismissKeyboard()
-                                onSelectSearchSource(SearchSource.YOUTUBE)
-                            },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
-                        ) {
-                            Text("YouTube Music", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (isYouTubeEnabled) {
+                            FilledTonalButton(
+                                onClick = {
+                                    dismissKeyboard()
+                                    onSelectSearchSource(SearchSource.YOUTUBE)
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Text("YouTube Music", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                         FilledTonalButton(
                             onClick = {

@@ -604,6 +604,8 @@ fun App() {
                             if (searchViewModel.searchResult != null || searchViewModel.activeSearchQuery != null) {
                                 SearchSourceSelectorRow(
                                     selectedSource = searchViewModel.searchSource,
+                                    isYouTubeEnabled = searchViewModel.isYouTubeEnabled,
+                                    isSoundCloudEnabled = searchViewModel.isSoundCloudEnabled,
                                     onSelectSource = searchViewModel::selectSearchSource,
                                 )
                             }
@@ -647,6 +649,8 @@ fun App() {
                                     },
                                     onAddToPlaylist = { track -> dialog = AppDialog.AddToPlaylist(track) },
                                     searchSource = searchViewModel.searchSource,
+                                    isYouTubeEnabled = searchViewModel.isYouTubeEnabled,
+                                    isSoundCloudEnabled = searchViewModel.isSoundCloudEnabled,
                                     onSelectSearchSource = searchViewModel::selectSearchSource,
                                 )
                             }
@@ -908,15 +912,17 @@ fun App() {
 @Composable
 private fun SearchSourceSelectorRow(
     selectedSource: SearchSource,
+    isYouTubeEnabled: Boolean,
+    isSoundCloudEnabled: Boolean,
     onSelectSource: (SearchSource) -> Unit,
 ) {
-    val sources = remember {
-        listOf(
-            SearchSource.YANDEX to "Яндекс",
-            SearchSource.SOUNDCLOUD to "SoundCloud",
-            SearchSource.YOUTUBE to "YouTube Music",
-            SearchSource.LOCAL to "На диске",
-        )
+    val sources = remember(isYouTubeEnabled, isSoundCloudEnabled) {
+        buildList {
+            add(SearchSource.YANDEX to "Яндекс")
+            if (isSoundCloudEnabled) add(SearchSource.SOUNDCLOUD to "SoundCloud")
+            if (isYouTubeEnabled) add(SearchSource.YOUTUBE to "YouTube Music")
+            add(SearchSource.LOCAL to "На диске")
+        }
     }
 
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {

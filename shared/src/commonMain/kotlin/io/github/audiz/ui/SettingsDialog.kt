@@ -78,6 +78,8 @@ data class SettingsState(
     val isHomeRowCoversEnabled: Boolean = true,
     val isHomeRowCoversPinned: Boolean = false,
     val homeLayout: HomeLayout = HomeLayout(),
+    val isYouTubeEnabled: Boolean = true,
+    val isSoundCloudEnabled: Boolean = true,
     val proxySettings: ProxySettings = ProxySettings(),
     val isTestingProxy: Boolean = false,
     val proxyTestResult: ProxyTestResult? = null,
@@ -119,6 +121,8 @@ data class SettingsActions(
     val onToggleHomeRowCovers: (Boolean) -> Unit = {},
     val onToggleHomeRowCoversPinned: (Boolean) -> Unit = {},
     val onSaveHomeLayout: (HomeLayout) -> Unit = {},
+    val onToggleYouTube: (Boolean) -> Unit = {},
+    val onToggleSoundCloud: (Boolean) -> Unit = {},
     val onSaveProxySettings: (ProxySettings) -> Unit = {},
     val onTestProxyConnection: (ProxySettings) -> Unit = {},
 )
@@ -309,12 +313,21 @@ private enum class SettingsSection(
         Home -> "${state.homeLayout.visibleSections.size} из ${HomeSection.entries.size} блоков на главной"
         Network -> {
             val proxy = state.proxySettings
-            if (!proxy.isConfigured) {
+            val networkPart = if (!proxy.isConfigured) {
                 "Системная сеть"
             } else {
                 val proto = if (proxy.type == ProxyType.SOCKS5) "SOCKS5" else "HTTP"
                 val scopeLabel = if (proxy.scope == ProxyScope.EXTERNAL_ONLY) "внешние" else "весь трафик"
                 "$proto · ${proxy.host}:${proxy.port} · $scopeLabel"
+            }
+            val disabledSources = buildList {
+                if (!state.isYouTubeEnabled) add("YouTube")
+                if (!state.isSoundCloudEnabled) add("SoundCloud")
+            }
+            if (disabledSources.isEmpty()) {
+                networkPart
+            } else {
+                "$networkPart · выкл: ${disabledSources.joinToString(", ")}"
             }
         }
         MyWave -> if (state.waveLoopProtectionEnabled) "Защита от зацикливания включена" else null
