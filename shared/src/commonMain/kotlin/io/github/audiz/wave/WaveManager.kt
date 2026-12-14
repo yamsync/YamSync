@@ -905,6 +905,32 @@ class WaveManager(
         }
     }
 
+    fun onRecommendationHidden(track: FullTrackInfo, hiddenArtistName: String? = null) {
+        if (!isWaveMode) return
+        val normArtist = hiddenArtistName?.let { io.github.audiz.likes.normalizeTrackTastePart(it) }.orEmpty()
+        val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
+        var removed = 0
+        for (i in waveTracks.lastIndex downTo start) {
+            val candidate = waveTracks[i]
+            val sameTrack = PlaybackQueueManager.isSameTrack(candidate, track.id)
+            val sameArtist = normArtist.isNotEmpty() && candidate.artists.flatMap { it.name.split(",") }.any {
+                io.github.audiz.likes.normalizeTrackTastePart(it) == normArtist
+            }
+            if (sameTrack || sameArtist) {
+                waveTracks.removeAt(i)
+                removed++
+            }
+        }
+        if (removed > 0) {
+            playbackManager?.onQueueUpdated()
+        }
+        if (isOurWaveActive) {
+            val dur = track.durationMs.coerceAtLeast(180_000L)
+            val action = ourWaveSessionMood.onTrackOutcome(track, listenedMs = 0L, durationMs = dur, completed = false)
+            action.dropOriginSeedId?.let(::dropOriginSeedFromTail)
+        }
+    }
+
     private fun loadNextOurWaveBatch(lastFinishedTrack: FullTrackInfo?, crossfadeMs: Long, source: TrackPlaySource) {
         val engine = ourWaveEngine ?: return
         val seeds = currentWaveSeeds

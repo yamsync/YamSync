@@ -385,6 +385,7 @@ class OurWaveEngine internal constructor(
     private val isTrackDisliked: (FullTrackInfo) -> Boolean,
     private val shouldSkipTrack: (FullTrackInfo) -> Boolean,
     private val isRecentRepeat: (FullTrackInfo) -> Boolean,
+    private val awaitHiddenStoreLoaded: suspend () -> Unit = {},
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
     suspend fun generateBatch(
@@ -414,6 +415,7 @@ class OurWaveEngine internal constructor(
     ): OurWaveBatchResult {
         likedTracksStore.awaitLoaded()
         recentPlaybackHistory.awaitLoaded()
+        awaitHiddenStoreLoaded()
 
         val mode = OurWaveSeeds.modeForSeeds(seeds)
         val now = nowMs()

@@ -17,6 +17,7 @@ import io.github.audiz.download.TrackDownloadOutcome
 import io.github.audiz.exportPlaylistToM3u8
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.getTracksFromLocalPaths
+import io.github.audiz.likes.HiddenRecommendationsStore
 import io.github.audiz.likes.LikedTrackEntry
 import io.github.audiz.likes.LikedTracksStore
 import io.github.audiz.likes.PROVIDER_YANDEX
@@ -147,6 +148,11 @@ class PlaylistManager(
         getMusicStoragePath = getMusicStoragePath,
     )
 
+    internal val hiddenRecommendationsStore = HiddenRecommendationsStore(
+        scope = scope,
+        getMusicStoragePath = getMusicStoragePath,
+    )
+
     val likesRevision: Long
         get() = likedTracksStore.revision
 
@@ -168,9 +174,37 @@ class PlaylistManager(
                 likedTrackIds.addAll(storedYmIds)
             }
         }
+        scope.launch {
+            hiddenRecommendationsStore.loadFromDisk()
+        }
     }
 
     suspend fun awaitLikedStoreLoaded() = likedTracksStore.awaitLoaded()
+
+    suspend fun awaitHiddenStoreLoaded() = hiddenRecommendationsStore.awaitLoaded()
+
+    fun isTrackHiddenLocally(track: FullTrackInfo): Boolean =
+        hiddenRecommendationsStore.isTrackHidden(track)
+
+    fun isArtistHiddenFromRecommendations(artistName: String?): Boolean =
+        hiddenRecommendationsStore.isArtistHidden(artistName)
+
+    fun isTrackOrArtistHidden(track: FullTrackInfo): Boolean =
+        isTrackDisliked(track.id) || hiddenRecommendationsStore.isHiddenFromRecommendations(track)
+
+    fun toggleHiddenTrack(track: FullTrackInfo, yandexTrackId: String? = null): Boolean {
+        val nowHidden = hiddenRecommendationsStore.toggleHiddenTrack(track)
+        val ymId = yandexTrackId ?: sequenceOf(track.id, track.realId)
+            .filterNotNull()
+            .firstOrNull { it.substringBefore(':').toLongOrNull()?.let { id -> id > 0 } == true }
+        if (ymId != null && getAccessToken().isNotBlank() && isTrackDisliked(ymId) != nowHidden) {
+            toggleDislike(ymId, track.albums.firstOrNull()?.id)
+        }
+        return nowHidden
+    }
+
+    fun toggleHiddenArtist(artistName: String): Boolean =
+        hiddenRecommendationsStore.toggleHiddenArtist(artistName)
 
     internal fun getLikedTracksForList(): List<FullTrackInfo> {
         return likedTracksStore.allEntriesSortedNewestFirst().map { entry ->

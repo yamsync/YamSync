@@ -603,6 +603,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             getDisplayedCoordinator = { trackListCoordinator },
             onRemoveTrackFromYandexPlaylist = { playlist, track -> removeTrackFromYandexPlaylist(playlist, track) },
             onPlayNextTrack = { source -> playNextTrack(source = source) },
+            onRecommendationHidden = { track, artist -> waveManager.onRecommendationHidden(track, artist) },
         )
     }
 
@@ -686,12 +687,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             likedTracksStore = playlistManager.likedTracksStore,
             recentPlaybackHistory = recentPlaybackHistory,
             getDownloadedTracks = { scanDownloadedTracks(settingsManager.musicStoragePath) },
-            isTrackDisliked = { track -> playlistManager.isTrackDisliked(track.id) },
+            isTrackDisliked = { track -> playlistManager.isTrackOrArtistHidden(track) },
             shouldSkipTrack = { track -> aiFilterCoordinator.shouldSkipInWave(track) { playlistManager.isTrackLiked(track) } },
             isRecentRepeat = { track ->
                 val limit = waveLoopHistoryLimit
                 waveLoopProtectionEnabled && recentPlaybackHistory.wasTrackPlayedRecently(track, limit)
             },
+            awaitHiddenStoreLoaded = { playlistManager.awaitHiddenStoreLoaded() },
         )
     }
 
@@ -700,7 +702,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         repository = repository,
         getAccessToken = { settingsManager.currentAccessToken },
         shouldSkipRecommendedTrack = { track ->
-            aiFilterCoordinator.shouldSkipInWave(track) { playlistManager.isTrackLiked(track) }
+            playlistManager.isTrackOrArtistHidden(track) ||
+                aiFilterCoordinator.shouldSkipInWave(track) { playlistManager.isTrackLiked(track) }
         },
         isRecentRepeat = { track ->
             val limit = waveLoopHistoryLimit
