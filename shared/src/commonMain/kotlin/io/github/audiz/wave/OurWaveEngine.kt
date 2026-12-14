@@ -237,7 +237,7 @@ internal object OurWaveRanker {
                 OurWaveMode.OFFLINE -> if (isLiked) 1.2f else 0.2f
                 OurWaveMode.PERSONAL -> when {
                     isVibeMatchedLike -> 1.35f
-                    isLiked -> 0.35f
+                    isLiked -> 0.95f
                     else -> 0.4f
                 }
                 OurWaveMode.TRACK -> 0.2f
@@ -546,20 +546,24 @@ class OurWaveEngine internal constructor(
             addCandidate(candidate, originSeed = originSeed)
         }
 
-        if (mode == OurWaveMode.PERSONAL && (sessionMood.lockedGenres.isNotEmpty() || sessionMood.lockedYears.isNotEmpty())) {
-            val familiarLimit = if (calibrationAnchors.isNotEmpty()) 1 else 2
-            val vibeMatchedLikes = likes
-                .filter { entry ->
-                    val g = entry.genre?.let(::normalizeTrackTastePart).orEmpty()
-                    val genreHit = g.isNotEmpty() && g in sessionMood.lockedGenres
-                    val yearHit = entry.year != null && entry.year > 1900 &&
-                        sessionMood.lockedYears.any { abs(it - entry.year) <= 7 }
-                    genreHit || yearHit
-                }
-                .map { it.toPlaybackTrackInfo() }
-                .shuffled()
+        if (mode == OurWaveMode.PERSONAL) {
+            val familiarLimit = if (calibrationAnchors.isNotEmpty()) 2 else 3
+            val radioArtists = radioResult.candidates
+                .mapNotNull { (_, track) -> track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
+                .filterTo(HashSet()) { it.isNotEmpty() }
+            val (vibeMatchedEntries, otherEntries) = likes.partition { entry ->
+                val primaryArtist = normalizeTrackTastePart(entry.artist.substringBefore(","))
+                val artistHit = primaryArtist.isNotEmpty() && primaryArtist in radioArtists
+                val g = entry.genre?.let(::normalizeTrackTastePart).orEmpty()
+                val genreHit = g.isNotEmpty() && g in sessionMood.lockedGenres
+                val yearHit = entry.year != null && entry.year > 1900 &&
+                    sessionMood.lockedYears.any { abs(it - entry.year) <= 7 }
+                artistHit || genreHit || yearHit
+            }
+            val prioritizedFamiliar = vibeMatchedEntries.shuffled().map { it.toPlaybackTrackInfo() } +
+                otherEntries.shuffled().map { it.toPlaybackTrackInfo() }
             var addedFamiliar = 0
-            for (fam in vibeMatchedLikes) {
+            for (fam in prioritizedFamiliar) {
                 if (addedFamiliar >= familiarLimit) break
                 if (fam.id.startsWith("liked:")) continue
                 if (normalizeCanonicalTrackId(fam.id) !in excludedNormalized &&
