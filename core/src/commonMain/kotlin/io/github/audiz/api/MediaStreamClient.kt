@@ -282,12 +282,13 @@ class MediaStreamClient(
     suspend fun fetchImageBytes(url: String): ByteArray? {
         return try {
             val cleanUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) "https://$url" else url
-            val httpClient = if (isExternalMediaUrl(cleanUrl)) getExternalClient() else client
+            val external = isExternalMediaUrl(cleanUrl)
+            val httpClient = if (external) getExternalClient() else client
             httpClient.get(cleanUrl) {
                 timeout {
-                    requestTimeoutMillis = 6_000
-                    connectTimeoutMillis = 4_000
-                    socketTimeoutMillis = 6_000
+                    requestTimeoutMillis = if (external) 15_000 else 6_000
+                    connectTimeoutMillis = if (external) 10_000 else 4_000
+                    socketTimeoutMillis = if (external) 15_000 else 6_000
                 }
             }.bodyAsBytes()
         } catch (e: CancellationException) {

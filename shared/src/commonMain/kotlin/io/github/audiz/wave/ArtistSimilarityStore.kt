@@ -367,8 +367,11 @@ internal class ArtistSimilarityStore(
         }
         for ((_, neighbors) in edges) {
             if (neighbors.size > MAX_NEIGHBORS_PER_ARTIST) {
+                // Материализуем пары до clear(): в Kotlin/Native Map.Entry ссылается на backing map
+                // и после clear() падает с ConcurrentModificationException.
                 val top = neighbors.entries
-                    .sortedByDescending { it.value }
+                    .map { it.key to it.value }
+                    .sortedByDescending { it.second }
                     .take(MAX_NEIGHBORS_PER_ARTIST)
                 neighbors.clear()
                 for ((k, v) in top) {
