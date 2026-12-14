@@ -22,6 +22,12 @@ import kotlinx.serialization.json.Json
 internal expect fun readRecentPlaybackHistory(): String?
 internal expect fun writeRecentPlaybackHistory(value: String)
 
+internal object PlaybackHistoryOrigin {
+    const val USER = "user"
+    const val ONLINE_WAVE = "online_wave"
+    const val OFFLINE_WAVE = "offline_wave"
+}
+
 @Serializable
 data class PlaybackHistoryEntry(
     val key: String,
@@ -37,6 +43,7 @@ data class PlaybackHistoryEntry(
     val listenedMs: Long = 0L,
     val completed: Boolean = false,
     val playedAt: Long = 0L,
+    val origin: String? = null,
 )
 
 @Serializable
@@ -116,6 +123,7 @@ internal class RecentPlaybackHistory(
         artist: String = "",
         coverUri: String? = null,
         durationMs: Long = 0L,
+        origin: String? = null,
     ) {
         val cleanId = canonicalId(trackId)
         if (cleanId.isBlank()) return
@@ -144,6 +152,7 @@ internal class RecentPlaybackHistory(
             coverUri = resolvedCover,
             durationMs = resolvedDuration,
             playedAt = now,
+            origin = origin,
         )
         synchronized(lock) {
             val last = plays.lastOrNull()
@@ -290,6 +299,11 @@ internal class RecentPlaybackHistory(
         var prevArtist: String? = null
         var prevPlayedAt = 0L
         for (entry in snapshot) {
+            // Исключаем Офлайн-волну, чтобы её собственные рекомендации не замыкались в петлю самообогащения.
+            if (entry.origin == PlaybackHistoryOrigin.OFFLINE_WAVE) {
+                prevArtist = null
+                continue
+            }
             val artist = entry.artist.substringBefore(",").trim()
             if (artist.isEmpty()) continue
             val isPositive = entry.completed ||

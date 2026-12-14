@@ -77,7 +77,7 @@ internal object OfflineWaveMetadataTools {
 
         val raw = HashMap<String, MutableMap<String, Float>>()
         for (playlist in playlists) {
-            if (playlist.sourceKey == "likes") continue
+            if (playlist.sourceKey == "likes" || playlist.sourceKey == "history") continue
             val uniqueArtists = LinkedHashSet<String>()
             for (path in playlist.trackPaths) {
                 val clean = path.removePrefix("local:")
@@ -161,7 +161,6 @@ internal object OfflineWaveMetadataTools {
                 for (k in OurWaveRanker.trackTasteKeys(hist)) {
                     if (k !in metaByTasteKey) metaByTasteKey[k] = meta
                 }
-                hist.artists.firstOrNull()?.name?.let { recordArtistGenre(it, g) }
             }
         }
 
@@ -325,11 +324,9 @@ internal class ArtistSimilarityStore(
         synchronized(lock) {
             for (i in 0 until cleaned.lastIndex) {
                 val a = cleaned[i]
-                for (j in i + 1..min(cleaned.lastIndex, i + 2)) {
-                    val b = cleaned[j]
-                    if (a != b && addBidirectionalEdgeLocked(a, b, STATION_EDGE_INCREMENT)) {
-                        changed = true
-                    }
+                val b = cleaned[i + 1]
+                if (a != b && addBidirectionalEdgeLocked(a, b, STATION_EDGE_INCREMENT)) {
+                    changed = true
                 }
             }
             if (changed) pruneLocked()
@@ -411,7 +408,7 @@ internal class ArtistSimilarityStore(
         private const val MAX_ARTISTS = 600
         private const val MAX_NEIGHBORS_PER_ARTIST = 24
         private const val RADIO_EDGE_INCREMENT = 0.35f
-        private const val STATION_EDGE_INCREMENT = 0.22f
+        private const val STATION_EDGE_INCREMENT = 0.16f
 
         private val compactJson = Json {
             ignoreUnknownKeys = true

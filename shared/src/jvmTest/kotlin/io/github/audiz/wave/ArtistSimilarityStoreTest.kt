@@ -4,6 +4,8 @@ import io.github.audiz.likes.LikedTrackEntry
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LocalPlaylist
+import io.github.audiz.player.PlaybackHistoryOrigin
+import io.github.audiz.player.RecentPlaybackHistory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -128,5 +130,40 @@ class ArtistSimilarityStoreTest {
         )
         assertEquals("Gregorian", ranked.first().artists.first().name)
         assertEquals("Rammstein", ranked.last().artists.first().name)
+    }
+
+    @Test
+    fun offlineWavePlaysAreExcludedFromCoListenedPairs() = runBlocking {
+        var now = 1_000_000L
+        val scope = CoroutineScope(coroutineContext + Job())
+        val history = RecentPlaybackHistory(
+            scope = scope,
+            read = { null },
+            write = {},
+            nowMs = { now },
+        )
+        try {
+            history.awaitLoaded()
+            history.record("1", title = "A", artist = "Enigma", durationMs = 200_000L, origin = PlaybackHistoryOrigin.USER)
+            history.recordOutcome("1", listenedMs = 190_000L, durationMs = 200_000L, completed = true)
+            now += 60_000L
+            history.record("2", title = "B", artist = "Gregorian", durationMs = 200_000L, origin = PlaybackHistoryOrigin.ONLINE_WAVE)
+            history.recordOutcome("2", listenedMs = 190_000L, durationMs = 200_000L, completed = true)
+            now += 60_000L
+            history.record("3", title = "C", artist = "Metallica", durationMs = 200_000L, origin = PlaybackHistoryOrigin.OFFLINE_WAVE)
+            history.recordOutcome("3", listenedMs = 190_000L, durationMs = 200_000L, completed = true)
+            now += 60_000L
+            history.record("4", title = "D", artist = "Rammstein", durationMs = 200_000L, origin = PlaybackHistoryOrigin.OFFLINE_WAVE)
+            history.recordOutcome("4", listenedMs = 190_000L, durationMs = 200_000L, completed = true)
+            now += 60_000L
+            history.record("5", title = "E", artist = "Era", durationMs = 200_000L, origin = PlaybackHistoryOrigin.USER)
+            history.recordOutcome("5", listenedMs = 190_000L, durationMs = 200_000L, completed = true)
+
+            val pairs = history.coListenedArtistPairs()
+            assertEquals(listOf("Enigma" to "Gregorian"), pairs)
+        } finally {
+            history.close()
+            scope.cancel()
+        }
     }
 }
