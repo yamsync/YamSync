@@ -141,7 +141,12 @@ internal class YouTubeNewReleasesCoordinator(
 
         val now = nowMs()
         val cached = readCache()
-        if (!force && cached != null && cached.releases.isNotEmpty() && (now - cached.fetchedAtMs) in 0L..CACHE_TTL_MS) {
+        if (!force &&
+            cached != null &&
+            cached.version >= CACHE_VERSION &&
+            cached.releases.isNotEmpty() &&
+            (now - cached.fetchedAtMs) in 0L..CACHE_TTL_MS
+        ) {
             return@withLock cached.releases.filterNot { release ->
                 release.artists.any(isArtistHidden)
             }
@@ -300,7 +305,7 @@ internal class YouTubeNewReleasesCoordinator(
         if (finalReleases.isNotEmpty() || browseIdsByNorm.isNotEmpty()) {
             writeCache(
                 YouTubeReleasesCacheSnapshot(
-                    version = 1,
+                    version = CACHE_VERSION,
                     fetchedAtMs = now,
                     artistBrowseIds = browseIdsByNorm,
                     releases = finalReleases,
@@ -347,6 +352,7 @@ internal class YouTubeNewReleasesCoordinator(
     companion object {
         private const val TAG = "YouTubeNewReleases"
         private const val CACHE_FILE = "yt_new_releases.json"
+        private const val CACHE_VERSION = 2
         private const val CACHE_TTL_MS = 12 * 60 * 60_000L
         private const val MAX_CORE_ARTISTS = 12
         private const val MAX_SIMILAR_ARTISTS = 5

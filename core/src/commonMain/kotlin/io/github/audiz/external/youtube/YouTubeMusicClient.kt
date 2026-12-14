@@ -488,8 +488,6 @@ class YouTubeMusicClient(
                                 }
                                 val cover = extractBestThumbnail(
                                     twoRow["thumbnailRenderer"]?.jsonObject
-                                        ?.get("musicThumbnailRenderer")?.jsonObject
-                                        ?.get("thumbnail")?.jsonObject
                                 )
                                 val stableNegativeId = -(abs(browseId.hashCode().toLong()).coerceAtLeast(1L))
                                 releases.add(
