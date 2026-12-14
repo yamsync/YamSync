@@ -13,6 +13,21 @@ expect fun shareTrackFile(
     albumId: Long? = null
 )
 
+expect suspend fun shareTextAsFile(
+    fileName: String,
+    content: String,
+    chooserTitle: String = "Поделиться файлом"
+): Boolean
+
+internal fun sanitizeShareFileName(fileName: String): String {
+    val clean = fileName
+        .substringAfterLast('/')
+        .substringAfterLast('\\')
+        .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+        .trim('.', '_')
+    return clean.ifBlank { "yamsync-logs.txt" }
+}
+
 internal fun buildTrackShareCaption(
     title: String,
     artist: String,
