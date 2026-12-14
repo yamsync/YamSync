@@ -38,23 +38,19 @@
   <table align="center" style="border: none; border-collapse: collapse; margin: 0 auto;">
     <tr align="center" valign="top">
       <td align="center" style="border: none; padding: 6px;">
-        <img src="docs/screenshots/main_screen.png" width="175" alt="Плеер «Моя волна» с визуализацией звука" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
+        <img src="docs/screenshots/tracks_list.png" width="195" alt="Главный экран YamSync с поиском, новыми релизами, быстрым доступом и свежими треками" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
+        <sub><b>🏠 Главная</b></sub>
+      </td>
+      <td align="center" style="border: none; padding: 6px;">
+        <img src="docs/screenshots/main_screen.png" width="195" alt="Плеер «Моя волна» с визуализацией звука" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
         <sub><b>🌊 Моя волна</b></sub>
       </td>
       <td align="center" style="border: none; padding: 6px;">
-        <img src="docs/screenshots/tracks_list.png" width="175" alt="Главный экран YamSync с поиском, медиатекой и мини-плеером" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
-        <sub><b>📜 Главная и медиатека</b></sub>
-      </td>
-      <td align="center" style="border: none; padding: 6px;">
-        <img src="docs/screenshots/charts.png" width="175" alt="Музыкальные чарты в YamSync: рейтинг из 100 треков" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
+        <img src="docs/screenshots/charts.png" width="195" alt="Музыкальные чарты в YamSync: рейтинг из 100 треков" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
         <sub><b>📈 Чарты</b></sub>
       </td>
       <td align="center" style="border: none; padding: 6px;">
-        <img src="docs/screenshots/equalizer.png" width="175" alt="10-полосный эквалайзер в плеере YamSync" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
-        <sub><b>🎚️ 10-полосный эквалайзер</b></sub>
-      </td>
-      <td align="center" style="border: none; padding: 6px;">
-        <img src="docs/screenshots/settings.png" width="175" alt="Оформление YamSync с цветовыми акцентами и вариантами фона" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
+        <img src="docs/screenshots/settings.png" width="195" alt="Оформление YamSync с цветовыми акцентами, оттенком, яркостью и вариантами фона" style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);"><br>
         <sub><b>🎨 Темы и фон</b></sub>
       </td>
     </tr>
