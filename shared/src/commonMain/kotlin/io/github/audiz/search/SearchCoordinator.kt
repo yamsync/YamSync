@@ -254,9 +254,9 @@ class SearchCoordinator(
             } catch (e: Exception) {
                 val msg = when (targetSource) {
                     SearchSource.SOUNDCLOUD ->
-                        "SoundCloud недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Сеть и прокси»."
+                        "SoundCloud недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Внешние источники»."
                     SearchSource.YOUTUBE ->
-                        "YouTube Music недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Сеть и прокси»."
+                        "YouTube Music недоступен: ${e.message ?: "ошибка сети"}. Проверьте настройки в «Внешние источники»."
                     SearchSource.LOCAL -> e.message ?: "Ошибка поиска на диске"
                     SearchSource.YANDEX -> e.message ?: e.toString()
                 }

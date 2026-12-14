@@ -289,7 +289,7 @@ private enum class SettingsSection(
         listOf(SettingsBlock.HomeBackgrounds, SettingsBlock.HomeSections)
     ),
     Account("Аккаунт Яндекса", Icons.Filled.PersonOutline, listOf(SettingsBlock.YandexAccount)),
-    Network("Сеть и прокси", Icons.Filled.Public, listOf(SettingsBlock.Proxy)),
+    Network("Внешние источники", Icons.Filled.Public, listOf(SettingsBlock.Proxy)),
     MyWave("Моя волна", Icons.Filled.Waves, listOf(SettingsBlock.WaveLoopProtection)),
     Addons("Дополнения", Icons.Filled.Extension, emptyList()),
     Diagnostics("Диагностика", Icons.Filled.MonitorHeart, listOf(SettingsBlock.Logs, SettingsBlock.WaveConnection)),
@@ -312,23 +312,12 @@ private enum class SettingsSection(
         }
         Home -> "${state.homeLayout.visibleSections.size} из ${HomeSection.entries.size} блоков на главной"
         Network -> {
-            val proxy = state.proxySettings
-            val networkPart = if (!proxy.isConfigured) {
-                "Системная сеть"
-            } else {
-                val proto = if (proxy.type == ProxyType.SOCKS5) "SOCKS5" else "HTTP"
-                val scopeLabel = if (proxy.scope == ProxyScope.EXTERNAL_ONLY) "внешние" else "весь трафик"
-                "$proto · ${proxy.host}:${proxy.port} · $scopeLabel"
+            val enabledSources = buildList {
+                if (state.isYouTubeEnabled) add("YouTube")
+                if (state.isSoundCloudEnabled) add("SoundCloud")
             }
-            val disabledSources = buildList {
-                if (!state.isYouTubeEnabled) add("YouTube")
-                if (!state.isSoundCloudEnabled) add("SoundCloud")
-            }
-            if (disabledSources.isEmpty()) {
-                networkPart
-            } else {
-                "$networkPart · выкл: ${disabledSources.joinToString(", ")}"
-            }
+            val sourcesLabel = if (enabledSources.isEmpty()) "Отключены" else enabledSources.joinToString(", ")
+            if (state.proxySettings.isConfigured) "$sourcesLabel · Прокси" else sourcesLabel
         }
         MyWave -> if (state.waveLoopProtectionEnabled) "Защита от зацикливания включена" else null
         Addons -> "Фильтр ИИ-музыки · ${state.aiFilterMode.title}"
