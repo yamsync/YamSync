@@ -80,6 +80,7 @@ class YouTubeMusicClient(
 
     private var cachedVisitorData: String? = null
     private val stateMutex = Mutex()
+    private val refreshMutex = Mutex()
     private val urlUserAgents = mutableMapOf<String, String>()
     private val urlToVideoId = mutableMapOf<String, String>()
     private val urlToClientName = mutableMapOf<String, String>()
@@ -102,17 +103,29 @@ class YouTubeMusicClient(
     }
 
     suspend fun refreshStreamUrl(failedUrl: String): String? {
-        val videoId = urlToVideoId[failedUrl] ?: return null
-        return stateMutex.withLock {
-            val latest = activeUrlByVideoId[videoId]
+        val videoId = stateMutex.withLock { urlToVideoId[failedUrl] } ?: return null
+        // Отдельный refreshMutex исключает deadlock с registerStream(), который берет stateMutex.
+        return refreshMutex.withLock {
+            val (latest, failedClient) = stateMutex.withLock {
+                activeUrlByVideoId[videoId] to urlToClientName[failedUrl]
+            }
             if (latest != null && latest != failedUrl) {
                 return@withLock latest
             }
-            val failedClient = urlToClientName[failedUrl]
             val exclude = failedClient?.let(::setOf) ?: emptySet()
-            val meta = runCatching { getTrackStreamMeta(videoId, excludeProfiles = exclude) }.getOrNull()
-                ?: runCatching { getTrackStreamMeta(videoId) }.getOrNull()
-                ?: return@withLock null
+            val meta = try {
+                getTrackStreamMeta(videoId, excludeProfiles = exclude)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                try {
+                    getTrackStreamMeta(videoId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            } ?: return@withLock null
             meta.directUrl
         }
     }
