@@ -86,6 +86,8 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                 enabled = checked
                 if (!checked) {
                     actions.onSaveProxySettings(buildDraft().copy(enabled = false))
+                } else if (host.isNotBlank() && isPortValid) {
+                    actions.onSaveProxySettings(buildDraft().copy(enabled = true))
                 }
             },
             modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),

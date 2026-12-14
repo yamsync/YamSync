@@ -28,7 +28,10 @@ fun createExternalHttpClient(proxy: ProxySettings?): HttpClient {
 }
 
 class ExternalHttpClientHolder(initialProxy: ProxySettings = ProxySettings()) {
+    @kotlin.concurrent.Volatile
     private var appliedProxy: ProxySettings = initialProxy.normalized()
+
+    @kotlin.concurrent.Volatile
     private var currentClient: HttpClient? = null
 
     val client: HttpClient
