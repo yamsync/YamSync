@@ -537,6 +537,8 @@ fun App() {
                                                 isPlayingUpNextTrack = searchViewModel.playbackManager.isPlayingUpNextTrack,
                                                 currentWaveTrack = searchViewModel.currentWaveTrack,
                                                 currentWaveSeeds = searchViewModel.currentWaveSeeds,
+                                                activeWaveSource = searchViewModel.activeWaveSource,
+                                                isWaveFallback = searchViewModel.isWaveFallback,
                                                 currentWaveDisplay = searchViewModel.currentWaveDisplay,
                                                 currentWaveTitle = searchViewModel.currentWaveTitle,
                                                 yamSyncConnectionState = searchViewModel.yamSyncManager.connectionState,

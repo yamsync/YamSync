@@ -82,6 +82,8 @@ internal data class WaveThemesUiState(
     val waveCategories: List<WaveThemeCategory>,
     val currentWaveTitle: String? = null,
     val currentWaveSeeds: List<String>,
+    val activeWaveSource: WaveEngineSource = WaveEngineSource.YANDEX,
+    val isWaveFallback: Boolean = false,
     val isWaveMode: Boolean,
     val isWaveLoading: Boolean,
     val isWaveCatalogLoading: Boolean,
@@ -257,9 +259,6 @@ internal fun WaveThemesDialog(
                         overflow = TextOverflow.Ellipsis
                     )
                     if (state.isWaveMode) {
-                        val activeWaveSource = remember(state.currentWaveSeeds) {
-                            resolveWaveEngineSource(state.currentWaveSeeds)
-                        }
                         val activeWaveName = remember(state.currentWaveTitle, state.currentWaveSeeds, categories) {
                             if (state.currentWaveSeeds.isEmpty()) {
                                 "Персональная"
@@ -272,7 +271,8 @@ internal fun WaveThemesDialog(
                         Spacer(Modifier.height(6.dp))
                         ActiveWaveBanner(
                             title = activeWaveName,
-                            source = activeWaveSource,
+                            source = state.activeWaveSource,
+                            isFallback = state.isWaveFallback,
                             isLoading = state.isWaveLoading,
                             compact = compact,
                         )
@@ -304,10 +304,12 @@ internal fun WaveThemesDialog(
                                     item(key = "our_wave_header") { WaveThemesHeading("Наша Волна · YouTube и диск") }
                                     items(visibleOurWaveOptions, key = { "our_${it.id}" }) { option ->
                                         val preset = ThematicWavePreset(option.title, option.seeds, option.subtitle)
+                                        val isSelected = state.isWaveMode && state.currentWaveSeeds == option.seeds
                                         WaveThemeItem(
                                             title = option.title,
                                             subtitle = option.subtitle,
-                                            source = resolveWaveEngineSource(option.seeds),
+                                            source = if (isSelected) state.activeWaveSource else resolveWaveEngineSource(option.seeds),
+                                            isFallback = isSelected && state.isWaveFallback,
                                             compact = compact,
                                             theme = preset,
                                             isWaveMode = state.isWaveMode,
@@ -351,10 +353,12 @@ internal fun WaveThemesDialog(
                                             visibleCurrentTrack.seeds,
                                             visibleCurrentTrack.subtitle
                                         )
+                                        val isSelected = state.isWaveMode && state.currentWaveSeeds == visibleCurrentTrack.seeds
                                         WaveThemeItem(
                                             title = visibleCurrentTrack.title,
                                             subtitle = visibleCurrentTrack.subtitle,
-                                            source = resolveWaveEngineSource(visibleCurrentTrack.seeds),
+                                            source = if (isSelected) state.activeWaveSource else resolveWaveEngineSource(visibleCurrentTrack.seeds),
+                                            isFallback = isSelected && state.isWaveFallback,
                                             compact = compact,
                                             theme = trackTheme,
                                             isWaveMode = state.isWaveMode,
@@ -372,10 +376,12 @@ internal fun WaveThemesDialog(
                                     item(key = "recent_header") { WaveThemesHeading("Недавно слушали") }
                                     items(visibleRecent, key = { "recent_${it.seeds.joinToString()}" }) { theme ->
                                         val display = WaveTitleFormatter.format(theme.title, theme.seeds, categories)
+                                        val isSelected = state.isWaveMode && state.currentWaveSeeds == theme.seeds
                                         WaveThemeItem(
                                             title = display.compactTitle,
                                             subtitle = display.fullTitle.takeIf { display.tags.size > 1 },
-                                            source = resolveWaveEngineSource(theme.seeds),
+                                            source = if (isSelected) state.activeWaveSource else resolveWaveEngineSource(theme.seeds),
+                                            isFallback = isSelected && state.isWaveFallback,
                                             compact = compact,
                                             theme = theme,
                                             isWaveMode = state.isWaveMode,
@@ -1019,6 +1025,7 @@ private fun WaveQuickActionChip(
 private fun ActiveWaveBanner(
     title: String,
     source: WaveEngineSource,
+    isFallback: Boolean = false,
     isLoading: Boolean,
     compact: Boolean,
 ) {
@@ -1063,7 +1070,7 @@ private fun ActiveWaveBanner(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            WaveSourcePill(source = source, emphasized = true, compact = compact)
+            WaveSourcePill(source = source, emphasized = true, compact = compact, isFallback = isFallback)
         }
     }
 }
@@ -1073,6 +1080,7 @@ private fun WaveThemeItem(
     title: String,
     subtitle: String? = null,
     source: WaveEngineSource? = null,
+    isFallback: Boolean = false,
     compact: Boolean = false,
     theme: ThematicWavePreset?,
     isWaveMode: Boolean,
@@ -1124,7 +1132,7 @@ private fun WaveThemeItem(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (source != null) {
-                        WaveSourcePill(source = source, emphasized = selected, compact = compact)
+                        WaveSourcePill(source = source, emphasized = selected, compact = compact, isFallback = isFallback)
                     }
                 }
                 if (subtitle != null) {

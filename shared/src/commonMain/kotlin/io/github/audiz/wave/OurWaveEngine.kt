@@ -452,6 +452,8 @@ internal object OurWaveRanker {
 data class OurWaveBatchResult(
     val tracks: List<FullTrackInfo>,
     val trackOriginSeeds: Map<String, String> = emptyMap(),
+    val effectiveSource: WaveEngineSource = WaveEngineSource.OUR_YOUTUBE,
+    val isFallback: Boolean = false,
 )
 
 class OurWaveEngine internal constructor(
@@ -603,6 +605,7 @@ class OurWaveEngine internal constructor(
                 sessionMood = sessionMood,
                 batchSize = batchSize,
                 now = now,
+                isFallback = true,
             )
         }
         recordRadioSimilarityEdges(seedTracks, radioResult)
@@ -713,7 +716,12 @@ class OurWaveEngine internal constructor(
                 originByTrackId[normId]?.let { put(normId, it) }
             }
         }
-        return OurWaveBatchResult(tracks = finalTracks, trackOriginSeeds = rankedOrigins)
+        return OurWaveBatchResult(
+            tracks = finalTracks,
+            trackOriginSeeds = rankedOrigins,
+            effectiveSource = WaveEngineSource.OUR_YOUTUBE,
+            isFallback = false,
+        )
     }
 
     private fun generateOfflineBatch(
@@ -726,6 +734,7 @@ class OurWaveEngine internal constructor(
         sessionMood: OurWaveSessionSnapshot,
         batchSize: Int,
         now: Long,
+        isFallback: Boolean = false,
     ): OurWaveBatchResult {
         val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst()
         val enrichedDownloaded = OfflineWaveMetadataTools.enrichLocalTracksMetadata(
@@ -757,7 +766,11 @@ class OurWaveEngine internal constructor(
             lastPlayedAtByTasteKey = lastPlayedAt,
             nowMs = now,
         )
-        return OurWaveBatchResult(tracks = ranked)
+        return OurWaveBatchResult(
+            tracks = ranked,
+            effectiveSource = WaveEngineSource.OUR_OFFLINE,
+            isFallback = isFallback,
+        )
     }
 
     private data class RadioCollectionResult(

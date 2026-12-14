@@ -82,6 +82,7 @@ import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.sync.YamSyncConnectionState
 import io.github.audiz.ui.playlists.formatTrackPlural
 import io.github.audiz.wave.WaveDisplayInfo
+import io.github.audiz.wave.WaveEngineSource
 import io.github.audiz.wave.resolveWaveEngineSource
 
 internal data class HomeHubUiState(
@@ -108,6 +109,8 @@ internal data class HomeHubUiState(
     val isPlayingUpNextTrack: Boolean,
     val currentWaveTrack: FullTrackInfo?,
     val currentWaveSeeds: List<String>,
+    val activeWaveSource: WaveEngineSource = WaveEngineSource.YANDEX,
+    val isWaveFallback: Boolean = false,
     val currentWaveDisplay: WaveDisplayInfo?,
     val currentWaveTitle: String?,
     val yamSyncConnectionState: YamSyncConnectionState,
@@ -380,12 +383,12 @@ private fun HomeWaveSection(
         ?: state.currentWaveTitle?.takeIf { hasThematicWave && it.isNotBlank() }
         ?: personalWaveTitle
     val activeTags = activeWaveDisplay?.tags.orEmpty()
-    val waveSource = resolveWaveEngineSource(state.currentWaveSeeds)
+    val requestedWaveSource = resolveWaveEngineSource(state.currentWaveSeeds)
     val eyebrowText = when {
-        state.isWaveLoading -> "${waveSource.headerPrefix} · ЗАГРУЗКА…"
-        isWavePaused -> "${waveSource.headerPrefix} · НА ПАУЗЕ"
-        isCurrentTrackFromWave && state.playerIsPlaying -> "${waveSource.headerPrefix} · ИГРАЕТ"
-        else -> waveSource.headerPrefix
+        state.isWaveLoading -> "${requestedWaveSource.headerPrefix} · ЗАГРУЗКА…"
+        isWavePaused -> "${requestedWaveSource.headerPrefix} · НА ПАУЗЕ"
+        isCurrentTrackFromWave && state.playerIsPlaying -> "${requestedWaveSource.headerPrefix} · ИГРАЕТ"
+        else -> requestedWaveSource.headerPrefix
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -442,8 +445,9 @@ private fun HomeWaveSection(
                         overflow = TextOverflow.Ellipsis,
                     )
                     WaveSourcePill(
-                        source = waveSource,
+                        source = state.activeWaveSource,
                         emphasized = state.isWaveMode || state.isWaveLoading,
+                        isFallback = state.isWaveMode && state.isWaveFallback,
                     )
                 }
 

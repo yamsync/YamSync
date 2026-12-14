@@ -290,6 +290,8 @@ internal fun AppDialogsHost(
                     waveCategories = searchViewModel.waveCategories,
                     currentWaveTitle = searchViewModel.currentWaveTitle,
                     currentWaveSeeds = searchViewModel.currentWaveSeeds,
+                    activeWaveSource = searchViewModel.activeWaveSource,
+                    isWaveFallback = searchViewModel.isWaveFallback,
                     isWaveMode = searchViewModel.isWaveMode,
                     isWaveLoading = searchViewModel.isWaveLoading,
                     isWaveCatalogLoading = searchViewModel.isWaveCatalogLoading,

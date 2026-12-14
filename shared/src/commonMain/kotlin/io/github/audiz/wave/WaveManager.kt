@@ -90,6 +90,12 @@ class WaveManager(
         private set
     var currentWaveSeeds by mutableStateOf<List<String>>(emptyList())
         private set
+    var effectiveWaveSource by mutableStateOf<WaveEngineSource?>(null)
+        private set
+    var isWaveFallback by mutableStateOf(false)
+        private set
+    val activeWaveSource: WaveEngineSource
+        get() = effectiveWaveSource ?: resolveWaveEngineSource(currentWaveSeeds)
 
     companion object {
         val ALL_STYLE_PRESETS: List<ThematicWavePreset> = listOf(
@@ -290,6 +296,8 @@ class WaveManager(
         if (saved != null && saved.seeds.isNotEmpty()) {
             currentWaveTitle = saved.title
             currentWaveSeeds = saved.seeds
+            effectiveWaveSource = null
+            isWaveFallback = false
             isWaveMode = true
             return saved
         }
@@ -463,6 +471,8 @@ class WaveManager(
     private fun initializeWave(autoPlay: Boolean, source: TrackPlaySource, restoredTrack: FullTrackInfo? = null) {
         currentWaveTitle = null
         currentWaveSeeds = emptyList()
+        effectiveWaveSource = null
+        isWaveFallback = false
         try {
             saveAppConfig(AppConfigKeys.LAST_WAVE_STYLE, "")
         } catch (e: Throwable) {
@@ -592,6 +602,8 @@ class WaveManager(
         ourWaveAnchorTrack = null
         currentWaveTitle = title
         currentWaveSeeds = seeds
+        effectiveWaveSource = null
+        isWaveFallback = false
         recordThematicWave(title, seeds)
 
         try {
@@ -713,6 +725,8 @@ class WaveManager(
         val cleanTitle = title?.takeIf { it.isNotBlank() } ?: "Наша Волна"
         currentWaveTitle = cleanTitle
         currentWaveSeeds = seeds
+        effectiveWaveSource = null
+        isWaveFallback = false
         ourWaveAnchorTrack = anchorTrack ?: ourWaveAnchorTrack?.takeIf {
             OurWaveSeeds.extractAnchorTrackId(seeds) == it.id
         } ?: restoredTrack
@@ -763,6 +777,10 @@ class WaveManager(
                     return@launch
                 }
                 if (restoredTrack != null && (!isWaveMode || currentWaveTrack?.id != restoredTrack.id)) return@launch
+                if (generated.isNotEmpty()) {
+                    effectiveWaveSource = result.effectiveSource
+                    isWaveFallback = result.isFallback
+                }
                 waveRadioSessionId = null
                 waveBatchId = null
                 trackStartTimestamps.clear()
@@ -814,8 +832,11 @@ class WaveManager(
                     batchSize = 14,
                 )
                 val batch = result.tracks
+                if (!isWaveMode || currentWaveSeeds != seeds) return@launch
                 ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
                 if (batch.isNotEmpty()) {
+                    effectiveWaveSource = result.effectiveSource
+                    isWaveFallback = result.isFallback
                     val existing = waveTracks.mapTo(HashSet()) { it.id }
                     val unique = batch.filter { it.id !in existing }
                     waveTracks.addAll(unique)
@@ -858,6 +879,8 @@ class WaveManager(
                 if (!isWaveMode || currentWaveSeeds != seeds) return@launch
                 ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
                 if (result.tracks.isNotEmpty()) {
+                    effectiveWaveSource = result.effectiveSource
+                    isWaveFallback = result.isFallback
                     val keepCount = (waveCurrentIndex + 1).coerceIn(0, waveTracks.size)
                     val keptIds = waveTracks.take(keepCount).mapTo(HashSet()) { it.id }
                     val freshTail = result.tracks.filter { it.id !in keptIds }
@@ -956,7 +979,12 @@ class WaveManager(
                     sessionMood = ourWaveSessionMood.snapshot(),
                 )
                 val batch = result.tracks
+                if (currentWaveSeeds != seeds) return@launch
                 ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
+                if (batch.isNotEmpty()) {
+                    effectiveWaveSource = result.effectiveSource
+                    isWaveFallback = result.isFallback
+                }
                 waveTracks.clear()
                 waveTracks.addAll(batch)
                 waveCurrentIndex = 0
@@ -981,6 +1009,8 @@ class WaveManager(
     fun resetToDefaultWave(autoPlay: Boolean = true) {
         currentWaveTitle = null
         currentWaveSeeds = emptyList()
+        effectiveWaveSource = null
+        isWaveFallback = false
         try {
             saveAppConfig(AppConfigKeys.LAST_WAVE_STYLE, "")
         } catch (e: Throwable) {
