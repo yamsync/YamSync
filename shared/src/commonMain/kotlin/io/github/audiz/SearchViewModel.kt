@@ -681,6 +681,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
+    private val artistSimilarityStore = io.github.audiz.wave.ArtistSimilarityStore(
+        scope = viewModelScope,
+        getMusicStoragePath = { settingsManager.musicStoragePath },
+    ).also { store ->
+        viewModelScope.launch { store.loadFromDisk() }
+    }
+
     private val ourWaveEngine: io.github.audiz.wave.OurWaveEngine by lazy {
         io.github.audiz.wave.OurWaveEngine(
             repository = repository,
@@ -694,6 +701,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 waveLoopProtectionEnabled && recentPlaybackHistory.wasTrackPlayedRecently(track, limit)
             },
             awaitHiddenStoreLoaded = { playlistManager.awaitHiddenStoreLoaded() },
+            artistSimilarityStore = artistSimilarityStore,
+            getLocalPlaylists = { localPlaylists.toList() },
         )
     }
 
@@ -717,6 +726,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         onError = { playbackErrorEvents.trySend(it) },
         getMusicStoragePath = { settingsManager.musicStoragePath },
         ourWaveEngineProvider = { ourWaveEngine },
+        onStationArtistsLoaded = { artists -> artistSimilarityStore.recordStationBatch(artists) },
     )
 
     val localMediaManager = LocalMediaManager()
@@ -2232,6 +2242,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     override fun onCleared() {
         super.onCleared()
+        artistSimilarityStore.close()
         playbackManager.release()
     }
 }

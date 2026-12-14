@@ -13,6 +13,7 @@ import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.likes.toPlaybackTrackInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.player.RecentPlaybackHistory
 import io.github.audiz.util.AppLogger
@@ -193,6 +194,9 @@ internal object OurWaveRanker {
         sessionMood: OurWaveSessionSnapshot = OurWaveSessionSnapshot.EMPTY,
         originSeedsByTrackId: Map<String, String> = emptyMap(),
         startsAfterFamiliar: Boolean = false,
+        similarityGraph: ArtistSimilarityGraph = ArtistSimilarityGraph.EMPTY,
+        lastPlayedAtByTasteKey: Map<String, Long> = emptyMap(),
+        nowMs: Long = 0L,
         random: Random = Random.Default,
     ): List<FullTrackInfo> {
         if (candidates.isEmpty() || limit <= 0) return emptyList()
@@ -227,7 +231,14 @@ internal object OurWaveRanker {
             val normGenre = track.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart).orEmpty()
             val rawGenreScore = if (normGenre.isNotEmpty()) profile.genreWeights[normGenre] ?: 0f else 0f
             val genreContribution = if (rawGenreScore > 0f) ln(1.0 + rawGenreScore.toDouble()).toFloat() * 0.45f else 0f
-            val moodAdjustment = computeMoodAdjustment(track, normGenre, mode, sessionMood)
+            val moodAdjustment = computeMoodAdjustment(
+                track = track,
+                primaryArtist = primaryArtist,
+                normGenre = normGenre,
+                mode = mode,
+                sessionMood = sessionMood,
+                similarityGraph = similarityGraph,
+            )
             val tasteKeys = trackTasteKeys(track)
             val isLiked = tasteKeys.any { it in profile.likedKeys }
             val originSeed = originSeedsByTrackId[normalizeCanonicalTrackId(track.id)]
@@ -242,9 +253,15 @@ internal object OurWaveRanker {
                 }
                 OurWaveMode.TRACK -> 0.2f
             }
+            val freshnessAdjustment = if (mode == OurWaveMode.OFFLINE && nowMs > 0L && lastPlayedAtByTasteKey.isNotEmpty()) {
+                computeOfflineFreshness(tasteKeys, lastPlayedAtByTasteKey, nowMs)
+            } else {
+                0f
+            }
             val sessionCooldown = if (primaryArtist.isNotEmpty() && primaryArtist in sessionCooldownArtists) -1.8f else 0f
             val jitter = random.nextFloat() * 0.65f
-            val baseScore = artistContribution + genreContribution + moodAdjustment + modeAdjustment + sessionCooldown + jitter
+            val baseScore = artistContribution + genreContribution + moodAdjustment + modeAdjustment +
+                freshnessAdjustment + sessionCooldown + jitter
             RankedCandidate(track, primaryArtist, originSeed, isLiked, baseScore)
         }.toMutableList()
 
@@ -304,9 +321,11 @@ internal object OurWaveRanker {
 
     private fun computeMoodAdjustment(
         track: FullTrackInfo,
+        primaryArtist: String,
         normGenre: String,
         mode: OurWaveMode,
         sessionMood: OurWaveSessionSnapshot,
+        similarityGraph: ArtistSimilarityGraph,
     ): Float {
         var delta = 0f
         if (normGenre.isNotEmpty()) {
@@ -316,13 +335,71 @@ internal object OurWaveRanker {
                 delta -= if (mode == OurWaveMode.OFFLINE) 1.3f else 0.75f
             }
         }
-        if (mode == OurWaveMode.OFFLINE && sessionMood.phase == WaveMoodPhase.LOCKED && sessionMood.lockedYears.isNotEmpty()) {
-            val year = track.albums.firstOrNull()?.year?.takeIf { it > 1900 }
-            if (year != null && sessionMood.lockedYears.any { abs(it - year) <= 7 }) {
-                delta += 0.65f
+        if (mode == OurWaveMode.OFFLINE) {
+            if (sessionMood.phase == WaveMoodPhase.LOCKED && sessionMood.lockedYears.isNotEmpty()) {
+                val year = track.albums.firstOrNull()?.year?.takeIf { it > 1900 }
+                if (year != null && sessionMood.lockedYears.any { abs(it - year) <= 7 }) {
+                    delta += 0.65f
+                }
+            }
+            if (primaryArtist.isNotEmpty()) {
+                var bestPositiveSim = 0f
+                if (!similarityGraph.isEmpty()) {
+                    for (anchor in sessionMood.positiveAnchors) {
+                        val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
+                        if (anchorArtist.isEmpty() || anchorArtist == primaryArtist) continue
+                        val sim = similarityGraph.similarity(anchorArtist, primaryArtist)
+                        if (sim > bestPositiveSim) bestPositiveSim = sim
+                    }
+                    if (bestPositiveSim > 0f) {
+                        delta += bestPositiveSim * if (sessionMood.phase == WaveMoodPhase.LOCKED) 2.6f else 1.5f
+                    }
+                    var bestSoftSim = 0f
+                    for (anchor in sessionMood.softAttentionAnchors) {
+                        val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
+                        if (anchorArtist.isEmpty() || anchorArtist == primaryArtist) continue
+                        val sim = similarityGraph.similarity(anchorArtist, primaryArtist)
+                        if (sim > bestSoftSim) bestSoftSim = sim
+                    }
+                    if (bestSoftSim > 0f) {
+                        delta += bestSoftSim * 1.1f
+                    }
+                }
+                if (primaryArtist in sessionMood.cooledArtists) {
+                    delta -= 1.8f
+                } else if (!similarityGraph.isEmpty() && bestPositiveSim < 0.2f && sessionMood.cooledArtists.isNotEmpty()) {
+                    var maxCooledSim = 0f
+                    for (cooled in sessionMood.cooledArtists) {
+                        val sim = similarityGraph.similarity(cooled, primaryArtist)
+                        if (sim > maxCooledSim) maxCooledSim = sim
+                    }
+                    if (maxCooledSim > 0.35f) {
+                        delta -= maxCooledSim * 0.9f
+                    }
+                }
             }
         }
         return delta
+    }
+
+    private fun computeOfflineFreshness(
+        tasteKeys: List<String>,
+        lastPlayedAtByTasteKey: Map<String, Long>,
+        nowMs: Long,
+    ): Float {
+        var latestPlayedAt = 0L
+        for (k in tasteKeys) {
+            val ts = lastPlayedAtByTasteKey[k] ?: continue
+            if (ts > latestPlayedAt) latestPlayedAt = ts
+        }
+        if (latestPlayedAt <= 0L) return 0.55f
+        val ageHours = (nowMs - latestPlayedAt).coerceAtLeast(0L) / 3_600_000.0
+        return when {
+            ageHours < 12.0 -> -0.95f
+            ageHours < 48.0 -> -0.35f
+            ageHours > 24.0 * 14 -> 0.45f
+            else -> 0f
+        }
     }
 
     private data class RankedCandidate(
@@ -386,6 +463,8 @@ class OurWaveEngine internal constructor(
     private val shouldSkipTrack: (FullTrackInfo) -> Boolean,
     private val isRecentRepeat: (FullTrackInfo) -> Boolean,
     private val awaitHiddenStoreLoaded: suspend () -> Unit = {},
+    private val artistSimilarityStore: ArtistSimilarityStore? = null,
+    private val getLocalPlaylists: () -> List<LocalPlaylist> = { emptyList() },
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
     suspend fun generateBatch(
@@ -416,6 +495,7 @@ class OurWaveEngine internal constructor(
         likedTracksStore.awaitLoaded()
         recentPlaybackHistory.awaitLoaded()
         awaitHiddenStoreLoaded()
+        artistSimilarityStore?.awaitLoaded()
 
         val mode = OurWaveSeeds.modeForSeeds(seeds)
         val now = nowMs()
@@ -440,7 +520,24 @@ class OurWaveEngine internal constructor(
         }
 
         if (mode == OurWaveMode.OFFLINE) {
-            val filtered = filterCandidates(downloaded, excludedNormalized, excludedTasteKeys)
+            val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst()
+            val enrichedDownloaded = OfflineWaveMetadataTools.enrichLocalTracksMetadata(
+                tracks = downloaded,
+                likes = likes,
+                historyTracks = historyTracks,
+            )
+            val playlistEdges = OfflineWaveMetadataTools.buildPlaylistCoOccurrenceEdges(
+                playlists = getLocalPlaylists(),
+                downloadedTracks = enrichedDownloaded,
+            )
+            val historyEdges = OfflineWaveMetadataTools.buildHistoryCoListeningEdges(
+                pairs = recentPlaybackHistory.coListenedArtistPairs(),
+            )
+            val combinedGraph = (artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY)
+                .mergedWith(playlistEdges)
+                .mergedWith(historyEdges)
+            val lastPlayedAt = recentPlaybackHistory.lastPlayedAtByTasteKey()
+            val filtered = filterCandidates(enrichedDownloaded, excludedNormalized, excludedTasteKeys)
             val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
             val ranked = OurWaveRanker.rankAndDiversify(
                 candidates = filtered,
@@ -449,6 +546,9 @@ class OurWaveEngine internal constructor(
                 limit = batchSize,
                 recentArtistNames = recentArtists,
                 sessionMood = sessionMood,
+                similarityGraph = combinedGraph,
+                lastPlayedAtByTasteKey = lastPlayedAt,
+                nowMs = now,
             )
             return OurWaveBatchResult(tracks = ranked)
         }
@@ -506,6 +606,7 @@ class OurWaveEngine internal constructor(
         }
 
         val radioResult = collectYouTubeRadioCandidates(seedTracks)
+        recordRadioSimilarityEdges(seedTracks, radioResult)
         val calibrationAnchors = if (allowCalibrationAnchor) {
             OurWaveRanker.buildCalibrationAnchors(
                 seedTracks = seedTracks,
@@ -667,6 +768,29 @@ class OurWaveEngine internal constructor(
             }.flatMap { it.await() }
         }
         return RadioCollectionResult(candidates = candidates, resolvedVideoIdsBySeedId = resolvedBySeedId)
+    }
+
+    private fun recordRadioSimilarityEdges(
+        seedTracks: List<FullTrackInfo>,
+        radioResult: RadioCollectionResult,
+    ) {
+        val store = artistSimilarityStore ?: return
+        if (radioResult.candidates.isEmpty()) return
+        val seedArtistByOriginKey = HashMap<String, String>(seedTracks.size)
+        for (seed in seedTracks) {
+            val artist = seed.artists.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: continue
+            val vid = radioResult.resolvedVideoIdsBySeedId[seed.id] ?: extractYouTubeVideoId(seed.id) ?: continue
+            seedArtistByOriginKey["yt:$vid"] = artist
+        }
+        val candidatesByOrigin = HashMap<String, MutableList<String>>()
+        for ((originKey, candidate) in radioResult.candidates) {
+            val candArtist = candidate.artists.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: continue
+            candidatesByOrigin.getOrPut(originKey) { ArrayList() }.add(candArtist)
+        }
+        for ((originKey, candArtists) in candidatesByOrigin) {
+            val seedArtist = seedArtistByOriginKey[originKey] ?: continue
+            store.recordRadioBatch(seedArtist, candArtists)
+        }
     }
 
     private suspend fun resolveSeedVideoId(seed: FullTrackInfo): String? {

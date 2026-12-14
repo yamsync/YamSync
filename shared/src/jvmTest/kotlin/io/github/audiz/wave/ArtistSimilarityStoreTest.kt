@@ -1,0 +1,132 @@
+package io.github.audiz.wave
+
+import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.models.FullArtistInfo
+import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.models.LocalPlaylist
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class ArtistSimilarityStoreTest {
+
+    private fun localTrack(path: String, artist: String, title: String): FullTrackInfo = FullTrackInfo(
+        id = "local:$path",
+        title = title,
+        available = true,
+        durationMs = 200_000L,
+        artists = listOf(FullArtistInfo(id = 0L, name = artist)),
+    )
+
+    @Test
+    fun buildsPlaylistCoOccurrenceAndIgnoresLikesPlaylist() {
+        val tracks = listOf(
+            localTrack("/music/enigma.m4a", "Enigma", "Mea Culpa"),
+            localTrack("/music/gregorian.m4a", "Gregorian", "So Sad"),
+            localTrack("/music/metallica.m4a", "Metallica", "One"),
+        )
+        val playlists = listOf(
+            LocalPlaylist(
+                id = "p1",
+                title = "New Age",
+                trackPaths = listOf("/music/enigma.m4a", "/music/gregorian.m4a"),
+            ),
+            LocalPlaylist(
+                id = "p_likes",
+                title = "Мне нравится",
+                sourceKey = "likes",
+                trackPaths = listOf("/music/enigma.m4a", "/music/metallica.m4a"),
+            ),
+        )
+
+        val edges = OfflineWaveMetadataTools.buildPlaylistCoOccurrenceEdges(playlists, tracks)
+        val graph = ArtistSimilarityGraph(edges)
+        assertTrue(graph.similarity("Enigma", "Gregorian") > 0.3f)
+        assertEquals(0f, graph.similarity("Enigma", "Metallica"))
+    }
+
+    @Test
+    fun enrichesLocalTracksWithGenreAndYearFromLikes() {
+        val local = listOf(
+            localTrack("/music/enigma1.m4a", "Enigma", "Mea Culpa"),
+            localTrack("/music/enigma2.m4a", "Enigma", "Sadeness"),
+        )
+        val likes = listOf(
+            LikedTrackEntry(
+                key = "enigma|mea culpa",
+                artist = "Enigma",
+                title = "Mea Culpa",
+                genre = "newage",
+                year = 1990,
+            ),
+        )
+
+        val enriched = OfflineWaveMetadataTools.enrichLocalTracksMetadata(local, likes, emptyList())
+        assertEquals("newage", enriched[0].albums.firstOrNull()?.genre)
+        assertEquals(1990, enriched[0].albums.firstOrNull()?.year)
+        // Второй трек того же артиста получает доминирующий жанр артиста даже без точного совпадения по названию.
+        assertEquals("newage", enriched[1].albums.firstOrNull()?.genre)
+    }
+
+    @Test
+    fun persistsAndReloadsRadioSimilarityGraph() = runBlocking {
+        val storage = HashMap<String, String>()
+        val scope = CoroutineScope(coroutineContext + Job())
+        val store = ArtistSimilarityStore(
+            scope = scope,
+            getMusicStoragePath = { "/tmp/music" },
+            readStorage = { storage[it] },
+            writeStorage = { path, content ->
+                storage[path] = content
+                true
+            },
+        )
+        try {
+            store.loadFromDisk()
+            store.recordRadioBatch("Enigma", listOf("Gregorian", "Era"))
+            val snap = store.snapshotGraph()
+            assertTrue(snap.similarity("Enigma", "Gregorian") > 0.3f)
+            assertTrue(snap.similarity("Era", "Enigma") > 0.3f)
+        } finally {
+            store.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun offlineRankerPrioritizesGraphNeighborsOfLockedAnchorAndDemotesCooledArtists() {
+        val anchor = localTrack("/m/a.m4a", "Enigma", "Mea Culpa")
+        val neighbor = localTrack("/m/b.m4a", "Gregorian", "So Sad")
+        val unrelated = localTrack("/m/c.m4a", "Metallica", "One")
+        val cooled = localTrack("/m/d.m4a", "Rammstein", "Du Hast")
+
+        val graph = ArtistSimilarityGraph(
+            mapOf(
+                "enigma" to mapOf("gregorian" to 0.85f),
+                "gregorian" to mapOf("enigma" to 0.85f),
+            )
+        )
+        val mood = OurWaveSessionSnapshot(
+            phase = WaveMoodPhase.LOCKED,
+            moodConfidence = 0.7f,
+            positiveAnchors = listOf(anchor),
+            cooledArtists = setOf("rammstein"),
+        )
+        val ranked = OurWaveRanker.rankAndDiversify(
+            candidates = listOf(cooled, unrelated, neighbor),
+            profile = OurWaveTasteProfile(emptyMap(), emptyMap(), emptySet()),
+            mode = OurWaveMode.OFFLINE,
+            limit = 3,
+            sessionMood = mood,
+            similarityGraph = graph,
+            random = Random(42),
+        )
+        assertEquals("Gregorian", ranked.first().artists.first().name)
+        assertEquals("Rammstein", ranked.last().artists.first().name)
+    }
+}

@@ -283,6 +283,53 @@ internal class RecentPlaybackHistory(
         return scores
     }
 
+    fun coListenedArtistPairs(maxGapMs: Long = 20 * 60_000L): List<Pair<String, String>> {
+        val snapshot = synchronized(lock) { plays.toList() }
+        if (snapshot.size < 2) return emptyList()
+        val pairs = ArrayList<Pair<String, String>>()
+        var prevArtist: String? = null
+        var prevPlayedAt = 0L
+        for (entry in snapshot) {
+            val artist = entry.artist.substringBefore(",").trim()
+            if (artist.isEmpty()) continue
+            val isPositive = entry.completed ||
+                (entry.durationMs > 0L && entry.listenedMs >= entry.durationMs * 0.55) ||
+                (entry.durationMs <= 0L && entry.listenedMs >= 60_000L)
+            if (!isPositive) {
+                prevArtist = null
+                continue
+            }
+            if (prevArtist != null &&
+                (entry.playedAt <= 0L || prevPlayedAt <= 0L || (entry.playedAt - prevPlayedAt) in 0L..maxGapMs)
+            ) {
+                pairs.add(prevArtist to artist)
+            }
+            prevArtist = artist
+            prevPlayedAt = entry.playedAt
+        }
+        return pairs
+    }
+
+    fun lastPlayedAtByTasteKey(): Map<String, Long> = synchronized(lock) {
+        if (plays.isEmpty()) return@synchronized emptyMap()
+        val result = HashMap<String, Long>(plays.size * 2)
+        for (entry in plays) {
+            val ts = entry.playedAt
+            if (ts <= 0L) continue
+            if (entry.key.isNotBlank()) {
+                val existing = result[entry.key] ?: 0L
+                if (ts > existing) result[entry.key] = ts
+            }
+            if (entry.title.isNotBlank()) {
+                for (k in buildTrackTasteLookupKeys(entry.artist, entry.title, emptyList(), entry.version)) {
+                    val existing = result[k] ?: 0L
+                    if (ts > existing) result[k] = ts
+                }
+            }
+        }
+        result
+    }
+
     private fun parseSavedEntries(raw: String?): List<PlaybackHistoryEntry> {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
         return if (trimmed.startsWith("[")) {
