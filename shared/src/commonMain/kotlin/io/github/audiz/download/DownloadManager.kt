@@ -114,6 +114,11 @@ class DownloadManager(
     var isRecordToDiskActive by mutableStateOf(loadAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK)?.toBooleanStrictOrNull() ?: false)
         private set
 
+    var isRecordOnlyListenedActive by mutableStateOf(
+        loadAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK_ONLY_LISTENED)?.toBooleanStrictOrNull() ?: false
+    )
+        private set
+
     fun incrementDownloadVersion() {
         localTrackResolver.invalidateCache()
         downloadVersion++
@@ -124,10 +129,19 @@ class DownloadManager(
         saveAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK, active.toString())
         AppLogger.d("DownloadManager", "Record to disk установлен в: $active")
 
-        // Если включили сохранение во время воспроизведения несохраненного трека — сохраняем его на диск
+        // Если включили сохранение всех треков во время воспроизведения несохраненного трека — сохраняем его на диск
         val playingId = getPlayingTrackId()
-        if (active && getPlayingFilePath() == null && playingId != null) {
+        if (active && !isRecordOnlyListenedActive && getPlayingFilePath() == null && playingId != null) {
             downloadTrack(playingId, getPlayingTrackTitle(), getPlayingArtistName())
+        }
+    }
+
+    fun toggleRecordOnlyListened(active: Boolean = !isRecordOnlyListenedActive) {
+        isRecordOnlyListenedActive = active
+        saveAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK_ONLY_LISTENED, active.toString())
+        if (active && !isRecordToDiskActive) {
+            isRecordToDiskActive = true
+            saveAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK, "true")
         }
     }
 

@@ -36,6 +36,7 @@ actual object LocalStreamProxy {
     @Volatile private var repository: MusicRepository? = null
     @Volatile private var getMusicStoragePathFunc: (() -> String)? = null
     @Volatile private var isRecordToDiskFunc: (() -> Boolean)? = null
+    @Volatile private var isRecordOnlyListenedFunc: (() -> Boolean)? = null
     @Volatile private var onTrackSavedCallback: ((trackId: String, filePath: String) -> Unit)? = null
     @Volatile private var onStreamReadFailedCallback: ((trackId: String) -> Unit)? = null
     @Volatile private var onStreamMetaResolvedCallback: ((trackId: String, meta: TrackStreamMeta) -> Unit)? = null
@@ -164,6 +165,7 @@ actual object LocalStreamProxy {
         repository: MusicRepository,
         getMusicStoragePath: () -> String,
         isRecordToDisk: () -> Boolean,
+        isRecordOnlyListened: () -> Boolean,
         onTrackSaved: ((trackId: String, filePath: String) -> Unit)?,
         onStreamReadFailed: ((trackId: String) -> Unit)?,
         onStreamMetaResolved: ((trackId: String, meta: TrackStreamMeta) -> Unit)?,
@@ -174,6 +176,7 @@ actual object LocalStreamProxy {
             this.repository = repository
             this.getMusicStoragePathFunc = getMusicStoragePath
             this.isRecordToDiskFunc = isRecordToDisk
+            this.isRecordOnlyListenedFunc = isRecordOnlyListened
             this.onTrackSavedCallback = onTrackSaved
             this.onStreamReadFailedCallback = onStreamReadFailed
             this.onStreamMetaResolvedCallback = onStreamMetaResolved
@@ -490,7 +493,7 @@ actual object LocalStreamProxy {
     }
 
     private fun checkAndSaveIfComplete(session: TrackStreamSession) {
-        if (isRecordToDiskFunc?.invoke() != true) return
+        if (isRecordToDiskFunc?.invoke() != true || isRecordOnlyListenedFunc?.invoke() == true) return
         if (session.chunkCache.size == session.totalChunks && session.totalChunks > 0) {
             proxyScope.launch {
                 saveSessionToDisk(session)

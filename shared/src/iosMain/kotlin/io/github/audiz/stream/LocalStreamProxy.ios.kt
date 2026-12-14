@@ -22,17 +22,26 @@ actual object LocalStreamProxy {
     @Volatile private var repository: MusicRepository? = null
     @Volatile private var getMusicStoragePathFunc: (() -> String)? = null
     @Volatile private var isRecordToDiskFunc: (() -> Boolean)? = null
+    @Volatile private var isRecordOnlyListenedFunc: (() -> Boolean)? = null
     @Volatile private var onTrackSavedCallback: ((trackId: String, filePath: String) -> Unit)? = null
     @Volatile private var onStreamReadFailedCallback: ((trackId: String) -> Unit)? = null
     @Volatile private var onStreamMetaResolvedCallback: ((trackId: String, meta: TrackStreamMeta) -> Unit)? = null
 
+    private data class PendingSaveMeta(
+        val meta: TrackStreamMeta,
+        val title: String,
+        val artist: String,
+    )
+
     private val proxyScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private val activeDownloadJobs = mutableMapOf<String, Job>()
+    private val recentMetaByKey = mutableMapOf<String, PendingSaveMeta>()
 
     actual fun start(
         repository: MusicRepository,
         getMusicStoragePath: () -> String,
         isRecordToDisk: () -> Boolean,
+        isRecordOnlyListened: () -> Boolean,
         onTrackSaved: ((trackId: String, filePath: String) -> Unit)?,
         onStreamReadFailed: ((trackId: String) -> Unit)?,
         onStreamMetaResolved: ((trackId: String, meta: TrackStreamMeta) -> Unit)?,
@@ -42,6 +51,7 @@ actual object LocalStreamProxy {
             this.repository = repository
             this.getMusicStoragePathFunc = getMusicStoragePath
             this.isRecordToDiskFunc = isRecordToDisk
+            this.isRecordOnlyListenedFunc = isRecordOnlyListened
             this.onTrackSavedCallback = onTrackSaved
             this.onStreamReadFailedCallback = onStreamReadFailed
             this.onStreamMetaResolvedCallback = onStreamMetaResolved
@@ -58,10 +68,12 @@ actual object LocalStreamProxy {
         try {
             isStarted = false
             repository = null
+            isRecordOnlyListenedFunc = null
             onStreamReadFailedCallback = null
             onStreamMetaResolvedCallback = null
             jobsToCancel = activeDownloadJobs.values.toList()
             activeDownloadJobs.clear()
+            recentMetaByKey.clear()
             CoreLogger.d("LocalStreamProxy", "iOS LocalStreamProxy остановлен")
         } finally {
             stateLock.unlock()
@@ -87,7 +99,18 @@ actual object LocalStreamProxy {
     }
 
     actual fun onTrackCompleted(trackId: String, quality: String) {
-        // iOS использует потоковый AVAssetResourceLoaderDelegate
+        if (isRecordToDiskFunc?.invoke() != true) return
+        val cleanTrackId = trackId.removePrefix("local:")
+        val pending = stateLock.let { lock ->
+            lock.lock()
+            try {
+                recentMetaByKey["$cleanTrackId:$quality"]
+                    ?: recentMetaByKey.entries.firstOrNull { it.key.startsWith("$cleanTrackId:") }?.value
+            } finally {
+                lock.unlock()
+            }
+        } ?: return
+        triggerBackgroundSave(pending.meta, cleanTrackId, quality, pending.title, pending.artist)
     }
 
     actual fun getStreamUrl(trackId: String, quality: String, title: String, artist: String): String {
@@ -112,7 +135,15 @@ actual object LocalStreamProxy {
             onStreamReadFailed = { onStreamReadFailedCallback?.invoke(trackId) },
             onMetaLoaded = { meta ->
                 onStreamMetaResolvedCallback?.invoke(trackId, meta)
-                if (isRecordToDiskFunc?.invoke() == true) {
+                val cleanTrackId = trackId.removePrefix("local:")
+                stateLock.lock()
+                try {
+                    if (recentMetaByKey.size >= 8) recentMetaByKey.clear()
+                    recentMetaByKey["$cleanTrackId:$quality"] = PendingSaveMeta(meta, title, artist)
+                } finally {
+                    stateLock.unlock()
+                }
+                if (isRecordToDiskFunc?.invoke() == true && isRecordOnlyListenedFunc?.invoke() != true) {
                     triggerBackgroundSave(meta, trackId, quality, title, artist)
                 }
             }

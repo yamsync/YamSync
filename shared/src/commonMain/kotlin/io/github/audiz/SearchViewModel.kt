@@ -361,6 +361,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val isRecordToDiskActive: Boolean get() = downloadManager.isRecordToDiskActive
     fun toggleRecordToDisk(active: Boolean = !isRecordToDiskActive) = downloadManager.toggleRecordToDisk(active)
 
+    val isRecordOnlyListenedActive: Boolean get() = downloadManager.isRecordOnlyListenedActive
+    fun toggleRecordOnlyListened(active: Boolean = !isRecordOnlyListenedActive) = downloadManager.toggleRecordOnlyListened(active)
+
     val isUiWatchdogActive: Boolean get() = settingsManager.isUiWatchdogEnabled
     fun toggleUiWatchdog(active: Boolean = !isUiWatchdogActive) = settingsManager.toggleUiWatchdog(active)
 
@@ -916,6 +919,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     ).also {
         it.trackLoudnessStore = trackLoudnessStore
         it.checkYouTubeAvailable = { youTubeAvailabilityMonitor.checkAvailability() }
+        it.isRecordOnlyListened = { downloadManager.isRecordOnlyListenedActive }
     }
 
     val playlistManager: PlaylistManager = PlaylistManager(

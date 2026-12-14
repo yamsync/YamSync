@@ -67,6 +67,7 @@ class PlaybackManager(
     private var confirmedPlayStartedAtMs: Long = 0L
     private var lastListenTickMs: Long = 0L
     private var confirmedPlayDurationMs: Long = 0L
+    private var savedAtListenedThresholdTrackId: String? = null
 
     fun currentTrackListenedMs(): Long {
         if (confirmedPlayTrackId == null) return positionMs
@@ -104,7 +105,7 @@ class PlaybackManager(
         localTrackResolver = localTrackResolver,
         audioWriter = audioWriter,
         getSelectedQuality = getSelectedQuality,
-        isRecordToDisk = isRecordToDisk,
+        isRecordToDisk = { isRecordToDisk() && !isRecordOnlyListened() },
         onTrackSavedToDisk = onTrackSavedToDisk,
         currentTrackId = { trackId },
         plannedNextTrackId = { plannedNextTrack?.id },
@@ -262,6 +263,7 @@ class PlaybackManager(
     var isTrackLiked: ((String?) -> Boolean)? = null
     internal var trackLoudnessStore: TrackLoudnessStore? = null
     internal var checkYouTubeAvailable: (suspend () -> Boolean)? = null
+    internal var isRecordOnlyListened: () -> Boolean = { false }
 
     var isPlaying by mutableStateOf(false)
         private set
@@ -377,6 +379,7 @@ class PlaybackManager(
                         val now = currentTimeMillis()
                         confirmedPlayTrackId = startedId
                         confirmedListenedMs = 0L
+                        savedAtListenedThresholdTrackId = null
                         confirmedPlayStartedAtMs = now
                         lastListenTickMs = now
                         confirmedPlayDurationMs = durationMs
@@ -430,6 +433,7 @@ class PlaybackManager(
                 repository = repository,
                 getMusicStoragePath = localTrackResolver.getMusicStoragePath,
                 isRecordToDisk = isRecordToDisk,
+                isRecordOnlyListened = { isRecordOnlyListened() },
                 onTrackSaved = { savedTrackId, filePath ->
                     if (trackId == savedTrackId) {
                         currentPlayingFilePath = filePath
@@ -965,7 +969,7 @@ class PlaybackManager(
                 artistName = cleanArtist
                 applyDownloadedAudioInfo(audioData, targetTrackId, selectedQuality)
 
-                if (isRecordToDisk() && musicStoragePath.isNotBlank()) {
+                if (isRecordToDisk() && !isRecordOnlyListened() && musicStoragePath.isNotBlank()) {
                     val savedPath = audioWriter.save(targetTrackId, cleanTitle, cleanArtist, selectedQuality, audioData, coverUri)
                     localTrackResolver.invalidateCache()
                     onTrackSavedToDisk?.invoke()
@@ -1143,7 +1147,7 @@ class PlaybackManager(
                 artistName = cleanArtist
                 applyDownloadedAudioInfo(audioData, targetTrackId, quality = "1")
 
-                if (isRecordToDisk() && musicStoragePath.isNotBlank()) {
+                if (isRecordToDisk() && !isRecordOnlyListened() && musicStoragePath.isNotBlank()) {
                     val savedPath = audioWriter.save(targetTrackId, cleanTitle, cleanArtist, "1", audioData, coverUri)
                     onTrackSavedToDisk?.invoke()
                     val resolvedFile = localTrackResolver.findLocalTrackFile(
@@ -1243,6 +1247,21 @@ class PlaybackManager(
                         }
                         lastListenTickMs = nowTick
                         if (totalDur > confirmedPlayDurationMs) confirmedPlayDurationMs = totalDur
+                        val activeId = trackId
+                        if (currentPlayingFilePath == null &&
+                            isRecordToDisk() &&
+                            isRecordOnlyListened() &&
+                            activeId != null &&
+                            !activeId.startsWith("local:") &&
+                            savedAtListenedThresholdTrackId != activeId &&
+                            confirmedPlayDurationMs > 0L &&
+                            confirmedListenedMs >= (confirmedPlayDurationMs * 0.80).toLong()
+                        ) {
+                            savedAtListenedThresholdTrackId = activeId
+                            if (LocalStreamProxy.isRunning()) {
+                                LocalStreamProxy.onTrackCompleted(activeId, if (isCurrentTrackHQ) "2" else "1")
+                            }
+                        }
                     }
                     val playedSinceStartMs = currentTimeMillis() - trackStartSystemTime
 
@@ -1372,7 +1391,7 @@ class PlaybackManager(
                 val cleanArtist = currentArtist.trim()
                 applyDownloadedAudioInfo(audioData, currentId, selectedQuality)
 
-                if (isRecordToDisk()) {
+                if (isRecordToDisk() && !isRecordOnlyListened()) {
                     val filePath = audioWriter.save(currentId, cleanTitle, cleanArtist, selectedQuality, audioData, coverUri)
                     onTrackSavedToDisk?.invoke()
                     currentPlayingFilePath = filePath
@@ -1460,7 +1479,10 @@ class PlaybackManager(
 
             if (prevId != null) {
                 if (isNaturalCompletion) {
-                    if (LocalStreamProxy.isRunning()) {
+                    val allowCompleteSave = !isRecordOnlyListened() ||
+                        savedAtListenedThresholdTrackId == prevId ||
+                        (confirmedPlayDurationMs > 0L && confirmedListenedMs >= (confirmedPlayDurationMs * 0.80).toLong())
+                    if (allowCompleteSave && LocalStreamProxy.isRunning()) {
                         LocalStreamProxy.onTrackCompleted(prevId, if (isCurrentTrackHQ) "2" else "1")
                     }
                     val naturalCrossfadeMs = if (wasAutoTriggered) {

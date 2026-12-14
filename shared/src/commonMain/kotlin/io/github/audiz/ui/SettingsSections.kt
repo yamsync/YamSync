@@ -146,27 +146,56 @@ private fun WaveLoopProtectionSettings(state: SettingsState, actions: SettingsAc
 
 @Composable
 private fun RecordToDiskSettings(state: SettingsState, actions: SettingsActions) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(
-                text = "Сохранение треков на диск",
-                style = MaterialTheme.typography.labelLarge
-            )
-            Text(
-                text = "Автоматически сохранять воспроизводимые треки в постоянное хранилище",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = "Сохранение треков на диск",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Text(
+                    text = "Автоматически сохранять воспроизводимые треки в постоянное хранилище",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = state.isRecordToDiskActive,
+                onCheckedChange = { actions.onToggleRecordToDisk(it) },
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
             )
         }
-        Switch(
-            checked = state.isRecordToDiskActive,
-            onCheckedChange = { actions.onToggleRecordToDisk(it) },
-            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = "Только прослушанные на 80%",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (state.isRecordToDiskActive) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                Text(
+                    text = "Пропущенные треки не сохраняются — файл запишется на диск, когда прослушано не менее 80%",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = state.isRecordToDiskActive && state.isRecordOnlyListenedActive,
+                onCheckedChange = { actions.onToggleRecordOnlyListened(it) },
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+            )
+        }
     }
 }
 

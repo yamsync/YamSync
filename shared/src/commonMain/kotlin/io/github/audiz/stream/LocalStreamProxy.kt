@@ -13,6 +13,7 @@ expect object LocalStreamProxy {
         repository: MusicRepository,
         getMusicStoragePath: () -> String,
         isRecordToDisk: () -> Boolean,
+        isRecordOnlyListened: () -> Boolean = { false },
         onTrackSaved: ((trackId: String, filePath: String) -> Unit)? = null,
         onStreamReadFailed: ((trackId: String) -> Unit)? = null,
         onStreamMetaResolved: ((trackId: String, meta: TrackStreamMeta) -> Unit)? = null,

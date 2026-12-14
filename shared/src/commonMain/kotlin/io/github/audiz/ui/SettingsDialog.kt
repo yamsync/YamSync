@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 
 data class SettingsState(
     val isRecordToDiskActive: Boolean = false,
+    val isRecordOnlyListenedActive: Boolean = false,
     val selectedQuality: String = "1",
     val appTheme: String = defaultAppTheme(),
     val accentColor: String = "purple",
@@ -87,6 +88,7 @@ data class SettingsState(
 data class SettingsActions(
     val onClose: () -> Unit = {},
     val onToggleRecordToDisk: (Boolean) -> Unit = {},
+    val onToggleRecordOnlyListened: (Boolean) -> Unit = {},
     val onSaveQuality: (String) -> Unit = {},
     val onSaveTheme: (String) -> Unit = {},
     val onSaveAccentColor: (String) -> Unit = {},
