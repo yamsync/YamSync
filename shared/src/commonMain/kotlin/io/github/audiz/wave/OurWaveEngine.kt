@@ -18,8 +18,7 @@ import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.player.RecentPlaybackHistory
 import io.github.audiz.util.AppLogger
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ln
@@ -471,6 +470,21 @@ class OurWaveEngine internal constructor(
     private val checkYouTubeAvailable: suspend () -> Boolean = { true },
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
+    private data class CachedRadioEntry(
+        val tracks: List<FullTrackInfo>,
+        val cachedAtMs: Long,
+    )
+
+    private data class CachedSeedResolution(
+        val videoId: String?,
+        val cachedAtMs: Long,
+    )
+
+    private val radioCache = LinkedHashMap<String, CachedRadioEntry>()
+    private val seedSearchCache = LinkedHashMap<String, CachedSeedResolution>()
+    private var rateLimitedUntilMs: Long = 0L
+    private var lastRateLimitReason: String? = null
+
     suspend fun generateBatch(
         seeds: List<String>,
         anchorTrack: FullTrackInfo? = null,
@@ -788,12 +802,30 @@ class OurWaveEngine internal constructor(
     )
 
     private suspend fun collectYouTubeRadioCandidates(seedTracks: List<FullTrackInfo>): RadioCollectionResult {
+        val now = nowMs()
+        if (now < rateLimitedUntilMs) {
+            return RadioCollectionResult(
+                candidates = emptyList(),
+                resolvedVideoIdsBySeedId = emptyMap(),
+                failureReason = lastRateLimitReason ?: "YouTube Music временно ограничил запросы",
+            )
+        }
+
         val resolvedVideoIds = mutableListOf<String>()
         val resolvedBySeedId = LinkedHashMap<String, String>()
         val seenSeeds = HashSet<String>()
+        var rateLimitFailure: String? = null
+        var networkCallsMade = 0
 
         for (seed in seedTracks) {
-            val vid = resolveSeedVideoId(seed)
+            if (resolvedVideoIds.size >= MAX_RADIO_SEEDS_PER_BATCH) break
+            val res = resolveSeedVideoId(seed, hasPriorNetworkCall = networkCallsMade > 0)
+            if (res.madeNetworkCall) networkCallsMade++
+            if (res.rateLimitReason != null) {
+                rateLimitFailure = res.rateLimitReason
+                break
+            }
+            val vid = res.videoId
             if (vid != null) {
                 resolvedBySeedId[seed.id] = vid
                 if (seenSeeds.add(vid)) {
@@ -802,47 +834,116 @@ class OurWaveEngine internal constructor(
             }
         }
 
+        if (rateLimitFailure != null && resolvedVideoIds.isEmpty()) {
+            return RadioCollectionResult(
+                candidates = emptyList(),
+                resolvedVideoIdsBySeedId = resolvedBySeedId,
+                failureReason = rateLimitFailure,
+            )
+        }
+
         if (resolvedVideoIds.isEmpty()) {
             val coldStartTrack = withContext(DispatcherIO) {
                 try {
+                    if (networkCallsMade > 0) delay(INTER_REQUEST_DELAY_MS)
+                    networkCallsMade++
                     repository.searchYouTubeTracks("electronic indie music", limit = 3).firstOrNull()?.toFullTrackInfo()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Throwable) {
+                } catch (e: Throwable) {
+                    if (isRateLimitError(e)) {
+                        rateLimitFailure = recordRateLimit(e)
+                    }
                     null
                 }
             }
             coldStartTrack?.let { extractYouTubeVideoId(it.id) }?.let { resolvedVideoIds.add(it) }
         }
 
-        if (resolvedVideoIds.isEmpty()) return RadioCollectionResult(emptyList(), resolvedBySeedId)
+        if (resolvedVideoIds.isEmpty()) {
+            return RadioCollectionResult(
+                candidates = emptyList(),
+                resolvedVideoIdsBySeedId = resolvedBySeedId,
+                failureReason = rateLimitFailure,
+            )
+        }
 
-        val perSeedResults = coroutineScope {
-            resolvedVideoIds.map { vid ->
-                val seedKey = "yt:$vid"
-                async(DispatcherIO) {
-                    try {
-                        repository.getYouTubeRadioTracks(vid, limit = 18).map { seedKey to it } to null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        AppLogger.w(TAG, "Ошибка YouTube Radio для $vid: ${e.message}")
-                        emptyList<Pair<String, FullTrackInfo>>() to formatRadioErrorReason(e)
-                    }
+        val candidates = ArrayList<Pair<String, FullTrackInfo>>()
+        var firstErrorReason: String? = rateLimitFailure
+
+        // Последовательные запросы с кэшем и ранним выходом: не шлём залп из 5 параллельных POST
+        for (vid in resolvedVideoIds) {
+            val seedKey = "yt:$vid"
+            val cached = getCachedRadio(vid)
+            if (cached != null) {
+                for (t in cached) candidates.add(seedKey to t)
+                if (candidates.size >= TARGET_RADIO_CANDIDATES) break
+                continue
+            }
+
+            if (networkCallsMade > 0) {
+                delay(INTER_REQUEST_DELAY_MS)
+            }
+            networkCallsMade++
+
+            val tracks = try {
+                withContext(DispatcherIO) {
+                    repository.getYouTubeRadioTracks(vid, limit = 18)
                 }
-            }.map { it.await() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.w(TAG, "Ошибка YouTube Radio для $vid: ${e.message}")
+                val reason = formatRadioErrorReason(e)
+                if (firstErrorReason == null) firstErrorReason = reason
+                if (isRateLimitError(e)) {
+                    recordRateLimit(e)
+                    break
+                }
+                emptyList()
+            }
+
+            if (tracks.isNotEmpty()) {
+                putCachedRadio(vid, tracks)
+                for (t in tracks) candidates.add(seedKey to t)
+                if (candidates.size >= TARGET_RADIO_CANDIDATES) break
+            }
         }
-        val candidates = perSeedResults.flatMap { it.first }
-        val failureReason = if (candidates.isEmpty()) {
-            perSeedResults.firstNotNullOfOrNull { it.second }
-        } else {
-            null
-        }
+
         return RadioCollectionResult(
             candidates = candidates,
             resolvedVideoIdsBySeedId = resolvedBySeedId,
-            failureReason = failureReason,
+            failureReason = if (candidates.isEmpty()) firstErrorReason else null,
         )
+    }
+
+    private fun getCachedRadio(videoId: String): List<FullTrackInfo>? {
+        val entry = radioCache[videoId] ?: return null
+        if (nowMs() - entry.cachedAtMs > RADIO_CACHE_TTL_MS) {
+            radioCache.remove(videoId)
+            return null
+        }
+        return entry.tracks
+    }
+
+    private fun putCachedRadio(videoId: String, tracks: List<FullTrackInfo>) {
+        if (radioCache.size >= RADIO_CACHE_MAX_SIZE && videoId !in radioCache) {
+            val oldest = radioCache.keys.firstOrNull()
+            if (oldest != null) radioCache.remove(oldest)
+        }
+        radioCache[videoId] = CachedRadioEntry(tracks = tracks, cachedAtMs = nowMs())
+    }
+
+    private fun isRateLimitError(error: Throwable): Boolean {
+        val raw = error.message.orEmpty()
+        return "403" in raw || "429" in raw
+    }
+
+    private fun recordRateLimit(error: Throwable): String {
+        val reason = formatRadioErrorReason(error)
+        rateLimitedUntilMs = nowMs() + RATE_LIMIT_COOLDOWN_MS
+        lastRateLimitReason = reason
+        return reason
     }
 
     private fun formatRadioErrorReason(error: Throwable): String {
@@ -878,9 +979,18 @@ class OurWaveEngine internal constructor(
         }
     }
 
-    private suspend fun resolveSeedVideoId(seed: FullTrackInfo): String? {
-        extractYouTubeVideoId(seed.id)?.let { return it }
-        seed.realId?.let(::extractYouTubeVideoId)?.let { return it }
+    private data class SeedResolutionOutcome(
+        val videoId: String?,
+        val madeNetworkCall: Boolean = false,
+        val rateLimitReason: String? = null,
+    )
+
+    private suspend fun resolveSeedVideoId(
+        seed: FullTrackInfo,
+        hasPriorNetworkCall: Boolean,
+    ): SeedResolutionOutcome {
+        extractYouTubeVideoId(seed.id)?.let { return SeedResolutionOutcome(it) }
+        seed.realId?.let(::extractYouTubeVideoId)?.let { return SeedResolutionOutcome(it) }
 
         val artists = seed.artists.map { it.name }
         val existingEntry = likedTracksStore.findEntry(
@@ -891,27 +1001,55 @@ class OurWaveEngine internal constructor(
             artists = artists,
             version = seed.version,
         )
-        existingEntry?.sourceIds?.get(PROVIDER_YOUTUBE)?.takeIf { it.isNotBlank() }?.let { return it }
+        existingEntry?.sourceIds?.get(PROVIDER_YOUTUBE)?.takeIf { it.isNotBlank() }?.let {
+            return SeedResolutionOutcome(it)
+        }
 
         val artistPrefix = artists.firstOrNull()?.takeIf { it.isNotBlank() }?.let { "$it " }.orEmpty()
         val query = "$artistPrefix${seed.title}".trim()
-        if (query.isBlank()) return null
+        if (query.isBlank()) return SeedResolutionOutcome(null)
 
+        val cacheKey = query.lowercase()
+        val cached = seedSearchCache[cacheKey]
+        if (cached != null) {
+            if (nowMs() - cached.cachedAtMs <= SEED_SEARCH_CACHE_TTL_MS) {
+                return SeedResolutionOutcome(cached.videoId)
+            }
+            seedSearchCache.remove(cacheKey)
+        }
+
+        if (hasPriorNetworkCall) {
+            delay(INTER_REQUEST_DELAY_MS)
+        }
+
+        var rateLimitReason: String? = null
         val match = withContext(DispatcherIO) {
             try {
                 repository.searchYouTubeTracks(query, limit = 3).firstOrNull()?.toFullTrackInfo()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                if (isRateLimitError(e)) {
+                    rateLimitReason = recordRateLimit(e)
+                }
                 null
             }
-        } ?: return null
+        }
+        if (rateLimitReason != null) {
+            return SeedResolutionOutcome(null, madeNetworkCall = true, rateLimitReason = rateLimitReason)
+        }
 
-        val vid = extractYouTubeVideoId(match.id) ?: return null
-        if (existingEntry != null) {
+        val vid = match?.id?.let(::extractYouTubeVideoId)
+        if (seedSearchCache.size >= SEED_SEARCH_CACHE_MAX_SIZE && cacheKey !in seedSearchCache) {
+            val oldest = seedSearchCache.keys.firstOrNull()
+            if (oldest != null) seedSearchCache.remove(oldest)
+        }
+        seedSearchCache[cacheKey] = CachedSeedResolution(videoId = vid, cachedAtMs = nowMs())
+
+        if (vid != null && existingEntry != null) {
             likedTracksStore.linkProviderIdsIfMatched(seed.copy(id = match.id))
         }
-        return vid
+        return SeedResolutionOutcome(vid, madeNetworkCall = true)
     }
 
     private fun filterCandidates(
@@ -938,5 +1076,13 @@ class OurWaveEngine internal constructor(
 
     companion object {
         private const val TAG = "OurWaveEngine"
+        private const val RADIO_CACHE_TTL_MS = 20 * 60_000L
+        private const val RADIO_CACHE_MAX_SIZE = 64
+        private const val SEED_SEARCH_CACHE_TTL_MS = 30 * 60_000L
+        private const val SEED_SEARCH_CACHE_MAX_SIZE = 128
+        private const val MAX_RADIO_SEEDS_PER_BATCH = 3
+        private const val TARGET_RADIO_CANDIDATES = 28
+        private const val INTER_REQUEST_DELAY_MS = 250L
+        private const val RATE_LIMIT_COOLDOWN_MS = 60_000L
     }
 }
