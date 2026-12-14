@@ -168,6 +168,15 @@ actual class AudioPlayer actual constructor() {
         }
     }
 
+    // AVFoundation на фрагментированных YouTube DASH M4A суммирует mvhd+mehd и возвращает 2x длительность.
+    private fun resolveEffectiveDurationMs(rawItemMs: Long): Long {
+        if (rawItemMs <= 0L) return expectedDurationMs.coerceAtLeast(0L)
+        if (expectedDurationMs > 0L && rawItemMs > (expectedDurationMs * 1.35).toLong()) {
+            return expectedDurationMs
+        }
+        return rawItemMs
+    }
+
     private fun attachTimeObserver(player: AVPlayer) {
         detachTimeObserver()
         hasTriggeredNearEnd = false
@@ -184,11 +193,12 @@ actual class AudioPlayer actual constructor() {
 
                 val currentItem = player.currentItem
                 val durSec = if (currentItem != null) CMTimeGetSeconds(currentItem.duration) else Double.NaN
-                val totalMs = if (!durSec.isNaN() && !durSec.isInfinite() && durSec > 0.0) {
+                val rawItemMs = if (!durSec.isNaN() && !durSec.isInfinite() && durSec > 0.0) {
                     (durSec * 1000.0).toLong()
                 } else {
-                    expectedDurationMs
+                    0L
                 }
+                val totalMs = resolveEffectiveDurationMs(rawItemMs)
 
                 if (totalMs > 6000L && currentMs >= (totalMs - nearEndThresholdMs)) {
                     if (!hasTriggeredNearEnd) {
@@ -255,6 +265,7 @@ actual class AudioPlayer actual constructor() {
         val outgoing = avPlayer
         val outgoingDelegate = currentResourceLoaderDelegate
         val canCrossfade = outgoing != null && outgoing !== newPlayer && crossfadeMs > 0L
+        expectedDurationMs = 0L
 
         if (canCrossfade && outgoing != null) {
             fadingTrackGain = activeTrackGain
@@ -484,6 +495,7 @@ actual class AudioPlayer actual constructor() {
 
         detachItemObserver()
         detachTimeObserver()
+        expectedDurationMs = 0L
         avPlayer?.pause()
         avPlayer = null
         fadingResourceLoaderDelegate?.cancelAll()
@@ -506,9 +518,10 @@ actual class AudioPlayer actual constructor() {
     }
 
     actual fun getDurationMs(): Long {
-        val currentItem = avPlayer?.currentItem ?: return 0L
+        val currentItem = avPlayer?.currentItem ?: return expectedDurationMs.coerceAtLeast(0L)
         val seconds = CMTimeGetSeconds(currentItem.duration)
-        return if (seconds.isNaN() || seconds.isInfinite()) 0L else (seconds * 1000).toLong()
+        val rawMs = if (seconds.isNaN() || seconds.isInfinite() || seconds <= 0.0) 0L else (seconds * 1000).toLong()
+        return resolveEffectiveDurationMs(rawMs)
     }
 
     actual fun getCurrentPositionMs(): Long {

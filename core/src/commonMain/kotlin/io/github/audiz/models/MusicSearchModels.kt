@@ -453,6 +453,7 @@ data class TrackStreamMeta(
     val codec: String,
     val bitrate: Int?,
     val totalSizeBytes: Long,
-    val loudnessDb: Double? = null
+    val loudnessDb: Double? = null,
+    val durationMs: Long? = null,
 )
 

@@ -279,6 +279,8 @@ class PlaybackManager(
         private set
     var durationMs by mutableStateOf(0L)
         private set
+    // Авторитетная длительность из метаданных/потока; защищает от 2x-удвоения AVFoundation на фрагментированных DASH M4A.
+    private var authoritativeDurationMs: Long = 0L
     var positionMs by mutableStateOf(0L)
         private set
     var bitrate by mutableStateOf<Int?>(null)
@@ -460,11 +462,34 @@ class PlaybackManager(
                 },
                 onStreamMetaResolved = { resolvedTrackId, meta ->
                     val loudnessDb = meta.loudnessDb
-                    if (loudnessDb != null && loudnessDb.isFinite()) {
+                    val metaDurationMs = meta.durationMs?.takeIf { it > 0L }
+                    if ((loudnessDb != null && loudnessDb.isFinite()) || metaDurationMs != null) {
                         scope.launch {
-                            rememberLoudnessDb(resolvedTrackId, loudnessDb)
-                            if (trackId == resolvedTrackId) {
-                                applyTrackNormalizationGain(resolvedTrackId, loudnessDb)
+                            if (loudnessDb != null && loudnessDb.isFinite()) {
+                                rememberLoudnessDb(resolvedTrackId, loudnessDb)
+                                if (trackId == resolvedTrackId) {
+                                    applyTrackNormalizationGain(resolvedTrackId, loudnessDb)
+                                }
+                            }
+                            if (metaDurationMs != null && trackId == resolvedTrackId) {
+                                authoritativeDurationMs = metaDurationMs
+                                if (durationMs != metaDurationMs) {
+                                    durationMs = metaDurationMs
+                                    if (confirmedPlayTrackId == resolvedTrackId) {
+                                        confirmedPlayDurationMs = metaDurationMs
+                                    }
+                                    findTrackInfo(resolvedTrackId)?.copy(durationMs = metaDurationMs)
+                                        ?.let { onTrackMetadataChanged?.invoke(it) }
+                                    systemMediaControls.updateMetadata(
+                                        title = trackTitle,
+                                        artist = artistName,
+                                        album = "",
+                                        durationMs = durationMs,
+                                        trackId = trackId,
+                                        coverUri = coverUri,
+                                        isLiked = isTrackLiked?.invoke(trackId) == true
+                                    )
+                                }
                             }
                         }
                     }
@@ -609,6 +634,7 @@ class PlaybackManager(
         albumId = null
         positionMs = 0L
         durationMs = 0L
+        authoritativeDurationMs = 0L
         trackTitle = ""
         artistName = ""
         bitrate = null
@@ -707,6 +733,7 @@ class PlaybackManager(
         artistName = track.artists.joinToString { it.name }.ifBlank { "Unknown Artist" }
         albumId = track.albums.firstOrNull()?.id
         durationMs = track.durationMs
+        authoritativeDurationMs = track.durationMs.takeIf { it > 0L } ?: 0L
         positionMs = 0L
         coverUri = track.coverUri
         isPlaying = false
@@ -802,6 +829,7 @@ class PlaybackManager(
         artistName = cleanArtist
         positionMs = 0L
         durationMs = knownDuration
+        authoritativeDurationMs = knownDuration
 
         playTrackJob?.cancel()
         preloader.cancel()
@@ -1077,6 +1105,7 @@ class PlaybackManager(
                     currentPlayingFilePath = existingFilePath
                     positionMs = 0L
                     durationMs = knownDuration
+                    authoritativeDurationMs = knownDuration
                     currentPlayingSizeBytes = getFileSize(existingFilePath).takeIf { it > 0 }
                     bitrate = DownloadedAudioWriter.bitrateFromSize(currentPlayingSizeBytes, durationMs) ?: 192
                     startPlayerWithNormalization(targetTrackId, 0L) {
@@ -1096,6 +1125,7 @@ class PlaybackManager(
                     artistName = cleanArtist
                     positionMs = 0L
                     durationMs = knownDuration
+                    authoritativeDurationMs = knownDuration
                     bitrate = 192
                     isCurrentTrackHQ = false
                     currentPlayingFilePath = null
@@ -1221,7 +1251,9 @@ class PlaybackManager(
                     positionMs = audioPlayer.getCurrentPositionMs()
                     if (positionMs > 0L) transitionLead.onAudioAdvancing()
                     val audioDur = audioPlayer.getDurationMs()
-                    if (audioDur > 0 && durationMs != audioDur) {
+                    val isAnomalousPlayerDuration = authoritativeDurationMs > 0L &&
+                        audioDur > (authoritativeDurationMs * 1.35).toLong()
+                    if (audioDur > 0 && durationMs != audioDur && !isAnomalousPlayerDuration) {
                         durationMs = audioDur
                         trackId?.let { id ->
                             findTrackInfo(id)?.copy(durationMs = audioDur)?.let { onTrackMetadataChanged?.invoke(it) }

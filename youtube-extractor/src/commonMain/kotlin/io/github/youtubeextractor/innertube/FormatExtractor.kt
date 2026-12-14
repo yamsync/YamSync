@@ -37,6 +37,7 @@ internal class FormatExtractor(
         val itag: Int?,
         val protocol: StreamProtocol,
         val loudnessDb: Double? = null,
+        val durationMs: Long = 0L,
     )
 
     fun extractVideoDetails(playerResponse: JsonObject): ParsedVideoDetails {
@@ -136,6 +137,7 @@ internal class FormatExtractor(
         }
 
         val fallbackLoudnessDb = extractRelativeLoudnessDb(playerResponse)
+        val fallbackDurationMs = extractVideoDetails(playerResponse).durationMs
 
         return candidates.mapNotNull { candidate ->
             var finalUrl = candidate.baseUrl
@@ -174,6 +176,7 @@ internal class FormatExtractor(
                 clientName = profile.id,
                 poTokenApplied = !poToken.isNullOrBlank(),
                 loudnessDb = candidate.loudnessDb ?: fallbackLoudnessDb,
+                durationMs = candidate.durationMs.takeIf { it > 0L } ?: fallbackDurationMs,
             )
         }
     }
@@ -216,6 +219,7 @@ internal class FormatExtractor(
             val contentLength = obj["contentLength"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
             val itag = obj["itag"]?.jsonPrimitive?.intOrNull
             val formatLoudnessDb = obj["loudnessDb"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() }
+            val approxDurationMs = obj["approxDurationMs"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
 
             out.add(
                 RawCandidate(
@@ -229,6 +233,7 @@ internal class FormatExtractor(
                     itag = itag,
                     protocol = StreamProtocol.HTTPS,
                     loudnessDb = formatLoudnessDb,
+                    durationMs = approxDurationMs,
                 )
             )
         }

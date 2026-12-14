@@ -80,6 +80,7 @@ class YouTubeMusicClient(
         val codec: String,
         val bitrate: Int,
         val loudnessDb: Double? = null,
+        val durationMs: Long? = null,
     )
 
     private var cachedVisitorData: String? = null
@@ -1106,6 +1107,7 @@ class YouTubeMusicClient(
                 bitrate = cached.bitrate,
                 totalSizeBytes = cached.bytes.size.toLong(),
                 loudnessDb = cached.loudnessDb,
+                durationMs = cached.durationMs,
             )
         }
 
@@ -1124,6 +1126,7 @@ class YouTubeMusicClient(
                 codec = hlsAudio.codec.toCoreCodec(),
                 bitrate = hlsAudio.bitrateKbps ?: 128,
                 loudnessDb = stream.loudnessDb,
+                durationMs = stream.durationMs.takeIf { it > 0L },
             )
             if (hlsAudioCache.size >= 4) {
                 val oldestKey = hlsAudioCache.keys.firstOrNull()
@@ -1137,6 +1140,7 @@ class YouTubeMusicClient(
                 bitrate = cached.bitrate,
                 totalSizeBytes = cached.bytes.size.toLong(),
                 loudnessDb = cached.loudnessDb,
+                durationMs = cached.durationMs,
             )
         }
 
@@ -1148,6 +1152,7 @@ class YouTubeMusicClient(
             bitrate = stream.bitrateKbps,
             totalSizeBytes = stream.contentLengthBytes,
             loudnessDb = stream.loudnessDb,
+            durationMs = stream.durationMs.takeIf { it > 0L },
         )
     }
 
