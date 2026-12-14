@@ -414,16 +414,23 @@ class FfmpegAudioPumpBackend(
 
             } else if (active != null && active.isEofReached && active.pcmQueue.isEmpty()) {
                 val finishedSessionId = active.id
+                val hadPlayedAudio = active.lineStartMicrosecondPosition > 0L
                 active.close()
                 activeSession = null
                 isPlayingState = false
-                currentPositionMs = durationMs
+                if (hadPlayedAudio) {
+                    currentPositionMs = durationMs
+                }
                 if (fadingSession == null) {
                     try { line.drain() } catch (_: Exception) {}
                 }
                 if (finishedSessionId == currentSessionId) {
                     try {
-                        callback.onCompletion(finishedSessionId)
+                        if (hadPlayedAudio) {
+                            callback.onCompletion(finishedSessionId)
+                        } else {
+                            callback.onError(finishedSessionId, "Не удалось загрузить аудиопоток", canFallback = false)
+                        }
                     } catch (_: Exception) {}
                 }
             } else if (fading != null && !fading.isClosed) {
