@@ -36,10 +36,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.audiz.models.ChartPositionInfo
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.isLocalTrackId
+import io.github.audiz.wave.resolveTrackSourceShortLabel
 
 internal val LocalLikedTrackIds = compositionLocalOf<Set<String>> { emptySet() }
 internal val LocalIsTrackLiked = compositionLocalOf<((FullTrackInfo) -> Boolean)?> { null }
@@ -122,18 +124,26 @@ internal fun PlaylistTrackRow(
         )
         .pointerHoverIcon(PointerIcon.Hand)
 
+    val sourceWatermark = remember(track.id, track.realId) {
+        val isLocal = isLocalTrackId(track.id) || isLocalTrackId(track.realId)
+        resolveTrackSourceShortLabel(track.id, isLocal)
+            ?.takeIf { it != "ЯМ" }
+            ?.uppercase()
+    }
+
     Column(
         modifier = modifier.fillMaxWidth().clip(shape).background(wallpaperPanelColor(colors.surfaceContainerHigh))
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(if (isActive) colors.primary.copy(alpha = 0.10f) else Color.Transparent)
-                .then(playbackModifier)
-                .padding(start = if (leadingContent != null) 4.dp else 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp)
-                .heightIn(min = 54.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (isActive) colors.primary.copy(alpha = 0.10f) else Color.Transparent)
+                    .then(playbackModifier)
+                    .padding(start = if (leadingContent != null) 4.dp else 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp)
+                    .heightIn(min = 54.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             leadingContent?.invoke()
             PlaylistTrackThumbnail(
                 track = track,
@@ -243,6 +253,24 @@ internal fun PlaylistTrackRow(
                     albumPlaceable.placeRelative(0, artistTop + artistPlaceable.height)
                     controls.placeRelative(width - controls.width, controlsTop)
                 }
+            }
+            }
+            if (sourceWatermark != null) {
+                Text(
+                    text = sourceWatermark,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 10.dp, bottom = 3.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.5.sp,
+                        lineHeight = 10.sp,
+                        letterSpacing = 1.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = (if (isActive) colors.primary else colors.onSurface).copy(alpha = 0.16f),
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
         bottomContent?.invoke()
