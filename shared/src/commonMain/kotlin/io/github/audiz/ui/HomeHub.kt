@@ -122,7 +122,7 @@ internal data class HomeHubActions(
     val onResumeLastSession: (LastPlaybackSession) -> Unit,
     val onLoadChart: (ChartCollection) -> Unit,
     val onLoadPlaylist: (PlaylistInfo) -> Unit,
-    val onLoadAlbumTracks: (albumId: Long, title: String) -> Unit,
+    val onOpenNewRelease: (NewReleaseAlbum) -> Unit,
     val onTogglePlayPause: () -> Unit,
     val onPlayHomeFreshTrack: (FullTrackInfo, HomeFreshSource) -> Unit,
     val onAddToUpNext: (FullTrackInfo) -> Unit,
@@ -226,7 +226,7 @@ internal fun HomeHub(
                                 )
                                 HomeSection.NEW_RELEASES -> HomeNewReleasesShelf(
                                     editorialNewReleases = state.editorialNewReleases,
-                                    onOpenAlbum = actions.onLoadAlbumTracks,
+                                    onOpenRelease = actions.onOpenNewRelease,
                                     onOpenAll = onOpenCollections,
                                     modifier = positionModifier,
                                 )
@@ -549,14 +549,14 @@ private fun HomeWaveSection(
 @Composable
 private fun HomeNewReleasesShelf(
     editorialNewReleases: List<NewReleaseAlbum>,
-    onOpenAlbum: (albumId: Long, title: String) -> Unit,
+    onOpenRelease: (NewReleaseAlbum) -> Unit,
     onOpenAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     var shuffleSeed by remember { mutableIntStateOf(0) }
 
-    val candidates = remember(editorialNewReleases.size) {
+    val candidates = remember(editorialNewReleases) {
         val withCovers = editorialNewReleases.filter { !it.coverUri.isNullOrBlank() }
         val topPool = withCovers.take(15)
         if (topPool.size >= 3) topPool else withCovers
@@ -630,11 +630,11 @@ private fun HomeNewReleasesShelf(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 visibleReleases.forEach { release ->
-                    key(release.id) {
+                    key(release.externalBrowseId ?: release.id) {
                         HomeReleaseMiniCard(
                             release = release,
                             compactCoverHeight = isWide,
-                            onClick = { onOpenAlbum(release.id, release.title) },
+                            onClick = { onOpenRelease(release) },
                             modifier = Modifier.weight(1f),
                         )
                     }

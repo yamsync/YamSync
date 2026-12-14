@@ -412,6 +412,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun saveProxySettings(settings: io.github.audiz.network.ProxySettings) {
         proxyTestJob?.cancel()
         settingsManager.saveProxySettings(settings)
+        youTubeAvailabilityMonitor.invalidate()
+        refreshYouTubeNewReleases(force = true)
     }
 
     fun testProxyConnection(settings: io.github.audiz.network.ProxySettings) {
@@ -693,6 +695,48 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getMusicStoragePath = { settingsManager.musicStoragePath },
     ).also { store ->
         viewModelScope.launch { store.loadFromDisk() }
+    }
+
+    private val youTubeAvailabilityMonitor = io.github.audiz.releases.YouTubeAvailabilityMonitor(
+        probe = { repository.probeYouTubeReachable() },
+    )
+
+    private val youTubeNewReleasesCoordinator by lazy {
+        io.github.audiz.releases.YouTubeNewReleasesCoordinator(
+            repository = repository,
+            availability = youTubeAvailabilityMonitor,
+            likedTracksStore = playlistManager.likedTracksStore,
+            recentPlaybackHistory = recentPlaybackHistory,
+            artistSimilarityStore = artistSimilarityStore,
+            isArtistHidden = { artist -> playlistManager.hiddenRecommendationsStore.isArtistHidden(artist) },
+            getMusicStoragePath = { settingsManager.musicStoragePath },
+        )
+    }
+
+    private val youtubeNewReleases = mutableStateListOf<io.github.audiz.models.NewReleaseAlbum>()
+    private var youtubeReleasesJob: Job? = null
+
+    val combinedNewReleases: List<io.github.audiz.models.NewReleaseAlbum> by derivedStateOf {
+        io.github.audiz.releases.mergeNewReleases(
+            yandexReleases = editorialNewReleases.toList(),
+            youtubeReleases = youtubeNewReleases.toList(),
+        )
+    }
+
+    fun refreshYouTubeNewReleases(force: Boolean = false) {
+        youtubeReleasesJob?.cancel()
+        youtubeReleasesJob = viewModelScope.launch {
+            val loaded = try {
+                youTubeNewReleasesCoordinator.loadPersonalizedReleases(force = force)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.w("SearchViewModel", "Не удалось загрузить релизы YouTube: ${e.message}")
+                emptyList()
+            }
+            youtubeNewReleases.clear()
+            youtubeNewReleases.addAll(loaded)
+        }
     }
 
     private val ourWaveEngine: io.github.audiz.wave.OurWaveEngine by lazy {
@@ -1705,6 +1749,19 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     fun loadEditorialShowcase(forceRefresh: Boolean = false) {
         playlistManager.loadEditorialShowcase(forceRefresh = forceRefresh)
+        refreshYouTubeNewReleases(force = forceRefresh)
+    }
+
+    fun openNewRelease(
+        release: io.github.audiz.models.NewReleaseAlbum,
+        origin: TracksListOrigin = TracksListOrigin.HOME,
+    ) {
+        val browseId = release.externalBrowseId
+        if (!browseId.isNullOrBlank()) {
+            loadPlaylistByUuid(browseId, release.title, origin = origin)
+        } else {
+            loadAlbumTracks(release.id, release.title, origin = origin)
+        }
     }
 
     fun loadUserPlaylists() {

@@ -123,6 +123,19 @@ class MusicRepository(
     suspend fun getEditorialShowcase(): EditorialShowcaseData =
         playlistsClient.getEditorialShowcase()
 
+    suspend fun probeYouTubeReachable(timeoutMs: Long = 3_000L): Boolean =
+        youTubeMusicClient.probeReachable(timeoutMs)
+
+    suspend fun resolveYouTubeArtistBrowseId(artistName: String): String? =
+        youTubeMusicClient.resolveArtistBrowseId(artistName)
+
+    suspend fun getYouTubeArtistReleases(
+        artistBrowseId: String,
+        artistName: String,
+        minYear: Int,
+    ): YouTubeArtistReleasesResult =
+        youTubeMusicClient.getArtistReleases(artistBrowseId, artistName, minYear)
+
     suspend fun getChart(chartId: String = "russia"): ChartCollection? =
         playlistsClient.getChart(chartId)
 

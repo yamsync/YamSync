@@ -474,7 +474,7 @@ fun App() {
                                             personalPlaylists = searchViewModel.personalPlaylists,
                                             charts = searchViewModel.editorialCharts,
                                             editorialPlaylists = searchViewModel.editorialPlaylists,
-                                            newReleases = searchViewModel.editorialNewReleases,
+                                            newReleases = searchViewModel.combinedNewReleases,
                                             isLoading = searchViewModel.isPersonalPlaylistsLoading || searchViewModel.isEditorialShowcaseLoading,
                                             gridState = collectionsGridState,
                                             onBack = { nav.showCollections = false },
@@ -496,7 +496,7 @@ fun App() {
                                                 searchViewModel.loadPlaylist(playlist, origin = TracksListOrigin.COLLECTIONS)
                                             },
                                             onSelectRelease = { release ->
-                                                searchViewModel.loadAlbumTracks(release.id, release.title, origin = TracksListOrigin.COLLECTIONS)
+                                                searchViewModel.openNewRelease(release, origin = TracksListOrigin.COLLECTIONS)
                                             },
                                         )
                                     } else {
@@ -520,7 +520,7 @@ fun App() {
                                                 homeFreshSourceKey = searchViewModel.homeFreshSourceKey,
                                                 homeFreshSources = homeFreshSources,
                                                 editorialCharts = searchViewModel.editorialCharts,
-                                                editorialNewReleases = searchViewModel.editorialNewReleases,
+                                                editorialNewReleases = searchViewModel.combinedNewReleases,
                                                 lastSession = searchViewModel.playbackSessionManager.currentSession,
                                                 isHomeRowCoversEnabled = searchViewModel.isHomeRowCoversEnabled,
                                                 isHomeRowCoversPinned = searchViewModel.isHomeRowCoversPinned,
@@ -552,7 +552,7 @@ fun App() {
                                                 onResumeLastSession = searchViewModel::resumeLastSession,
                                                 onLoadChart = { chart -> searchViewModel.loadChart(chart, origin = TracksListOrigin.HOME) },
                                                 onLoadPlaylist = { playlist -> searchViewModel.loadPlaylist(playlist, origin = TracksListOrigin.HOME) },
-                                                onLoadAlbumTracks = { id, title -> searchViewModel.loadAlbumTracks(id, title, origin = TracksListOrigin.HOME) },
+                                                onOpenNewRelease = { release -> searchViewModel.openNewRelease(release, origin = TracksListOrigin.HOME) },
                                                 onTogglePlayPause = searchViewModel::togglePlayPause,
                                                 onPlayHomeFreshTrack = searchViewModel::playHomeFreshTrack,
                                                 onAddToUpNext = { track -> searchViewModel.addToUpNext(track) },

@@ -213,6 +213,23 @@ internal fun HomeReleaseMiniCard(
                         modifier = Modifier.size(24.dp),
                     )
                 }
+                if (!release.externalBrowseId.isNullOrBlank()) {
+                    Text(
+                        text = "YT",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            lineHeight = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
             }
         }
         Column(

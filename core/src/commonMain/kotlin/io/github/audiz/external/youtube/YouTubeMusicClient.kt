@@ -11,12 +11,14 @@ import io.github.audiz.models.DownloadedTrackAudio
 import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.models.NewReleaseAlbum
 import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TrackArtistInfo
 import io.github.audiz.models.TrackInfo
 import io.github.audiz.models.TrackStreamMeta
 import io.github.audiz.models.TypedResult
+import io.github.audiz.models.YouTubeArtistReleasesResult
 import io.github.audiz.network.ProxySettings
 import io.github.youtubeextractor.api.AudioCodec
 import io.github.youtubeextractor.api.AudioStream
@@ -35,7 +37,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
+import kotlin.math.abs
 
 class YouTubeMusicClient(
     private val getHttpClient: () -> HttpClient,
@@ -385,6 +389,158 @@ class YouTubeMusicClient(
         val bodyText = executeYouTubeMusicPost(BROWSE_URL, buildBrowsePayload(browseId))
         val tracks = parseBrowseTracks(bodyText).map { it.toFullTrackInfoWithAlbums() }
         return tracks.map { it.id } to tracks
+    }
+
+    suspend fun probeReachable(timeoutMs: Long = 3_000L): Boolean {
+        return try {
+            val result = withTimeoutOrNull(timeoutMs) {
+                val response = getHttpClient().get("https://music.youtube.com/generate_204") {
+                    header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+                }
+                response.status.value in 200..399
+            }
+            result == true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    suspend fun resolveArtistBrowseId(artistName: String): String? {
+        val clean = artistName.trim()
+        if (clean.isBlank()) return null
+        val bodyText = executeYouTubeMusicPost(
+            SEARCH_URL,
+            buildSearchPayload(clean, params = SEARCH_ARTISTS_PARAMS),
+        )
+        val parsed = parseSearchSectionItems(bodyText)
+        val first = parsed.artists.firstOrNull() ?: return null
+        return extractYouTubeArtistId(first.id)
+    }
+
+    suspend fun getArtistReleases(
+        artistBrowseId: String,
+        artistName: String,
+        minYear: Int,
+    ): YouTubeArtistReleasesResult {
+        val cleanId = extractYouTubeArtistId(artistBrowseId) ?: artistBrowseId.removePrefix("yt:").trim()
+        if (cleanId.isBlank()) {
+            return YouTubeArtistReleasesResult(artistBrowseId = cleanId, artistName = artistName)
+        }
+        val bodyText = executeYouTubeMusicPost(BROWSE_URL, buildBrowsePayload(cleanId))
+        val root = json.parseToJsonElement(bodyText).jsonObject
+        val releases = ArrayList<NewReleaseAlbum>()
+        val seenReleaseIds = HashSet<String>()
+        val similarArtists = ArrayList<Pair<String, String>>()
+        val seenSimilarIds = HashSet<String>()
+
+        fun walkShelves(element: JsonElement) {
+            when (element) {
+                is JsonObject -> {
+                    val shelf = element["musicCarouselShelfRenderer"] as? JsonObject
+                    if (shelf != null) {
+                        val headerRuns = shelf["header"]?.jsonObject
+                            ?.get("musicCarouselShelfBasicHeaderRenderer")?.jsonObject
+                            ?.get("title")?.jsonObject
+                            ?.get("runs") as? JsonArray
+                        val headerTitle = headerRuns?.joinToString("") {
+                            it.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        }.orEmpty().lowercase()
+
+                        val contents = shelf["contents"] as? JsonArray ?: JsonArray(emptyList())
+                        val isReleaseShelf = ("альбом" in headerTitle || "album" in headerTitle ||
+                            "сингл" in headerTitle || "single" in headerTitle ||
+                            "выпуск" in headerTitle || "ep" in headerTitle) &&
+                            "видео" !in headerTitle && "video" !in headerTitle &&
+                            "плейлист" !in headerTitle && "playlist" !in headerTitle &&
+                            "подкаст" !in headerTitle && "podcast" !in headerTitle &&
+                            "встречается" !in headerTitle && "featured" !in headerTitle
+                        val isSimilarShelf = "похож" in headerTitle ||
+                            "fans might also like" in headerTitle ||
+                            "related" in headerTitle
+
+                        if (isReleaseShelf) {
+                            val defaultType = if ("сингл" in headerTitle || "single" in headerTitle) "single" else "album"
+                            for (item in contents) {
+                                val twoRow = item.jsonObject["musicTwoRowItemRenderer"] as? JsonObject ?: continue
+                                val title = (twoRow["title"]?.jsonObject?.get("runs") as? JsonArray)
+                                    ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
+                                    ?.trim()
+                                    .orEmpty()
+                                val browseId = twoRow["navigationEndpoint"]?.jsonObject
+                                    ?.get("browseEndpoint")?.jsonObject
+                                    ?.get("browseId")?.jsonPrimitive?.contentOrNull
+                                    .orEmpty()
+                                if (title.isBlank() || !browseId.startsWith("MPREb_") || !seenReleaseIds.add(browseId)) {
+                                    continue
+                                }
+                                val subtitle = (twoRow["subtitle"]?.jsonObject?.get("runs") as? JsonArray)
+                                    ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
+                                    .orEmpty()
+                                val year = RELEASE_YEAR_REGEX.find(subtitle)?.value?.toIntOrNull()
+                                if (year == null || year < minYear) continue
+                                val subLower = subtitle.lowercase()
+                                val releaseType = when {
+                                    "сингл" in subLower || "single" in subLower -> "single"
+                                    "ep" in subLower -> "ep"
+                                    else -> defaultType
+                                }
+                                val cover = extractBestThumbnail(
+                                    twoRow["thumbnailRenderer"]?.jsonObject
+                                        ?.get("musicThumbnailRenderer")?.jsonObject
+                                        ?.get("thumbnail")?.jsonObject
+                                )
+                                val stableNegativeId = -(abs(browseId.hashCode().toLong()).coerceAtLeast(1L))
+                                releases.add(
+                                    NewReleaseAlbum(
+                                        id = stableNegativeId,
+                                        title = title,
+                                        artists = listOf(artistName),
+                                        coverUri = cover,
+                                        year = year,
+                                        type = releaseType,
+                                        externalBrowseId = makeYouTubeBrowseId(browseId),
+                                    )
+                                )
+                            }
+                        } else if (isSimilarShelf) {
+                            for (item in contents) {
+                                val twoRow = item.jsonObject["musicTwoRowItemRenderer"] as? JsonObject ?: continue
+                                val simName = (twoRow["title"]?.jsonObject?.get("runs") as? JsonArray)
+                                    ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
+                                    ?.trim()
+                                    .orEmpty()
+                                val simBrowseId = twoRow["navigationEndpoint"]?.jsonObject
+                                    ?.get("browseEndpoint")?.jsonObject
+                                    ?.get("browseId")?.jsonPrimitive?.contentOrNull
+                                    .orEmpty()
+                                if (simName.isNotBlank() && simBrowseId.startsWith("UC") && seenSimilarIds.add(simBrowseId)) {
+                                    similarArtists.add(simName to simBrowseId)
+                                }
+                            }
+                        }
+                    }
+                    for ((_, value) in element) {
+                        walkShelves(value)
+                    }
+                }
+                is JsonArray -> {
+                    for (item in element) {
+                        walkShelves(item)
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        walkShelves(root)
+        return YouTubeArtistReleasesResult(
+            artistBrowseId = cleanId,
+            artistName = artistName,
+            releases = releases,
+            similarArtists = similarArtists,
+        )
     }
 
     private fun TrackInfo.toFullTrackInfoWithAlbums(): FullTrackInfo =
@@ -1027,6 +1183,8 @@ class YouTubeMusicClient(
         private const val BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
         private const val NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
         private const val SONGS_FILTER_PARAMS = "EgWKAQIIAWoQEAUQCRADEAQQChAVEBAQEQ%3D%3D"
+        private const val SEARCH_ARTISTS_PARAMS = "EgWKAQIgAWoKEAkQChADEAUQBA%3D%3D"
+        private val RELEASE_YEAR_REGEX = Regex("""\b(19\d{2}|20\d{2})\b""")
         const val HLS_URL_PREFIX = "yt-hls:"
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
