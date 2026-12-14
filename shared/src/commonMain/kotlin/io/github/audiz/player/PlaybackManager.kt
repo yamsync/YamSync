@@ -286,6 +286,11 @@ class PlaybackManager(
 
     // 📻 Плавный переход между треками (Кроссфейд в секундах, 0 = Выкл / Умный стык)
     var crossfadeSeconds by mutableStateOf(loadAppConfig(AppConfigKeys.PLAYER_CROSSFADE_SECONDS)?.toIntOrNull() ?: 3)
+    var isVolumeNormalizationEnabled by mutableStateOf(
+        loadAppConfig(AppConfigKeys.PLAYER_VOLUME_NORMALIZATION)?.toBooleanStrictOrNull() ?: true
+    )
+        private set
+    private val streamLoudnessDbCache = LinkedHashMap<String, Double>()
 
     val isShuffleEnabled: Boolean get() = queueManager.isShuffleEnabled
 
@@ -432,6 +437,17 @@ class PlaybackManager(
                 },
                 onStreamReadFailed = { failedTrackId ->
                     scope.launch { reportStreamReadFailure(failedTrackId) }
+                },
+                onStreamMetaResolved = { resolvedTrackId, meta ->
+                    val loudnessDb = meta.loudnessDb
+                    if (loudnessDb != null && loudnessDb.isFinite()) {
+                        scope.launch {
+                            rememberLoudnessDb(resolvedTrackId, loudnessDb)
+                            if (trackId == resolvedTrackId) {
+                                applyTrackNormalizationGain(resolvedTrackId, loudnessDb)
+                            }
+                        }
+                    }
                 }
             )
         } catch (e: Throwable) {
@@ -458,6 +474,53 @@ class PlaybackManager(
         val clamped = seconds.coerceIn(0, 12)
         crossfadeSeconds = clamped
         saveAppConfig(AppConfigKeys.PLAYER_CROSSFADE_SECONDS, clamped.toString())
+    }
+
+    fun toggleVolumeNormalization(enabled: Boolean) {
+        isVolumeNormalizationEnabled = enabled
+        saveAppConfig(AppConfigKeys.PLAYER_VOLUME_NORMALIZATION, enabled.toString())
+        val currentId = trackId
+        if (currentId != null) {
+            applyTrackNormalizationGain(currentId)
+        } else {
+            audioPlayer.setTrackGain(VolumeNormalization.MAX_GAIN)
+        }
+    }
+
+    private fun rememberLoudnessDb(targetTrackId: String, loudnessDb: Double?) {
+        if (loudnessDb == null || !loudnessDb.isFinite()) return
+        if (streamLoudnessDbCache.size >= 128 && targetTrackId !in streamLoudnessDbCache) {
+            val oldest = streamLoudnessDbCache.keys.firstOrNull()
+            if (oldest != null) streamLoudnessDbCache.remove(oldest)
+        }
+        streamLoudnessDbCache[targetTrackId] = loudnessDb
+    }
+
+    private fun applyTrackNormalizationGain(targetTrackId: String, loudnessDbOverride: Double? = null) {
+        val loudnessDb = loudnessDbOverride ?: streamLoudnessDbCache[targetTrackId]
+        val r128 = findTrackInfo(targetTrackId)?.r128
+        val gain = VolumeNormalization.resolveTrackGain(
+            enabled = isVolumeNormalizationEnabled,
+            loudnessDb = loudnessDb,
+            r128 = r128,
+        )
+        audioPlayer.setTrackGain(gain)
+    }
+
+    private inline fun startPlayerWithNormalization(
+        targetTrackId: String,
+        crossfadeMs: Long,
+        loudnessDbOverride: Double? = null,
+        start: () -> Unit,
+    ) {
+        rememberLoudnessDb(targetTrackId, loudnessDbOverride)
+        if (crossfadeMs > 0L) {
+            start()
+            applyTrackNormalizationGain(targetTrackId, loudnessDbOverride)
+        } else {
+            applyTrackNormalizationGain(targetTrackId, loudnessDbOverride)
+            start()
+        }
     }
 
     fun toggleShuffle() {
@@ -739,7 +802,9 @@ class PlaybackManager(
                     val knownDuration = findTrackInfo(targetTrackId)?.durationMs?.takeIf { it > 0 } ?: 0L
                     positionMs = 0L
                     durationMs = knownDuration
-                    audioPlayer.playFromFile(existingFilePath, effectiveCrossfade)
+                    startPlayerWithNormalization(targetTrackId, effectiveCrossfade) {
+                        audioPlayer.playFromFile(existingFilePath, effectiveCrossfade)
+                    }
                     if (durationMs <= 0L) {
                         val playerDur = audioPlayer.getDurationMs()
                         if (playerDur > 0L) {
@@ -811,7 +876,9 @@ class PlaybackManager(
                     )
                     println("⚡ [Стриминг] Мгновенный запуск потока через LocalStreamProxy: $streamUrl")
                     isStreamingStarted = true
-                    audioPlayer.playFromUrl(streamUrl, effectiveCrossfade)
+                    startPlayerWithNormalization(targetTrackId, effectiveCrossfade) {
+                        audioPlayer.playFromUrl(streamUrl, effectiveCrossfade)
+                    }
 
                     isPlaying = true
                     isPaused = false
@@ -861,11 +928,15 @@ class PlaybackManager(
                         selectedQuality = selectedQuality
                     ) ?: savedPath
                     currentPlayingFilePath = resolvedFile
-                    audioPlayer.playFromFile(resolvedFile, effectiveCrossfade)
+                    startPlayerWithNormalization(targetTrackId, effectiveCrossfade, audioData.loudnessDb) {
+                        audioPlayer.playFromFile(resolvedFile, effectiveCrossfade)
+                    }
                 } else {
                     println("💾 Record to disk выключен: воспроизводим трек без сохранения в библиотеку")
                     currentPlayingFilePath = null
-                    audioPlayer.playFromBytes(audioData.result, effectiveCrossfade)
+                    startPlayerWithNormalization(targetTrackId, effectiveCrossfade, audioData.loudnessDb) {
+                        audioPlayer.playFromBytes(audioData.result, effectiveCrossfade)
+                    }
                 }
 
                 isPlaying = true
@@ -949,7 +1020,9 @@ class PlaybackManager(
                     durationMs = knownDuration
                     currentPlayingSizeBytes = getFileSize(existingFilePath).takeIf { it > 0 }
                     bitrate = DownloadedAudioWriter.bitrateFromSize(currentPlayingSizeBytes, durationMs) ?: 192
-                    audioPlayer.playFromFile(existingFilePath)
+                    startPlayerWithNormalization(targetTrackId, 0L) {
+                        audioPlayer.playFromFile(existingFilePath)
+                    }
                     isPlaying = true
                     isPaused = false
                     releasePlaybackWakeLock()
@@ -976,7 +1049,9 @@ class PlaybackManager(
                         artist = cleanArtist
                     )
                     println("⚡ [Стриминг LQ] Запуск потока через LocalStreamProxy: $streamUrl")
-                    audioPlayer.playFromUrl(streamUrl)
+                    startPlayerWithNormalization(targetTrackId, 0L) {
+                        audioPlayer.playFromUrl(streamUrl)
+                    }
 
                     val resolvedCoverUri = findTrackInfo(targetTrackId)?.coverUri
                     coverUri = resolvedCoverUri
@@ -1023,10 +1098,14 @@ class PlaybackManager(
                         selectedQuality = "1"
                     ) ?: savedPath
                     currentPlayingFilePath = resolvedFile
-                    audioPlayer.playFromFile(resolvedFile)
+                    startPlayerWithNormalization(targetTrackId, 0L, audioData.loudnessDb) {
+                        audioPlayer.playFromFile(resolvedFile)
+                    }
                 } else {
                     currentPlayingFilePath = null
-                    audioPlayer.playFromBytes(audioData.result)
+                    startPlayerWithNormalization(targetTrackId, 0L, audioData.loudnessDb) {
+                        audioPlayer.playFromBytes(audioData.result)
+                    }
                 }
 
                 isPlaying = true
@@ -1235,10 +1314,14 @@ class PlaybackManager(
                     val filePath = audioWriter.save(currentId, cleanTitle, cleanArtist, selectedQuality, audioData, coverUri)
                     onTrackSavedToDisk?.invoke()
                     currentPlayingFilePath = filePath
-                    audioPlayer.playFromFile(filePath, 0L)
+                    startPlayerWithNormalization(currentId, 0L, audioData.loudnessDb) {
+                        audioPlayer.playFromFile(filePath, 0L)
+                    }
                 } else {
                     currentPlayingFilePath = null
-                    audioPlayer.playFromBytes(audioData.result, 0L)
+                    startPlayerWithNormalization(currentId, 0L, audioData.loudnessDb) {
+                        audioPlayer.playFromBytes(audioData.result, 0L)
+                    }
                 }
 
                 isPlaying = true

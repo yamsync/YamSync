@@ -206,6 +206,7 @@ internal class DefaultYouTubeExtractor(
                         title = details.title,
                         durationMs = details.durationMs,
                         streams = updatedStreams,
+                        loudnessDb = details.loudnessDb,
                     ),
                     bestStream = selected.verified,
                 )

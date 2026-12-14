@@ -963,6 +963,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val playerCrossfadeSeconds: Int get() = playbackManager.crossfadeSeconds
     fun changeCrossfade(seconds: Int) = playbackManager.changeCrossfade(seconds)
 
+    val isVolumeNormalizationEnabled: Boolean get() = playbackManager.isVolumeNormalizationEnabled
+    fun toggleVolumeNormalization(enabled: Boolean) = playbackManager.toggleVolumeNormalization(enabled)
+
     val playerTrackId: String? get() = playbackManager.trackId
     internal val playerTrackArtists by derivedStateOf {
         val id = playerTrackId

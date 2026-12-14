@@ -117,13 +117,15 @@ data class TrackInfo(
     val artists: List<TrackArtistInfo> = emptyList(),
     val coverUri: String? = null,
     val albums: List<FullAlbumInfo> = emptyList(),
+    val r128: TrackR128Info? = null,
 ) {
     fun toFullTrackInfo(): FullTrackInfo = FullTrackInfo(
         id = id,
         title = title,
         durationMs = durationMs,
         artists = artists.map { FullArtistInfo(id = it.id, name = it.name) },
-        coverUri = coverUri
+        coverUri = coverUri,
+        r128 = r128,
     )
 }
 
@@ -165,7 +167,8 @@ data class FullTrackInfo(
     val durationMs: Long = 0,
     val artists: List<FullArtistInfo> = emptyList(),
     val albums: List<FullAlbumInfo> = emptyList(),
-    val coverUri: String? = null
+    val coverUri: String? = null,
+    val r128: TrackR128Info? = null,
 )
 
 fun isLocalTrackId(id: String?): Boolean {
@@ -191,6 +194,7 @@ fun FullTrackInfo.toTrackInfo(): TrackInfo = TrackInfo(
     artists = artists.map { TrackArtistInfo(id = it.id, name = it.name) },
     coverUri = coverUri,
     albums = albums,
+    r128 = r128,
 )
 
 @Serializable
@@ -440,6 +444,7 @@ data class TrackStreamMeta(
     val aesKey: ByteArray,
     val codec: String,
     val bitrate: Int?,
-    val totalSizeBytes: Long
+    val totalSizeBytes: Long,
+    val loudnessDb: Double? = null
 )
 

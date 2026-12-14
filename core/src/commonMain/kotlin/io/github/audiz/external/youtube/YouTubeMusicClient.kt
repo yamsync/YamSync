@@ -75,6 +75,7 @@ class YouTubeMusicClient(
         val bytes: ByteArray,
         val codec: String,
         val bitrate: Int,
+        val loudnessDb: Double? = null,
     )
 
     private var cachedVisitorData: String? = null
@@ -923,6 +924,7 @@ class YouTubeMusicClient(
                 codec = cached.codec,
                 bitrate = cached.bitrate,
                 totalSizeBytes = cached.bytes.size.toLong(),
+                loudnessDb = cached.loudnessDb,
             )
         }
 
@@ -940,6 +942,7 @@ class YouTubeMusicClient(
                 bytes = hlsAudio.bytes,
                 codec = hlsAudio.codec.toCoreCodec(),
                 bitrate = hlsAudio.bitrateKbps ?: 128,
+                loudnessDb = stream.loudnessDb,
             )
             if (hlsAudioCache.size >= 4) {
                 val oldestKey = hlsAudioCache.keys.firstOrNull()
@@ -952,6 +955,7 @@ class YouTubeMusicClient(
                 codec = cached.codec,
                 bitrate = cached.bitrate,
                 totalSizeBytes = cached.bytes.size.toLong(),
+                loudnessDb = cached.loudnessDb,
             )
         }
 
@@ -962,18 +966,25 @@ class YouTubeMusicClient(
             codec = stream.codec.toCoreCodec(),
             bitrate = stream.bitrateKbps,
             totalSizeBytes = stream.contentLengthBytes,
+            loudnessDb = stream.loudnessDb,
         )
     }
 
     suspend fun downloadTrackAudio(videoId: String): DownloadedTrackAudio {
         hlsAudioCache[videoId]?.let { cached ->
-            return DownloadedTrackAudio(result = cached.bytes, type = cached.codec, bitrate = cached.bitrate)
+            return DownloadedTrackAudio(
+                result = cached.bytes,
+                type = cached.codec,
+                bitrate = cached.bitrate,
+                loudnessDb = cached.loudnessDb,
+            )
         }
         val downloaded = extractor.downloadAudio(videoId)
         return DownloadedTrackAudio(
             result = downloaded.bytes,
             type = downloaded.codec.toCoreCodec(),
             bitrate = downloaded.bitrateKbps,
+            loudnessDb = downloaded.stream.loudnessDb,
         )
     }
 

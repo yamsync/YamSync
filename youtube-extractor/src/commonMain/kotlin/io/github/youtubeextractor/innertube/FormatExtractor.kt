@@ -9,6 +9,7 @@ import io.github.youtubeextractor.jsc.JsChallengeSolver
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.longOrNull
 internal data class ParsedVideoDetails(
     val title: String?,
     val durationMs: Long,
+    val loudnessDb: Double? = null,
 )
 
 internal class FormatExtractor(
@@ -40,7 +42,18 @@ internal class FormatExtractor(
         val details = playerResponse["videoDetails"]?.jsonObject
         val title = details?.get("title")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         val durationSec = details?.get("lengthSeconds")?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
-        return ParsedVideoDetails(title = title, durationMs = durationSec * 1000L)
+        val loudnessDb = extractLoudnessDb(playerResponse)
+        return ParsedVideoDetails(title = title, durationMs = durationSec * 1000L, loudnessDb = loudnessDb)
+    }
+
+    private fun extractLoudnessDb(playerResponse: JsonObject): Double? {
+        val audioConfig = playerResponse["playerConfig"]?.jsonObject
+            ?.get("audioConfig")?.jsonObject
+            ?: return null
+        val raw = audioConfig["loudnessDb"]?.jsonPrimitive?.doubleOrNull
+            ?: audioConfig["perceptualLoudnessDb"]?.jsonPrimitive?.doubleOrNull
+            ?: return null
+        return raw.takeIf { it.isFinite() }
     }
 
     suspend fun extractAudioStreams(
@@ -103,6 +116,8 @@ internal class FormatExtractor(
             ChallengeSolveResult(emptyMap(), emptyMap())
         }
 
+        val loudnessDb = extractLoudnessDb(playerResponse)
+
         return candidates.mapNotNull { candidate ->
             var finalUrl = candidate.baseUrl
             if (candidate.sChallenge != null) {
@@ -139,6 +154,7 @@ internal class FormatExtractor(
                 protocol = candidate.protocol,
                 clientName = profile.id,
                 poTokenApplied = !poToken.isNullOrBlank(),
+                loudnessDb = loudnessDb,
             )
         }
     }

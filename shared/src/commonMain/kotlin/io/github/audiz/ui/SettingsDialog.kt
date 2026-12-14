@@ -57,6 +57,7 @@ data class SettingsState(
     val storageStatusMessage: String? = null,
     val uiMode: String = "mobile",
     val crossfadeSeconds: Int = 3,
+    val isVolumeNormalizationEnabled: Boolean = true,
     val isUiWatchdogActive: Boolean = false,
     val hasPlusSubscription: Boolean? = null,
     val aiFilterMode: AiFilterMode = AiFilterMode.LABELS,
@@ -101,6 +102,7 @@ data class SettingsActions(
     val onOpenLogs: (() -> Unit)? = null,
     val onSaveUiMode: (String) -> Unit = {},
     val onSaveCrossfade: (Int) -> Unit = {},
+    val onToggleVolumeNormalization: (Boolean) -> Unit = {},
     val onToggleUiWatchdog: (Boolean) -> Unit = {},
     val onRefreshPlusSubscription: () -> Unit = {},
     val onProjectOpened: () -> Unit = {},
@@ -262,7 +264,7 @@ private enum class SettingsSection(
     val icon: ImageVector,
     val blocks: List<SettingsBlock>
 ) {
-    Sound("Звук", Icons.Filled.GraphicEq, listOf(SettingsBlock.Crossfade, SettingsBlock.Equalizer)),
+    Sound("Звук", Icons.Filled.GraphicEq, listOf(SettingsBlock.VolumeNormalization, SettingsBlock.Crossfade, SettingsBlock.Equalizer)),
     Downloads(
         "Загрузки", Icons.Filled.Download,
         listOf(SettingsBlock.DownloadQuality, SettingsBlock.RecordToDisk, SettingsBlock.DownloadFolder, SettingsBlock.Storage)
@@ -291,7 +293,11 @@ private enum class SettingsSection(
     Support("Поддержать проект", Icons.Filled.FavoriteBorder, listOf(SettingsBlock.Support));
 
     fun summary(state: SettingsState): String? = when (this) {
-        Sound -> if (state.crossfadeSeconds == 0) "Переход выключен" else "Переход: ${state.crossfadeSeconds} сек"
+        Sound -> {
+            val crossfade = if (state.crossfadeSeconds == 0) "Стык" else "Переход ${state.crossfadeSeconds}с"
+            val norm = if (state.isVolumeNormalizationEnabled) "Выравнивание вкл" else "Выравнивание выкл"
+            "$norm · $crossfade"
+        }
         Downloads -> if (state.selectedQuality == "1") "Оптимальное качество" else "Максимальное качество"
         Appearance -> {
             val theme = when (state.appTheme) {

@@ -22,6 +22,7 @@ data class AudioStream(
     val protocol: StreamProtocol,
     val clientName: String,
     val poTokenApplied: Boolean = false,
+    val loudnessDb: Double? = null,
 )
 
 data class ExtractedVideo(
@@ -29,6 +30,7 @@ data class ExtractedVideo(
     val title: String?,
     val durationMs: Long,
     val streams: List<AudioStream>,
+    val loudnessDb: Double? = null,
 )
 
 data class DownloadedAudio(

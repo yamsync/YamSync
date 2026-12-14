@@ -62,6 +62,11 @@ class FormatExtractorTest {
                 "title": "Test Track",
                 "lengthSeconds": "215"
               },
+              "playerConfig": {
+                "audioConfig": {
+                  "loudnessDb": 4.25
+                }
+              },
               "streamingData": {
                 "adaptiveFormats": [
                   {
@@ -94,6 +99,7 @@ class FormatExtractorTest {
         val details = extractor.extractVideoDetails(root)
         assertEquals("Test Track", details.title)
         assertEquals(215_000L, details.durationMs)
+        assertEquals(4.25, details.loudnessDb)
 
         val streams = extractor.extractAudioStreams(
             playerResponse = root,
@@ -113,6 +119,7 @@ class FormatExtractorTest {
         assertEquals("SOLVED_nRaw1", UrlQueryUtils.extractQueryParam(aac.url, "n"))
         assertEquals("TEST_POT", UrlQueryUtils.extractQueryParam(aac.url, "pot"))
         assertTrue(aac.poTokenApplied)
+        assertEquals(4.25, aac.loudnessDb)
 
         val opus = streams.first { it.itag == 251 }
         assertEquals(AudioCodec.OPUS, opus.codec)

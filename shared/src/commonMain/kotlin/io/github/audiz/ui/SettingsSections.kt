@@ -51,6 +51,7 @@ import kotlin.math.roundToInt
 internal enum class SettingsBlock {
     RecordToDisk,
     Equalizer,
+    VolumeNormalization,
     Crossfade,
     DownloadQuality,
     Theme,
@@ -77,6 +78,7 @@ internal enum class SettingsBlock {
         when (this) {
             RecordToDisk -> RecordToDiskSettings(state, actions)
             Equalizer -> EqualizerSettings(actions)
+            VolumeNormalization -> VolumeNormalizationSettings(state, actions)
             Crossfade -> CrossfadeSettings(state, actions)
             DownloadQuality -> DownloadQualitySettings(state, actions)
             Theme -> ThemeSettings(state, actions)
@@ -215,6 +217,32 @@ private fun EqualizerSettings(actions: SettingsActions) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun VolumeNormalizationSettings(state: SettingsState, actions: SettingsActions) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = "Выравнивание громкости",
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Text(
+                text = "Приглушает слишком громкие треки YouTube и Яндекс Музыки к единому уровню (−14 LUFS) без искажений.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = state.isVolumeNormalizationEnabled,
+            onCheckedChange = { actions.onToggleVolumeNormalization(it) },
+            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+        )
     }
 }
 
