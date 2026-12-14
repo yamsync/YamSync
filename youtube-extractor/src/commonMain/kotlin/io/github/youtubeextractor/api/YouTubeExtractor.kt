@@ -244,14 +244,24 @@ internal class DefaultYouTubeExtractor(
             return SelectedPair(first, first)
         }
 
+        var httpsForbiddenForProfile = false
         for (candidate in ranked) {
             if (candidate.protocol == StreamProtocol.HTTPS) {
-                val size = streamDownloader.probeHttpsStreamSize(candidate)
-                if (size != null && size > 0L) {
-                    return SelectedPair(
-                        original = candidate,
-                        verified = candidate.copy(contentLengthBytes = size),
-                    )
+                if (httpsForbiddenForProfile) continue
+                when (val probe = streamDownloader.probeHttpsStream(candidate)) {
+                    is YouTubeStreamDownloader.ProbeResult.Ready -> {
+                        if (probe.contentLengthBytes > 0L) {
+                            return SelectedPair(
+                                original = candidate,
+                                verified = candidate.copy(contentLengthBytes = probe.contentLengthBytes),
+                            )
+                        }
+                    }
+                    YouTubeStreamDownloader.ProbeResult.Forbidden -> {
+                        // Если первый HTTPS-формат профиля вернул 403, остальные adaptive-форматы того же ответа тоже заблокированы.
+                        httpsForbiddenForProfile = true
+                    }
+                    YouTubeStreamDownloader.ProbeResult.Failed -> Unit
                 }
             } else {
                 val ok = runCatching {

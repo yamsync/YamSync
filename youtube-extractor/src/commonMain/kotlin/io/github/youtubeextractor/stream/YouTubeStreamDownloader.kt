@@ -26,33 +26,51 @@ internal class YouTubeStreamDownloader(
     private val getHttpClient: () -> HttpClient,
     private val logger: YouTubeLogger? = null,
 ) {
-    suspend fun probeHttpsStreamSize(stream: AudioStream): Long? {
+    sealed interface ProbeResult {
+        data class Ready(val contentLengthBytes: Long) : ProbeResult
+        data object Forbidden : ProbeResult
+        data object Failed : ProbeResult
+    }
+
+    suspend fun probeHttpsStream(stream: AudioStream): ProbeResult {
         val probeUrl = UrlQueryUtils.upsertQueryParam(stream.url, "range", "0-0")
         val response = getHttpClient().get(probeUrl) {
             header(HttpHeaders.UserAgent, stream.userAgent)
         }
-        if (response.status == HttpStatusCode.Forbidden || response.status.value in 400..499) {
+        if (response.status == HttpStatusCode.Forbidden) {
+            logger?.log(
+                YouTubeLogger.Level.WARN,
+                TAG,
+                "Проверка потока ${stream.clientName} (itag=${stream.itag}) вернула HTTP 403",
+            )
+            return ProbeResult.Forbidden
+        }
+        if (response.status.value in 400..499) {
             logger?.log(
                 YouTubeLogger.Level.WARN,
                 TAG,
                 "Проверка потока ${stream.clientName} (itag=${stream.itag}) вернула HTTP ${response.status.value}",
             )
-            return null
+            return ProbeResult.Failed
         }
         if (!response.status.isSuccess()) {
-            return null
+            return ProbeResult.Failed
         }
         if (stream.contentLengthBytes > 0L) {
-            return stream.contentLengthBytes
+            return ProbeResult.Ready(stream.contentLengthBytes)
         }
         val contentRange = response.headers[HttpHeaders.ContentRange]
         if (contentRange != null && '/' in contentRange) {
             contentRange.substringAfterLast('/').trim().toLongOrNull()
                 ?.takeIf { it > 0L }
-                ?.let { return it }
+                ?.let { return ProbeResult.Ready(it) }
         }
-        return response.headers[HttpHeaders.ContentLength]?.toLongOrNull()?.takeIf { it > 0L }
+        val length = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()?.takeIf { it > 0L }
+        return if (length != null) ProbeResult.Ready(length) else ProbeResult.Failed
     }
+
+    suspend fun probeHttpsStreamSize(stream: AudioStream): Long? =
+        (probeHttpsStream(stream) as? ProbeResult.Ready)?.contentLengthBytes
 
     suspend fun downloadRange(
         stream: AudioStream,
