@@ -213,4 +213,47 @@ class OurWaveEngineTest {
         assertTrue(snap.positiveAnchors.isEmpty())
         assertTrue("yt:seed2" in snap.rejectedSeedIds)
     }
+
+    @Test
+    fun calibrationAnchorsPrependFamiliarTracksInExploringAndStopInLocked() {
+        val seeds = listOf(
+            sampleTrack("liked:a::1", "Artist A", "Track 1"),
+            sampleTrack("yt:b2", "Artist B", "Track 2"),
+            sampleTrack("yt:c3", "Artist C", "Track 3"),
+            sampleTrack("yt:d4", "Artist D", "Track 4"),
+        )
+        val resolved = mapOf("liked:a::1" to "vidA1", "yt:b2" to "b2", "yt:c3" to "c3")
+
+        val discoverExploring = OurWaveRanker.buildCalibrationAnchors(
+            seedTracks = seeds,
+            resolvedVideoIdsBySeedId = resolved,
+            mode = OurWaveMode.DISCOVER,
+            sessionMood = OurWaveSessionSnapshot(phase = WaveMoodPhase.EXPLORING),
+            excludedNormalizedIds = emptySet(),
+            excludedTasteKeys = emptySet(),
+        )
+        assertEquals(2, discoverExploring.size)
+        assertEquals("yt:vidA1", discoverExploring[0].second.id)
+        assertEquals("yt:b2", discoverExploring[1].second.id)
+
+        val personalExploring = OurWaveRanker.buildCalibrationAnchors(
+            seedTracks = seeds,
+            resolvedVideoIdsBySeedId = resolved,
+            mode = OurWaveMode.PERSONAL,
+            sessionMood = OurWaveSessionSnapshot(phase = WaveMoodPhase.EXPLORING),
+            excludedNormalizedIds = emptySet(),
+            excludedTasteKeys = emptySet(),
+        )
+        assertEquals(3, personalExploring.size)
+
+        val discoverLocked = OurWaveRanker.buildCalibrationAnchors(
+            seedTracks = seeds,
+            resolvedVideoIdsBySeedId = resolved,
+            mode = OurWaveMode.DISCOVER,
+            sessionMood = OurWaveSessionSnapshot(phase = WaveMoodPhase.LOCKED),
+            excludedNormalizedIds = emptySet(),
+            excludedTasteKeys = emptySet(),
+        )
+        assertTrue(discoverLocked.isEmpty())
+    }
 }

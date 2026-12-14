@@ -322,6 +322,46 @@ internal object OurWaveRanker {
         val baseScore: Float,
     )
 
+    fun buildCalibrationAnchors(
+        seedTracks: List<FullTrackInfo>,
+        resolvedVideoIdsBySeedId: Map<String, String>,
+        mode: OurWaveMode,
+        sessionMood: OurWaveSessionSnapshot,
+        excludedNormalizedIds: Set<String>,
+        excludedTasteKeys: Set<String>,
+        isDisliked: (FullTrackInfo) -> Boolean = { false },
+    ): List<Pair<String, FullTrackInfo>> {
+        if (sessionMood.phase != WaveMoodPhase.EXPLORING) return emptyList()
+        val maxAnchors = when (mode) {
+            OurWaveMode.DISCOVER -> 2
+            OurWaveMode.PERSONAL -> 3
+            OurWaveMode.OFFLINE, OurWaveMode.TRACK -> return emptyList()
+        }
+        val result = ArrayList<Pair<String, FullTrackInfo>>(maxAnchors)
+        val usedArtists = HashSet<String>()
+        val usedIds = HashSet<String>()
+        for (seed in seedTracks) {
+            if (result.size >= maxAnchors) break
+            val resolvedVid = resolvedVideoIdsBySeedId[seed.id]
+            val playable = if (seed.id.startsWith("liked:")) {
+                if (resolvedVid.isNullOrBlank()) continue
+                seed.copy(id = "yt:$resolvedVid")
+            } else {
+                seed
+            }
+            val normId = normalizeCanonicalTrackId(playable.id)
+            if (normId.isBlank() || normId in excludedNormalizedIds || !usedIds.add(normId)) continue
+            val keys = trackTasteKeys(playable)
+            if (keys.any { it in excludedTasteKeys }) continue
+            if (isDisliked(playable)) continue
+            val primaryArtist = normalizeTrackTastePart(playable.artists.firstOrNull()?.name.orEmpty())
+            if (primaryArtist.isNotEmpty() && !usedArtists.add(primaryArtist)) continue
+            val originSeedKey = resolvedVid?.let { "yt:$it" } ?: normId
+            result.add(originSeedKey to playable)
+        }
+        return result
+    }
+
     fun trackTasteKeys(track: FullTrackInfo): List<String> {
         val artists = track.artists.map { it.name }
         return buildTrackTasteLookupKeys(artists.joinToString(", "), track.title, artists, track.version)
@@ -451,10 +491,26 @@ class OurWaveEngine internal constructor(
             }
         }
 
-        val onlineCandidates = collectYouTubeRadioCandidates(seedTracks)
+        val radioResult = collectYouTubeRadioCandidates(seedTracks)
+        val calibrationAnchors = OurWaveRanker.buildCalibrationAnchors(
+            seedTracks = seedTracks,
+            resolvedVideoIdsBySeedId = radioResult.resolvedVideoIdsBySeedId,
+            mode = mode,
+            sessionMood = sessionMood,
+            excludedNormalizedIds = excludedNormalized,
+            excludedTasteKeys = excludedTasteKeys,
+            isDisliked = isTrackDisliked,
+        )
         val combinedPool = LinkedHashMap<String, FullTrackInfo>()
         val originByTrackId = HashMap<String, String>()
         val seenIds = HashSet<String>()
+
+        for ((originSeed, anchor) in calibrationAnchors) {
+            val normId = normalizeCanonicalTrackId(anchor.id)
+            excludedNormalized.add(normId)
+            excludedTasteKeys.addAll(OurWaveRanker.trackTasteKeys(anchor))
+            originByTrackId[normId] = originSeed
+        }
 
         fun addCandidate(track: FullTrackInfo, originSeed: String? = null) {
             val normId = normalizeCanonicalTrackId(track.id)
@@ -468,7 +524,7 @@ class OurWaveEngine internal constructor(
             }
         }
 
-        for ((originSeed, candidate) in onlineCandidates) {
+        for ((originSeed, candidate) in radioResult.candidates) {
             addCandidate(candidate, originSeed = originSeed)
         }
 
@@ -495,34 +551,47 @@ class OurWaveEngine internal constructor(
             }
         }
 
+        val anchorTracks = calibrationAnchors.map { it.second }
+        val tailLimit = (batchSize - anchorTracks.size).coerceAtLeast(0)
         val filtered = filterCandidates(combinedPool.values.toList(), excludedNormalized, excludedTasteKeys)
-        val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
-        val ranked = OurWaveRanker.rankAndDiversify(
+        val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name } +
+            anchorTracks.mapNotNull { it.artists.firstOrNull()?.name }
+        val tailRanked = OurWaveRanker.rankAndDiversify(
             candidates = filtered,
             profile = profile,
             mode = mode,
-            limit = batchSize,
+            limit = tailLimit,
             recentArtistNames = recentArtists,
             sessionMood = sessionMood,
             originSeedsByTrackId = originByTrackId,
         )
+        val finalTracks = anchorTracks + tailRanked
         val rankedOrigins = buildMap {
-            for (track in ranked) {
+            for (track in finalTracks) {
                 val normId = normalizeCanonicalTrackId(track.id)
                 originByTrackId[normId]?.let { put(normId, it) }
             }
         }
-        return OurWaveBatchResult(tracks = ranked, trackOriginSeeds = rankedOrigins)
+        return OurWaveBatchResult(tracks = finalTracks, trackOriginSeeds = rankedOrigins)
     }
 
-    private suspend fun collectYouTubeRadioCandidates(seedTracks: List<FullTrackInfo>): List<Pair<String, FullTrackInfo>> {
+    private data class RadioCollectionResult(
+        val candidates: List<Pair<String, FullTrackInfo>>,
+        val resolvedVideoIdsBySeedId: Map<String, String>,
+    )
+
+    private suspend fun collectYouTubeRadioCandidates(seedTracks: List<FullTrackInfo>): RadioCollectionResult {
         val resolvedVideoIds = mutableListOf<String>()
+        val resolvedBySeedId = LinkedHashMap<String, String>()
         val seenSeeds = HashSet<String>()
 
         for (seed in seedTracks) {
             val vid = resolveSeedVideoId(seed)
-            if (vid != null && seenSeeds.add(vid)) {
-                resolvedVideoIds.add(vid)
+            if (vid != null) {
+                resolvedBySeedId[seed.id] = vid
+                if (seenSeeds.add(vid)) {
+                    resolvedVideoIds.add(vid)
+                }
             }
         }
 
@@ -539,9 +608,9 @@ class OurWaveEngine internal constructor(
             coldStartTrack?.let { extractYouTubeVideoId(it.id) }?.let { resolvedVideoIds.add(it) }
         }
 
-        if (resolvedVideoIds.isEmpty()) return emptyList()
+        if (resolvedVideoIds.isEmpty()) return RadioCollectionResult(emptyList(), resolvedBySeedId)
 
-        return coroutineScope {
+        val candidates = coroutineScope {
             resolvedVideoIds.map { vid ->
                 val seedKey = "yt:$vid"
                 async(DispatcherIO) {
@@ -556,6 +625,7 @@ class OurWaveEngine internal constructor(
                 }
             }.flatMap { it.await() }
         }
+        return RadioCollectionResult(candidates = candidates, resolvedVideoIdsBySeedId = resolvedBySeedId)
     }
 
     private suspend fun resolveSeedVideoId(seed: FullTrackInfo): String? {
