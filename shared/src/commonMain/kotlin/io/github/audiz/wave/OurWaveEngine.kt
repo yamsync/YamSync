@@ -521,37 +521,17 @@ class OurWaveEngine internal constructor(
         }
 
         if (mode == OurWaveMode.OFFLINE) {
-            val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst()
-            val enrichedDownloaded = OfflineWaveMetadataTools.enrichLocalTracksMetadata(
-                tracks = downloaded,
+            return generateOfflineBatch(
+                downloaded = downloaded,
                 likes = likes,
-                historyTracks = historyTracks,
-            )
-            val playlistEdges = OfflineWaveMetadataTools.buildPlaylistCoOccurrenceEdges(
-                playlists = getLocalPlaylists(),
-                downloadedTracks = enrichedDownloaded,
-            )
-            val historyEdges = OfflineWaveMetadataTools.buildHistoryCoListeningEdges(
-                pairs = recentPlaybackHistory.coListenedArtistPairs(),
-            )
-            val combinedGraph = (artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY)
-                .mergedWith(playlistEdges)
-                .mergedWith(historyEdges)
-            val lastPlayedAt = recentPlaybackHistory.lastPlayedAtByTasteKey()
-            val filtered = filterCandidates(enrichedDownloaded, excludedNormalized, excludedTasteKeys)
-            val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
-            val ranked = OurWaveRanker.rankAndDiversify(
-                candidates = filtered,
                 profile = profile,
-                mode = mode,
-                limit = batchSize,
-                recentArtistNames = recentArtists,
+                excludedNormalized = excludedNormalized,
+                excludedTasteKeys = excludedTasteKeys,
+                recentPastTracks = recentPastTracks,
                 sessionMood = sessionMood,
-                similarityGraph = combinedGraph,
-                lastPlayedAtByTasteKey = lastPlayedAt,
-                nowMs = now,
+                batchSize = batchSize,
+                now = now,
             )
-            return OurWaveBatchResult(tracks = ranked)
         }
 
         val seedTracks = when (mode) {
@@ -612,6 +592,19 @@ class OurWaveEngine internal constructor(
             AppLogger.w(TAG, "YouTube недоступен — пропускаем YouTube Radio и используем офлайн-фоллбэк")
             RadioCollectionResult(emptyList(), emptyMap())
         }
+        if (radioResult.candidates.isEmpty() && downloaded.isNotEmpty()) {
+            return generateOfflineBatch(
+                downloaded = downloaded,
+                likes = likes,
+                profile = profile,
+                excludedNormalized = excludedNormalized,
+                excludedTasteKeys = excludedTasteKeys,
+                recentPastTracks = recentPastTracks,
+                sessionMood = sessionMood,
+                batchSize = batchSize,
+                now = now,
+            )
+        }
         recordRadioSimilarityEdges(seedTracks, radioResult)
         val calibrationAnchors = if (allowCalibrationAnchor) {
             OurWaveRanker.buildCalibrationAnchors(
@@ -653,7 +646,7 @@ class OurWaveEngine internal constructor(
             addCandidate(candidate, originSeed = originSeed)
         }
 
-        if (mode == OurWaveMode.PERSONAL) {
+        if (mode == OurWaveMode.PERSONAL && radioResult.candidates.isNotEmpty()) {
             val familiarLimit = if (calibrationAnchors.isNotEmpty()) 2 else 3
             val radioArtists = radioResult.candidates
                 .mapNotNull { (_, track) -> track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
@@ -721,6 +714,50 @@ class OurWaveEngine internal constructor(
             }
         }
         return OurWaveBatchResult(tracks = finalTracks, trackOriginSeeds = rankedOrigins)
+    }
+
+    private fun generateOfflineBatch(
+        downloaded: List<FullTrackInfo>,
+        likes: List<LikedTrackEntry>,
+        profile: OurWaveTasteProfile,
+        excludedNormalized: Set<String>,
+        excludedTasteKeys: Set<String>,
+        recentPastTracks: List<FullTrackInfo>,
+        sessionMood: OurWaveSessionSnapshot,
+        batchSize: Int,
+        now: Long,
+    ): OurWaveBatchResult {
+        val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst()
+        val enrichedDownloaded = OfflineWaveMetadataTools.enrichLocalTracksMetadata(
+            tracks = downloaded,
+            likes = likes,
+            historyTracks = historyTracks,
+        )
+        val playlistEdges = OfflineWaveMetadataTools.buildPlaylistCoOccurrenceEdges(
+            playlists = getLocalPlaylists(),
+            downloadedTracks = enrichedDownloaded,
+        )
+        val historyEdges = OfflineWaveMetadataTools.buildHistoryCoListeningEdges(
+            pairs = recentPlaybackHistory.coListenedArtistPairs(),
+        )
+        val combinedGraph = (artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY)
+            .mergedWith(playlistEdges)
+            .mergedWith(historyEdges)
+        val lastPlayedAt = recentPlaybackHistory.lastPlayedAtByTasteKey()
+        val filtered = filterCandidates(enrichedDownloaded, excludedNormalized, excludedTasteKeys)
+        val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
+        val ranked = OurWaveRanker.rankAndDiversify(
+            candidates = filtered,
+            profile = profile,
+            mode = OurWaveMode.OFFLINE,
+            limit = batchSize,
+            recentArtistNames = recentArtists,
+            sessionMood = sessionMood,
+            similarityGraph = combinedGraph,
+            lastPlayedAtByTasteKey = lastPlayedAt,
+            nowMs = now,
+        )
+        return OurWaveBatchResult(tracks = ranked)
     }
 
     private data class RadioCollectionResult(

@@ -868,7 +868,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 ?: playerCoverUri?.takeIf { it.isNotBlank() }
             val playbackOrigin = when {
                 !waveManager.isWaveMode -> io.github.audiz.player.PlaybackHistoryOrigin.USER
-                io.github.audiz.wave.OurWaveSeeds.modeForSeeds(waveManager.currentWaveSeeds) == io.github.audiz.wave.OurWaveMode.OFFLINE ->
+                isLocalTrackId(trackId) ||
+                    io.github.audiz.wave.OurWaveSeeds.modeForSeeds(waveManager.currentWaveSeeds) == io.github.audiz.wave.OurWaveMode.OFFLINE ->
                     io.github.audiz.player.PlaybackHistoryOrigin.OFFLINE_WAVE
                 else -> io.github.audiz.player.PlaybackHistoryOrigin.ONLINE_WAVE
             }
