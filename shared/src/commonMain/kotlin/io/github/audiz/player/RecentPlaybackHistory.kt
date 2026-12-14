@@ -260,10 +260,11 @@ internal class RecentPlaybackHistory(
         val scores = HashMap<String, Float>()
         for (entry in snapshot) {
             if (entry.artist.isBlank()) continue
+            val skipCutoffMs = minOf(60_000L, (entry.durationMs * 0.35).toLong().coerceAtLeast(15_000L))
             val isEarlySkip = !entry.completed &&
                 entry.durationMs > 45_000L &&
                 (
-                    entry.listenedMs in 1L..20_000L ||
+                    entry.listenedMs in 1L..skipCutoffMs ||
                         (entry.listenedMs == 0L && entry.playedAt > 0L && currentNowMs - entry.playedAt >= DUPLICATE_WINDOW_MS)
                     )
             val delta = when {

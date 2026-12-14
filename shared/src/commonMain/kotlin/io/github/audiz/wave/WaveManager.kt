@@ -57,6 +57,7 @@ class WaveManager(
     private val ourWaveEngineProvider: (() -> OurWaveEngine)? = null,
 ) : WavePlaybackBridge {
     private val ourWaveEngine: OurWaveEngine? by lazy { ourWaveEngineProvider?.invoke() }
+    private val ourWaveSessionMood = OurWaveSessionMood()
     private var playbackManager: PlaybackManager? = null
 
     fun attachPlayback(playback: PlaybackManager) {
@@ -734,16 +735,20 @@ class WaveManager(
         }
 
         replenishmentJob?.cancel()
+        ourWaveSessionMood.reset()
         replenishmentJob = scope.launch {
             isWaveLoading = true
             try {
                 val resolvedAnchor = ourWaveAnchorTrack ?: restoredTrack
-                val generated = engine.generateBatch(
+                val result = engine.generateBatchWithMeta(
                     seeds = seeds,
                     anchorTrack = resolvedAnchor,
                     excludedIds = emptySet(),
                     recentPastTracks = wavePastTracks.toList(),
+                    sessionMood = ourWaveSessionMood.snapshot(),
                 )
+                val generated = result.tracks
+                ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
                 if (generated.isEmpty() && restoredTrack == null) {
                     val mode = OurWaveSeeds.modeForSeeds(seeds)
                     val msg = if (mode == OurWaveMode.OFFLINE) {
@@ -798,13 +803,16 @@ class WaveManager(
                     finishedTrack?.let { add(it.id) }
                     add(currentPlayingTrack.id)
                 }
-                val batch = engine.generateBatch(
+                val result = engine.generateBatchWithMeta(
                     seeds = seeds,
                     anchorTrack = ourWaveAnchorTrack ?: currentPlayingTrack,
                     excludedIds = excluded,
                     recentPastTracks = wavePastTracks.toList() + listOfNotNull(finishedTrack, currentPlayingTrack),
+                    sessionMood = ourWaveSessionMood.snapshot(),
                     batchSize = 14,
                 )
+                val batch = result.tracks
+                ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
                 if (batch.isNotEmpty()) {
                     val existing = waveTracks.mapTo(HashSet()) { it.id }
                     val unique = batch.filter { it.id !in existing }
@@ -816,6 +824,83 @@ class WaveManager(
             } catch (e: Throwable) {
                 AppLogger.w("WaveManager", "Ошибка фонового пополнения Нашей Волны: ${e.message}")
             }
+        }
+    }
+
+    private fun rebuildOurWaveTail(
+        triggerTrack: FullTrackInfo?,
+        currentPlayingTrack: FullTrackInfo,
+        reason: String?,
+    ) {
+        val engine = ourWaveEngine ?: return
+        val seeds = currentWaveSeeds
+        if (!OurWaveSeeds.isOurWaveSeeds(seeds)) return
+        replenishmentJob?.cancel()
+        replenishmentJob = scope.launch {
+            try {
+                val playedSoFar = waveTracks.take((waveCurrentIndex + 1).coerceAtMost(waveTracks.size))
+                val excluded = buildSet {
+                    addAll(playedSoFar.map { it.id })
+                    addAll(wavePastTracks.map { it.id })
+                    triggerTrack?.let { add(it.id) }
+                    add(currentPlayingTrack.id)
+                }
+                val result = engine.generateBatchWithMeta(
+                    seeds = seeds,
+                    anchorTrack = ourWaveAnchorTrack ?: currentPlayingTrack,
+                    excludedIds = excluded,
+                    recentPastTracks = wavePastTracks.toList() + listOfNotNull(triggerTrack, currentPlayingTrack),
+                    sessionMood = ourWaveSessionMood.snapshot(),
+                    batchSize = 16,
+                )
+                if (!isWaveMode || currentWaveSeeds != seeds) return@launch
+                ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
+                if (result.tracks.isNotEmpty()) {
+                    val keepCount = (waveCurrentIndex + 1).coerceIn(0, waveTracks.size)
+                    val keptIds = waveTracks.take(keepCount).mapTo(HashSet()) { it.id }
+                    val freshTail = result.tracks.filter { it.id !in keptIds }
+                    if (freshTail.isNotEmpty()) {
+                        while (waveTracks.size > keepCount) {
+                            waveTracks.removeAt(waveTracks.lastIndex)
+                        }
+                        waveTracks.addAll(freshTail)
+                        playbackManager?.onQueueUpdated()
+                        AppLogger.i(
+                            "WaveManager",
+                            "🌊 Наша Волна: хвост обновлён (${freshTail.size} треков, фаза=${ourWaveSessionMood.phase}${reason?.let { ", $it" }.orEmpty()})"
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.w("WaveManager", "Ошибка пересборки хвоста Нашей Волны: ${e.message}")
+            }
+        }
+    }
+
+    private fun dropOriginSeedFromTail(originSeedId: String) {
+        val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
+        if (start >= waveTracks.size) return
+        var removed = 0
+        for (i in waveTracks.lastIndex downTo start) {
+            if (ourWaveSessionMood.originSeedFor(waveTracks[i].id) == originSeedId) {
+                waveTracks.removeAt(i)
+                removed++
+            }
+        }
+        if (removed > 0) {
+            playbackManager?.onQueueUpdated()
+            AppLogger.d("WaveManager", "🌊 Наша Волна: из хвоста убрано $removed треков кластера $originSeedId")
+        }
+    }
+
+    fun onOurWaveTrackLiked(track: FullTrackInfo) {
+        if (!isWaveMode || !isOurWaveActive) return
+        val action = ourWaveSessionMood.onTrackLiked(track)
+        if (action.shouldRebuildTail) {
+            val current = currentWaveTrack ?: track
+            rebuildOurWaveTail(track, current, action.reason)
         }
     }
 
@@ -835,12 +920,15 @@ class WaveManager(
                     lastFinishedTrack?.let { add(it.id) }
                     addAll(wavePastTracks.map { it.id })
                 }
-                val batch = engine.generateBatch(
+                val result = engine.generateBatchWithMeta(
                     seeds = seeds,
                     anchorTrack = ourWaveAnchorTrack ?: lastFinishedTrack,
                     excludedIds = excluded,
                     recentPastTracks = wavePastTracks.toList() + listOfNotNull(lastFinishedTrack),
+                    sessionMood = ourWaveSessionMood.snapshot(),
                 )
+                val batch = result.tracks
+                ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
                 waveTracks.clear()
                 waveTracks.addAll(batch)
                 waveCurrentIndex = 0
@@ -1093,6 +1181,8 @@ class WaveManager(
         val nextIndex = recommendedIndex(waveCurrentIndex + 1, currentWaveTrack?.id)
         if (nextIndex != null) {
             val oldTrack = currentWaveTrack
+            val oldListenedMs = playbackManager?.currentTrackListenedMs() ?: 0L
+            val oldDurationMs = oldTrack?.durationMs?.takeIf { it > 0L } ?: (playbackManager?.durationMs ?: 0L)
 
             if (oldTrack != null && wavePastTracks.lastOrNull()?.id != oldTrack.id) {
                 wavePastTracks.add(oldTrack)
@@ -1106,9 +1196,24 @@ class WaveManager(
             val nextTrack = waveTracks[waveCurrentIndex]
 
             if (isOurWaveActive) {
-                val remainingAhead = waveTracks.size - (waveCurrentIndex + 1)
-                if (remainingAhead <= 4) {
-                    replenishOurWaveAhead(oldTrack, nextTrack)
+                val moodAction = if (oldTrack != null) {
+                    ourWaveSessionMood.onTrackOutcome(
+                        track = oldTrack,
+                        listenedMs = oldListenedMs,
+                        durationMs = oldDurationMs,
+                        completed = false,
+                    )
+                } else {
+                    SessionMoodAction()
+                }
+                moodAction.dropOriginSeedId?.let(::dropOriginSeedFromTail)
+                if (moodAction.shouldRebuildTail) {
+                    rebuildOurWaveTail(oldTrack, nextTrack, moodAction.reason)
+                } else {
+                    val remainingAhead = waveTracks.size - (waveCurrentIndex + 1)
+                    if (remainingAhead <= 4) {
+                        replenishOurWaveAhead(oldTrack, nextTrack)
+                    }
                 }
                 return
             }
@@ -1328,9 +1433,23 @@ class WaveManager(
         if (nextIndex != null) {
             AppLogger.d("WaveManager", "🌊 Волна: трек доиграл. Переходим к следующему треку пачки ($nextIndex/${waveTracks.size})")
             playWaveTrack(nextIndex, TrackPlaySource.PLAY, crossfadeMs)
+            val nextTrack = waveTracks[waveCurrentIndex]
+            if (isOurWaveActive && current != null) {
+                val dur = current.durationMs.takeIf { it > 0L } ?: (playbackManager?.durationMs ?: 0L)
+                val moodAction = ourWaveSessionMood.onTrackOutcome(
+                    track = current,
+                    listenedMs = dur,
+                    durationMs = dur,
+                    completed = true,
+                )
+                if (moodAction.shouldRebuildTail) {
+                    rebuildOurWaveTail(current, nextTrack, moodAction.reason)
+                    return
+                }
+            }
             val remainingAhead = waveTracks.size - (waveCurrentIndex + 1)
             if (remainingAhead <= 4) {
-                replenishWaveAhead(current, waveTracks[waveCurrentIndex])
+                replenishWaveAhead(current, nextTrack)
             }
             return
         }

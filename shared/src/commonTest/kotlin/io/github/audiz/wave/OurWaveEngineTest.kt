@@ -158,4 +158,59 @@ class OurWaveEngineTest {
             assertTrue(favIndices[1] - favIndices[0] >= 6, "Между повторами артиста должно быть >= 6 треков: $favIndices")
         }
     }
+
+    @Test
+    fun listenClassificationUsesDurationAwareMinuteThreshold() {
+        // Обычный трек 3:30 (210 сек): скип на 55-й секунде -> не попал в настроение
+        assertEquals(
+            TrackListenVerdict.SKIP_NOT_IN_MOOD,
+            classifyTrackListen(listenedMs = 55_000L, durationMs = 210_000L, completed = false),
+        )
+        // Прослушано 1:35 (45%) -> нейтрально
+        assertEquals(
+            TrackListenVerdict.NEUTRAL,
+            classifyTrackListen(listenedMs = 95_000L, durationMs = 210_000L, completed = false),
+        )
+        // Прослушано 2:25 (69%) -> позитивный вайб
+        assertEquals(
+            TrackListenVerdict.POSITIVE_VIBE,
+            classifyTrackListen(listenedMs = 145_000L, durationMs = 210_000L, completed = false),
+        )
+        // Короткий трек 1:30 (90 сек): скип на 50-й секунде (55%) -> нейтрально, а не ранний скип
+        assertEquals(
+            TrackListenVerdict.NEUTRAL,
+            classifyTrackListen(listenedMs = 50_000L, durationMs = 90_000L, completed = false),
+        )
+    }
+
+    @Test
+    fun sessionMoodLocksOnPositiveTrackAndShiftsOnTwoConsecutiveMoodSkips() {
+        val mood = OurWaveSessionMood()
+        val t1 = sampleTrack("yt:a1", "Synth Artist", "Night Drive")
+        val t2 = sampleTrack("yt:b1", "Rock Artist", "Loud Riff")
+        val t3 = sampleTrack("yt:b2", "Rock Artist 2", "Second Riff")
+
+        mood.registerBatchOrigins(mapOf(t1.id to "yt:seed1", t2.id to "yt:seed2", t3.id to "yt:seed2"))
+        assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
+
+        // Дослушивание переводит в LOCKED и просит обновить хвост
+        val lockAction = mood.onTrackOutcome(t1, listenedMs = 180_000L, durationMs = 200_000L, completed = true)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertTrue(lockAction.shouldRebuildTail)
+        assertEquals(listOf(t1.id), mood.snapshot().positiveAnchors.map { it.id })
+
+        // Один скип на 50-й секунде не сбрасывает LOCKED
+        val firstSkip = mood.onTrackOutcome(t2, listenedMs = 50_000L, durationMs = 210_000L, completed = false)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertEquals(false, firstSkip.shouldRebuildTail)
+
+        // Второй скип подряд -> смена настроения, возврат в EXPLORING и пересборка хвоста
+        val secondSkip = mood.onTrackOutcome(t3, listenedMs = 30_000L, durationMs = 210_000L, completed = false)
+        assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
+        assertTrue(secondSkip.shouldRebuildTail)
+        assertEquals("yt:seed2", secondSkip.dropOriginSeedId)
+        val snap = mood.snapshot()
+        assertTrue(snap.positiveAnchors.isEmpty())
+        assertTrue("yt:seed2" in snap.rejectedSeedIds)
+    }
 }

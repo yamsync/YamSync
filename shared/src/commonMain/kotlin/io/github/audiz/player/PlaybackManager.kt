@@ -68,6 +68,16 @@ class PlaybackManager(
     private var lastListenTickMs: Long = 0L
     private var confirmedPlayDurationMs: Long = 0L
 
+    fun currentTrackListenedMs(): Long {
+        if (confirmedPlayTrackId == null) return positionMs
+        if (confirmedListenedMs > 0L) return confirmedListenedMs
+        return if (confirmedPlayStartedAtMs > 0L) {
+            (currentTimeMillis() - confirmedPlayStartedAtMs).coerceAtLeast(0L)
+        } else {
+            positionMs
+        }
+    }
+
     private fun flushPlaybackOutcome(completed: Boolean) {
         val finishedId = confirmedPlayTrackId ?: return
         confirmedPlayTrackId = null

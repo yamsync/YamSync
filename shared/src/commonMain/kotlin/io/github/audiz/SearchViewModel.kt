@@ -541,13 +541,20 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             )
         }
         playbackManager.systemMediaControls.updateLikedState(isCurrentTrackLiked)
+        if (isCurrentTrackLiked && actionTrack != null) {
+            waveManager.onOurWaveTrackLiked(actionTrack)
+        }
     }
 
     fun toggleLikeTrack(track: FullTrackInfo) {
         playlistManager.toggleLikeTrack(track)
+        val likedNow = playlistManager.isTrackLiked(track)
+        if (likedNow) {
+            waveManager.onOurWaveTrackLiked(track)
+        }
         val currentId = playerTrackId ?: currentWaveTrack?.id
         if (currentId != null && PlaybackQueueManager.isSameTrack(track, currentId)) {
-            playbackManager.systemMediaControls.updateLikedState(playlistManager.isTrackLiked(track))
+            playbackManager.systemMediaControls.updateLikedState(likedNow)
         }
     }
 

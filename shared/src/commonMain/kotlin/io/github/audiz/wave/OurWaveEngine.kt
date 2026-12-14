@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.random.Random
 
@@ -114,6 +115,10 @@ internal object OurWaveRanker {
         maxSeeds: Int = 5,
         nowMs: Long,
         avoidArtists: Set<String> = emptySet(),
+        preferredGenres: Set<String> = emptySet(),
+        avoidGenres: Set<String> = emptySet(),
+        avoidSeedIds: Set<String> = emptySet(),
+        preferDistinctGenres: Boolean = false,
         random: Random = Random.Default,
     ): List<FullTrackInfo> {
         val pool = if (likes.isNotEmpty()) {
@@ -121,21 +126,46 @@ internal object OurWaveRanker {
                 val ageDays = ((nowMs - entry.likedAt).coerceAtLeast(0L) / 86_400_000f)
                 val baseWeight = if (entry.likedAt > 0L) 1f / (1f + ageDays / 30f) else 0.5f
                 val primaryArtist = normalizeTrackTastePart(entry.artist.substringBefore(","))
-                val cooldownPenalty = if (primaryArtist.isNotEmpty() && primaryArtist in avoidArtists) -0.9f else 0f
-                entry to (baseWeight + cooldownPenalty + random.nextFloat() * 0.95f)
+                val genre = entry.genre?.let(::normalizeTrackTastePart).orEmpty()
+                val playback = entry.toPlaybackTrackInfo()
+                val normId = normalizeCanonicalTrackId(playback.id)
+                val ytSeed = entry.sourceIds[PROVIDER_YOUTUBE]?.let { "yt:$it" }
+                val artistPenalty = if (primaryArtist.isNotEmpty() && primaryArtist in avoidArtists) -0.9f else 0f
+                val seedPenalty = if (normId in avoidSeedIds || (ytSeed != null && ytSeed in avoidSeedIds)) -2.2f else 0f
+                val genreBoost = when {
+                    genre.isNotEmpty() && genre in preferredGenres -> 1.1f
+                    genre.isNotEmpty() && genre in avoidGenres -> -1.1f
+                    else -> 0f
+                }
+                playback to (baseWeight + artistPenalty + seedPenalty + genreBoost + random.nextFloat() * 0.95f)
             }
                 .sortedByDescending { it.second }
-                .map { it.first.toPlaybackTrackInfo() }
+                .map { it.first }
         } else {
             historyFallback.shuffled(random)
         }
 
         val chosen = mutableListOf<FullTrackInfo>()
         val usedArtists = HashSet<String>()
+        val usedGenres = HashSet<String>()
+        if (preferDistinctGenres) {
+            for (track in pool) {
+                if (chosen.size >= maxSeeds) break
+                val primaryArtist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
+                val genre = track.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart).orEmpty()
+                val artistOk = primaryArtist.isBlank() || primaryArtist !in usedArtists
+                val genreOk = genre.isBlank() || genre !in usedGenres
+                if (artistOk && genreOk) {
+                    if (primaryArtist.isNotBlank()) usedArtists.add(primaryArtist)
+                    if (genre.isNotBlank()) usedGenres.add(genre)
+                    chosen.add(track)
+                }
+            }
+        }
         for (track in pool) {
             if (chosen.size >= maxSeeds) break
             val primaryArtist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
-            if (primaryArtist.isBlank() || usedArtists.add(primaryArtist)) {
+            if (chosen.none { it.id == track.id } && (primaryArtist.isBlank() || usedArtists.add(primaryArtist))) {
                 chosen.add(track)
             }
         }
@@ -160,6 +190,8 @@ internal object OurWaveRanker {
         mode: OurWaveMode,
         limit: Int,
         recentArtistNames: List<String> = emptyList(),
+        sessionMood: OurWaveSessionSnapshot = OurWaveSessionSnapshot.EMPTY,
+        originSeedsByTrackId: Map<String, String> = emptyMap(),
         random: Random = Random.Default,
     ): List<FullTrackInfo> {
         if (candidates.isEmpty() || limit <= 0) return emptyList()
@@ -191,11 +223,10 @@ internal object OurWaveRanker {
                     else rawArtistScore * 1.2f
                 }
             }
-            val rawGenreScore = track.albums.firstOrNull()?.genre
-                ?.let(::normalizeTrackTastePart)
-                ?.let { profile.genreWeights[it] ?: 0f }
-                ?: 0f
+            val normGenre = track.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart).orEmpty()
+            val rawGenreScore = if (normGenre.isNotEmpty()) profile.genreWeights[normGenre] ?: 0f else 0f
             val genreContribution = if (rawGenreScore > 0f) ln(1.0 + rawGenreScore.toDouble()).toFloat() * 0.45f else 0f
+            val moodAdjustment = computeMoodAdjustment(track, normGenre, mode, sessionMood)
             val tasteKeys = trackTasteKeys(track)
             val isLiked = tasteKeys.any { it in profile.likedKeys }
             val modeAdjustment = when (mode) {
@@ -206,8 +237,9 @@ internal object OurWaveRanker {
             }
             val sessionCooldown = if (primaryArtist.isNotEmpty() && primaryArtist in sessionCooldownArtists) -1.8f else 0f
             val jitter = random.nextFloat() * 0.65f
-            val baseScore = artistContribution + genreContribution + modeAdjustment + sessionCooldown + jitter
-            Triple(track, primaryArtist, baseScore)
+            val baseScore = artistContribution + genreContribution + moodAdjustment + modeAdjustment + sessionCooldown + jitter
+            val originSeed = originSeedsByTrackId[normalizeCanonicalTrackId(track.id)]
+            RankedCandidate(track, primaryArtist, originSeed, baseScore)
         }.toMutableList()
 
         val selected = ArrayList<FullTrackInfo>(minOf(limit, scored.size))
@@ -217,6 +249,8 @@ internal object OurWaveRanker {
             if (norm.isNotEmpty()) recentWindow.addLast(norm)
         }
         val artistCountsInBatch = HashMap<String, Int>()
+        var lastOriginSeed: String? = null
+        val interleaveClusters = sessionMood.phase == WaveMoodPhase.EXPLORING && originSeedsByTrackId.isNotEmpty()
 
         while (selected.size < limit && scored.isNotEmpty()) {
             var bestStrictIdx = -1
@@ -225,17 +259,20 @@ internal object OurWaveRanker {
             var bestFallbackScore = Float.NEGATIVE_INFINITY
 
             for (i in scored.indices) {
-                val (_, artist, base) = scored[i]
+                val cand = scored[i]
+                val artist = cand.primaryArtist
                 val batchCount = if (artist.isEmpty()) 0 else artistCountsInBatch[artist] ?: 0
                 val recentOccurrences = if (artist.isEmpty()) 0 else recentWindow.count { it == artist }
                 val satisfiesStrict = artist.isEmpty() || (batchCount < maxPerArtistInBatch && recentOccurrences == 0)
+                val clusterBonus = if (interleaveClusters && cand.originSeed != null && cand.originSeed != lastOriginSeed) 0.55f else 0f
+                val effectiveBase = cand.baseScore + clusterBonus
 
-                if (satisfiesStrict && base > bestStrictScore) {
-                    bestStrictScore = base
+                if (satisfiesStrict && effectiveBase > bestStrictScore) {
+                    bestStrictScore = effectiveBase
                     bestStrictIdx = i
                 }
 
-                val fallbackScore = base - recentOccurrences * 8.0f - batchCount * 6.0f
+                val fallbackScore = effectiveBase - recentOccurrences * 8.0f - batchCount * 6.0f
                 if (fallbackScore > bestFallbackScore) {
                     bestFallbackScore = fallbackScore
                     bestFallbackIdx = i
@@ -243,16 +280,47 @@ internal object OurWaveRanker {
             }
 
             val chosenIdx = if (bestStrictIdx >= 0) bestStrictIdx else bestFallbackIdx
-            val (pickedTrack, pickedArtist, _) = scored.removeAt(chosenIdx)
-            selected.add(pickedTrack)
-            if (pickedArtist.isNotEmpty()) {
-                artistCountsInBatch[pickedArtist] = (artistCountsInBatch[pickedArtist] ?: 0) + 1
+            val picked = scored.removeAt(chosenIdx)
+            selected.add(picked.track)
+            lastOriginSeed = picked.originSeed
+            if (picked.primaryArtist.isNotEmpty()) {
+                artistCountsInBatch[picked.primaryArtist] = (artistCountsInBatch[picked.primaryArtist] ?: 0) + 1
                 if (recentWindow.size >= minArtistSpacing) recentWindow.removeFirst()
-                recentWindow.addLast(pickedArtist)
+                recentWindow.addLast(picked.primaryArtist)
             }
         }
         return selected
     }
+
+    private fun computeMoodAdjustment(
+        track: FullTrackInfo,
+        normGenre: String,
+        mode: OurWaveMode,
+        sessionMood: OurWaveSessionSnapshot,
+    ): Float {
+        var delta = 0f
+        if (normGenre.isNotEmpty()) {
+            if (sessionMood.phase == WaveMoodPhase.LOCKED && normGenre in sessionMood.lockedGenres) {
+                delta += if (mode == OurWaveMode.OFFLINE) 1.5f else 0.7f
+            } else if (normGenre in sessionMood.cooledGenres) {
+                delta -= if (mode == OurWaveMode.OFFLINE) 1.3f else 0.75f
+            }
+        }
+        if (mode == OurWaveMode.OFFLINE && sessionMood.phase == WaveMoodPhase.LOCKED && sessionMood.lockedYears.isNotEmpty()) {
+            val year = track.albums.firstOrNull()?.year?.takeIf { it > 1900 }
+            if (year != null && sessionMood.lockedYears.any { abs(it - year) <= 7 }) {
+                delta += 0.65f
+            }
+        }
+        return delta
+    }
+
+    private data class RankedCandidate(
+        val track: FullTrackInfo,
+        val primaryArtist: String,
+        val originSeed: String?,
+        val baseScore: Float,
+    )
 
     fun trackTasteKeys(track: FullTrackInfo): List<String> {
         val artists = track.artists.map { it.name }
@@ -261,6 +329,11 @@ internal object OurWaveRanker {
 
     private const val SESSION_COOLDOWN_WINDOW = 14
 }
+
+data class OurWaveBatchResult(
+    val tracks: List<FullTrackInfo>,
+    val trackOriginSeeds: Map<String, String> = emptyMap(),
+)
 
 class OurWaveEngine internal constructor(
     private val repository: MusicRepository,
@@ -277,8 +350,25 @@ class OurWaveEngine internal constructor(
         anchorTrack: FullTrackInfo? = null,
         excludedIds: Set<String> = emptySet(),
         recentPastTracks: List<FullTrackInfo> = emptyList(),
+        sessionMood: OurWaveSessionSnapshot = OurWaveSessionSnapshot.EMPTY,
         batchSize: Int = 18,
-    ): List<FullTrackInfo> {
+    ): List<FullTrackInfo> = generateBatchWithMeta(
+        seeds = seeds,
+        anchorTrack = anchorTrack,
+        excludedIds = excludedIds,
+        recentPastTracks = recentPastTracks,
+        sessionMood = sessionMood,
+        batchSize = batchSize,
+    ).tracks
+
+    suspend fun generateBatchWithMeta(
+        seeds: List<String>,
+        anchorTrack: FullTrackInfo? = null,
+        excludedIds: Set<String> = emptySet(),
+        recentPastTracks: List<FullTrackInfo> = emptyList(),
+        sessionMood: OurWaveSessionSnapshot = OurWaveSessionSnapshot.EMPTY,
+        batchSize: Int = 18,
+    ): OurWaveBatchResult {
         likedTracksStore.awaitLoaded()
         recentPlaybackHistory.awaitLoaded()
 
@@ -307,7 +397,15 @@ class OurWaveEngine internal constructor(
         if (mode == OurWaveMode.OFFLINE) {
             val filtered = filterCandidates(downloaded, excludedNormalized, excludedTasteKeys)
             val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
-            return OurWaveRanker.rankAndDiversify(filtered, profile, mode, batchSize, recentArtists)
+            val ranked = OurWaveRanker.rankAndDiversify(
+                candidates = filtered,
+                profile = profile,
+                mode = mode,
+                limit = batchSize,
+                recentArtistNames = recentArtists,
+                sessionMood = sessionMood,
+            )
+            return OurWaveBatchResult(tracks = ranked)
         }
 
         val seedTracks = when (mode) {
@@ -318,14 +416,36 @@ class OurWaveEngine internal constructor(
                     .takeLast(12)
                     .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
                     .filterTo(HashSet()) { it.isNotEmpty() }
-                val diverse = OurWaveRanker.selectDiverseSeeds(
-                    likes = likes,
-                    historyFallback = historyTracks,
-                    maxSeeds = 5,
-                    nowMs = now,
-                    avoidArtists = avoidArtists,
-                )
-                diverse.ifEmpty {
+
+                val moodSeeds = if (sessionMood.phase == WaveMoodPhase.LOCKED && sessionMood.positiveAnchors.isNotEmpty()) {
+                    val anchors = sessionMood.positiveAnchors.asReversed().take(3)
+                    val anchorIds = anchors.mapTo(HashSet()) { normalizeCanonicalTrackId(it.id) }
+                    val extraCount = (5 - anchors.size).coerceAtLeast(1)
+                    val extra = OurWaveRanker.selectDiverseSeeds(
+                        likes = likes,
+                        historyFallback = historyTracks,
+                        maxSeeds = extraCount,
+                        nowMs = now,
+                        avoidArtists = avoidArtists,
+                        preferredGenres = sessionMood.lockedGenres,
+                        avoidGenres = sessionMood.cooledGenres,
+                        avoidSeedIds = sessionMood.rejectedSeedIds + anchorIds,
+                    ).filter { normalizeCanonicalTrackId(it.id) !in anchorIds }
+                    anchors + extra
+                } else {
+                    OurWaveRanker.selectDiverseSeeds(
+                        likes = likes,
+                        historyFallback = historyTracks,
+                        maxSeeds = 5,
+                        nowMs = now,
+                        avoidArtists = avoidArtists,
+                        avoidGenres = sessionMood.cooledGenres,
+                        avoidSeedIds = sessionMood.rejectedSeedIds,
+                        preferDistinctGenres = true,
+                    )
+                }
+
+                moodSeeds.ifEmpty {
                     downloaded.shuffled().take(2)
                 }
             }
@@ -333,19 +453,23 @@ class OurWaveEngine internal constructor(
 
         val onlineCandidates = collectYouTubeRadioCandidates(seedTracks)
         val combinedPool = LinkedHashMap<String, FullTrackInfo>()
+        val originByTrackId = HashMap<String, String>()
         val seenIds = HashSet<String>()
 
-        fun addCandidate(track: FullTrackInfo) {
+        fun addCandidate(track: FullTrackInfo, originSeed: String? = null) {
             val normId = normalizeCanonicalTrackId(track.id)
             if (!seenIds.add(normId)) return
             val tasteKey = OurWaveRanker.trackTasteKeys(track).firstOrNull() ?: normId
             if (!combinedPool.containsKey(tasteKey)) {
                 combinedPool[tasteKey] = track
+                if (!originSeed.isNullOrBlank()) {
+                    originByTrackId[normId] = originSeed
+                }
             }
         }
 
-        for (candidate in onlineCandidates) {
-            addCandidate(candidate)
+        for ((originSeed, candidate) in onlineCandidates) {
+            addCandidate(candidate, originSeed = originSeed)
         }
 
         if (mode == OurWaveMode.PERSONAL) {
@@ -373,10 +497,25 @@ class OurWaveEngine internal constructor(
 
         val filtered = filterCandidates(combinedPool.values.toList(), excludedNormalized, excludedTasteKeys)
         val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
-        return OurWaveRanker.rankAndDiversify(filtered, profile, mode, batchSize, recentArtists)
+        val ranked = OurWaveRanker.rankAndDiversify(
+            candidates = filtered,
+            profile = profile,
+            mode = mode,
+            limit = batchSize,
+            recentArtistNames = recentArtists,
+            sessionMood = sessionMood,
+            originSeedsByTrackId = originByTrackId,
+        )
+        val rankedOrigins = buildMap {
+            for (track in ranked) {
+                val normId = normalizeCanonicalTrackId(track.id)
+                originByTrackId[normId]?.let { put(normId, it) }
+            }
+        }
+        return OurWaveBatchResult(tracks = ranked, trackOriginSeeds = rankedOrigins)
     }
 
-    private suspend fun collectYouTubeRadioCandidates(seedTracks: List<FullTrackInfo>): List<FullTrackInfo> {
+    private suspend fun collectYouTubeRadioCandidates(seedTracks: List<FullTrackInfo>): List<Pair<String, FullTrackInfo>> {
         val resolvedVideoIds = mutableListOf<String>()
         val seenSeeds = HashSet<String>()
 
@@ -404,9 +543,10 @@ class OurWaveEngine internal constructor(
 
         return coroutineScope {
             resolvedVideoIds.map { vid ->
+                val seedKey = "yt:$vid"
                 async(DispatcherIO) {
                     try {
-                        repository.getYouTubeRadioTracks(vid, limit = 18)
+                        repository.getYouTubeRadioTracks(vid, limit = 18).map { seedKey to it }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
