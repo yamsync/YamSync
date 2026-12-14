@@ -98,4 +98,64 @@ class OurWaveEngineTest {
         assertEquals(3, largeSeeds.size)
         assertEquals(3, largeSeeds.map { it.artists.first().name }.distinct().size)
     }
+
+    private fun sampleTrack(id: String, artist: String, title: String) = FullTrackInfo(
+        id = id,
+        title = title,
+        artists = listOf(FullArtistInfo(0L, artist)),
+    )
+
+    @Test
+    fun discoverEnforcesOneTrackPerArtistEvenForHeavilyLikedFavorites() {
+        val now = 1_765_000_000_000L
+        val likes = (1..20).map { i ->
+            LikedTrackEntry(key = "fav::old $i", artist = "Fav Band", title = "Old $i", likedAt = now - i * 1000L)
+        }
+        val profile = OurWaveRanker.buildTasteProfile(likes, mapOf("skipped band" to -2.5f), now)
+        val candidates = buildList {
+            repeat(6) { i -> add(sampleTrack("yt:fav$i", "Fav Band", "Fav Track $i")) }
+            repeat(12) { i -> add(sampleTrack("yt:new$i", "Fresh Artist $i", "Fresh Track $i")) }
+            add(sampleTrack("yt:skip1", "Skipped Band", "Skip Track"))
+        }
+
+        val ranked = OurWaveRanker.rankAndDiversify(
+            candidates = candidates,
+            profile = profile,
+            mode = OurWaveMode.DISCOVER,
+            limit = 12,
+            random = Random(42),
+        )
+
+        assertEquals(12, ranked.size)
+        val artistCounts = ranked.groupingBy { it.artists.first().name }.eachCount()
+        assertTrue(artistCounts.values.all { it <= 1 }, "В Открытиях не должно быть больше 1 трека одного артиста: $artistCounts")
+        assertTrue(ranked.take(8).none { it.artists.first().name == "Skipped Band" })
+    }
+
+    @Test
+    fun personalCapsArtistToTwoTracksWithSpacing() {
+        val now = 1_765_000_000_000L
+        val likes = (1..15).map { i ->
+            LikedTrackEntry(key = "fav::old $i", artist = "Fav Band", title = "Old $i", likedAt = now)
+        }
+        val profile = OurWaveRanker.buildTasteProfile(likes, emptyMap(), now)
+        val candidates = buildList {
+            repeat(6) { i -> add(sampleTrack("yt:fav$i", "Fav Band", "Fav Track $i")) }
+            repeat(10) { i -> add(sampleTrack("yt:other$i", "Other $i", "Song $i")) }
+        }
+
+        val ranked = OurWaveRanker.rankAndDiversify(
+            candidates = candidates,
+            profile = profile,
+            mode = OurWaveMode.PERSONAL,
+            limit = 12,
+            random = Random(9),
+        )
+
+        val favIndices = ranked.mapIndexedNotNull { idx, t -> idx.takeIf { t.artists.first().name == "Fav Band" } }
+        assertTrue(favIndices.size <= 2, "Не больше 2 треков одного артиста в батче: $favIndices")
+        if (favIndices.size == 2) {
+            assertTrue(favIndices[1] - favIndices[0] >= 6, "Между повторами артиста должно быть >= 6 треков: $favIndices")
+        }
+    }
 }

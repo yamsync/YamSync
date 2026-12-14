@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlin.math.ln
 import kotlin.random.Random
 
 enum class OurWaveMode {
@@ -110,15 +111,18 @@ internal object OurWaveRanker {
     fun selectDiverseSeeds(
         likes: List<LikedTrackEntry>,
         historyFallback: List<FullTrackInfo>,
-        maxSeeds: Int = 3,
+        maxSeeds: Int = 5,
         nowMs: Long,
+        avoidArtists: Set<String> = emptySet(),
         random: Random = Random.Default,
     ): List<FullTrackInfo> {
         val pool = if (likes.isNotEmpty()) {
             likes.map { entry ->
                 val ageDays = ((nowMs - entry.likedAt).coerceAtLeast(0L) / 86_400_000f)
                 val baseWeight = if (entry.likedAt > 0L) 1f / (1f + ageDays / 30f) else 0.5f
-                entry to (baseWeight + random.nextFloat() * 0.85f)
+                val primaryArtist = normalizeTrackTastePart(entry.artist.substringBefore(","))
+                val cooldownPenalty = if (primaryArtist.isNotEmpty() && primaryArtist in avoidArtists) -0.9f else 0f
+                entry to (baseWeight + cooldownPenalty + random.nextFloat() * 0.95f)
             }
                 .sortedByDescending { it.second }
                 .map { it.first.toPlaybackTrackInfo() }
@@ -147,8 +151,8 @@ internal object OurWaveRanker {
     }
 
     /**
-     * Ранжирует кандидатов по профилю вкуса и применяет анти-кластеризацию,
-     * чтобы треки одного артиста не шли подряд.
+     * Ранжирует кандидатов по профилю вкуса и применяет жёсткий лимит на артиста в батче
+     * плюс окно охлаждения, чтобы одни и те же исполнители не ходили по кругу.
      */
     fun rankAndDiversify(
         candidates: List<FullTrackInfo>,
@@ -160,50 +164,90 @@ internal object OurWaveRanker {
     ): List<FullTrackInfo> {
         if (candidates.isEmpty() || limit <= 0) return emptyList()
 
+        val maxPerArtistInBatch = when (mode) {
+            OurWaveMode.DISCOVER -> 1
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> 2
+        }
+        val minArtistSpacing = when (mode) {
+            OurWaveMode.DISCOVER -> 10
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> 6
+        }
+        val sessionCooldownArtists = recentArtistNames
+            .takeLast(SESSION_COOLDOWN_WINDOW)
+            .map(::normalizeTrackTastePart)
+            .filterTo(HashSet()) { it.isNotEmpty() }
+
         val scored = candidates.map { track ->
             val primaryArtist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
-            val artistScore = profile.artistWeights[primaryArtist] ?: 0f
-            val genreScore = track.albums.firstOrNull()?.genre
+            val rawArtistScore = profile.artistWeights[primaryArtist] ?: 0f
+            val artistContribution = when (mode) {
+                OurWaveMode.DISCOVER -> when {
+                    rawArtistScore < 0f -> rawArtistScore * 1.3f
+                    rawArtistScore == 0f -> 0.9f
+                    else -> 0.25f * minOf(rawArtistScore, 2.0f)
+                }
+                OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> {
+                    if (rawArtistScore > 0f) ln(1.0 + rawArtistScore.toDouble()).toFloat() * 1.1f
+                    else rawArtistScore * 1.2f
+                }
+            }
+            val rawGenreScore = track.albums.firstOrNull()?.genre
                 ?.let(::normalizeTrackTastePart)
                 ?.let { profile.genreWeights[it] ?: 0f }
                 ?: 0f
+            val genreContribution = if (rawGenreScore > 0f) ln(1.0 + rawGenreScore.toDouble()).toFloat() * 0.45f else 0f
             val tasteKeys = trackTasteKeys(track)
             val isLiked = tasteKeys.any { it in profile.likedKeys }
             val modeAdjustment = when (mode) {
-                OurWaveMode.DISCOVER -> if (isLiked) -3.5f else 0.6f
-                OurWaveMode.OFFLINE -> if (isLiked) 1.4f else 0.2f
-                OurWaveMode.PERSONAL -> if (isLiked) 0.5f else 0.35f
+                OurWaveMode.DISCOVER -> if (isLiked) -4.5f else 0.5f
+                OurWaveMode.OFFLINE -> if (isLiked) 1.2f else 0.2f
+                OurWaveMode.PERSONAL -> if (isLiked) 0.45f else 0.35f
                 OurWaveMode.TRACK -> 0.2f
             }
-            val jitter = random.nextFloat() * 0.45f
-            val baseScore = artistScore * 0.8f + genreScore * 0.4f + modeAdjustment + jitter
+            val sessionCooldown = if (primaryArtist.isNotEmpty() && primaryArtist in sessionCooldownArtists) -1.8f else 0f
+            val jitter = random.nextFloat() * 0.65f
+            val baseScore = artistContribution + genreContribution + modeAdjustment + sessionCooldown + jitter
             Triple(track, primaryArtist, baseScore)
         }.toMutableList()
 
         val selected = ArrayList<FullTrackInfo>(minOf(limit, scored.size))
         val recentWindow = ArrayDeque<String>()
-        for (name in recentArtistNames.takeLast(ARTIST_WINDOW)) {
+        for (name in recentArtistNames.takeLast(minArtistSpacing)) {
             val norm = normalizeTrackTastePart(name)
             if (norm.isNotEmpty()) recentWindow.addLast(norm)
         }
+        val artistCountsInBatch = HashMap<String, Int>()
 
         while (selected.size < limit && scored.isNotEmpty()) {
-            var bestIdx = 0
-            var bestEffectiveScore = Float.NEGATIVE_INFINITY
+            var bestStrictIdx = -1
+            var bestStrictScore = Float.NEGATIVE_INFINITY
+            var bestFallbackIdx = 0
+            var bestFallbackScore = Float.NEGATIVE_INFINITY
+
             for (i in scored.indices) {
                 val (_, artist, base) = scored[i]
-                val occurrences = if (artist.isEmpty()) 0 else recentWindow.count { it == artist }
-                val penalty = occurrences * 3.2f
-                val effective = base - penalty
-                if (effective > bestEffectiveScore) {
-                    bestEffectiveScore = effective
-                    bestIdx = i
+                val batchCount = if (artist.isEmpty()) 0 else artistCountsInBatch[artist] ?: 0
+                val recentOccurrences = if (artist.isEmpty()) 0 else recentWindow.count { it == artist }
+                val satisfiesStrict = artist.isEmpty() || (batchCount < maxPerArtistInBatch && recentOccurrences == 0)
+
+                if (satisfiesStrict && base > bestStrictScore) {
+                    bestStrictScore = base
+                    bestStrictIdx = i
+                }
+
+                val fallbackScore = base - recentOccurrences * 8.0f - batchCount * 6.0f
+                if (fallbackScore > bestFallbackScore) {
+                    bestFallbackScore = fallbackScore
+                    bestFallbackIdx = i
                 }
             }
-            val (pickedTrack, pickedArtist, _) = scored.removeAt(bestIdx)
+
+            val chosenIdx = if (bestStrictIdx >= 0) bestStrictIdx else bestFallbackIdx
+            val (pickedTrack, pickedArtist, _) = scored.removeAt(chosenIdx)
             selected.add(pickedTrack)
             if (pickedArtist.isNotEmpty()) {
-                if (recentWindow.size >= ARTIST_WINDOW) recentWindow.removeFirst()
+                artistCountsInBatch[pickedArtist] = (artistCountsInBatch[pickedArtist] ?: 0) + 1
+                if (recentWindow.size >= minArtistSpacing) recentWindow.removeFirst()
                 recentWindow.addLast(pickedArtist)
             }
         }
@@ -215,7 +259,7 @@ internal object OurWaveRanker {
         return buildTrackTasteLookupKeys(artists.joinToString(", "), track.title, artists, track.version)
     }
 
-    private const val ARTIST_WINDOW = 5
+    private const val SESSION_COOLDOWN_WINDOW = 14
 }
 
 class OurWaveEngine internal constructor(
@@ -270,7 +314,17 @@ class OurWaveEngine internal constructor(
             OurWaveMode.TRACK -> listOfNotNull(anchorTrack)
             else -> {
                 val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst()
-                val diverse = OurWaveRanker.selectDiverseSeeds(likes, historyTracks, maxSeeds = 3, nowMs = now)
+                val avoidArtists = recentPastTracks
+                    .takeLast(12)
+                    .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
+                    .filterTo(HashSet()) { it.isNotEmpty() }
+                val diverse = OurWaveRanker.selectDiverseSeeds(
+                    likes = likes,
+                    historyFallback = historyTracks,
+                    maxSeeds = 5,
+                    nowMs = now,
+                    avoidArtists = avoidArtists,
+                )
                 diverse.ifEmpty {
                     downloaded.shuffled().take(2)
                 }
@@ -352,7 +406,7 @@ class OurWaveEngine internal constructor(
             resolvedVideoIds.map { vid ->
                 async(DispatcherIO) {
                     try {
-                        repository.getYouTubeRadioTracks(vid, limit = 25)
+                        repository.getYouTubeRadioTracks(vid, limit = 18)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {

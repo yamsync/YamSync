@@ -63,15 +63,22 @@ class PlaybackManager(
     private var lastStreamWarningTrackId: String? = null
     private var lastStreamWarningAt: TimeMark? = null
     private var confirmedPlayTrackId: String? = null
-    private var confirmedMaxPosMs: Long = 0L
+    private var confirmedListenedMs: Long = 0L
+    private var confirmedPlayStartedAtMs: Long = 0L
+    private var lastListenTickMs: Long = 0L
     private var confirmedPlayDurationMs: Long = 0L
 
     private fun flushPlaybackOutcome(completed: Boolean) {
         val finishedId = confirmedPlayTrackId ?: return
         confirmedPlayTrackId = null
-        val listened = confirmedMaxPosMs.coerceAtLeast(positionMs)
-        val total = confirmedPlayDurationMs.coerceAtLeast(durationMs)
-        confirmedMaxPosMs = 0L
+        val fallbackElapsed = if (confirmedPlayStartedAtMs > 0L) {
+            (currentTimeMillis() - confirmedPlayStartedAtMs).coerceAtLeast(1L)
+        } else 0L
+        val listened = if (confirmedListenedMs > 0L) confirmedListenedMs else fallbackElapsed
+        val total = if (confirmedPlayDurationMs > 0L) confirmedPlayDurationMs else durationMs
+        confirmedListenedMs = 0L
+        confirmedPlayStartedAtMs = 0L
+        lastListenTickMs = 0L
         confirmedPlayDurationMs = 0L
         onPlaybackOutcome?.invoke(finishedId, listened, total, completed)
     }
@@ -345,13 +352,24 @@ class PlaybackManager(
             val startedId = trackId
             scope.launch {
                 if (startedId != null) {
-                    if (confirmedPlayTrackId != null && confirmedPlayTrackId != startedId) {
-                        flushPlaybackOutcome(completed = false)
+                    val isNewTrackStart = confirmedPlayTrackId != startedId
+                    if (isNewTrackStart) {
+                        if (confirmedPlayTrackId != null) {
+                            flushPlaybackOutcome(completed = false)
+                        }
+                        val now = currentTimeMillis()
+                        confirmedPlayTrackId = startedId
+                        confirmedListenedMs = 0L
+                        confirmedPlayStartedAtMs = now
+                        lastListenTickMs = now
+                        confirmedPlayDurationMs = durationMs
+                        onPlaybackConfirmed?.invoke(startedId)
+                    } else {
+                        lastListenTickMs = currentTimeMillis()
+                        if (durationMs > confirmedPlayDurationMs) {
+                            confirmedPlayDurationMs = durationMs
+                        }
                     }
-                    confirmedPlayTrackId = startedId
-                    confirmedMaxPosMs = positionMs
-                    confirmedPlayDurationMs = durationMs
-                    onPlaybackConfirmed?.invoke(startedId)
                 }
                 transitionLead.onPlaybackStarted()
                 isNextLoading = false
@@ -633,6 +651,9 @@ class PlaybackManager(
         crossfadeMs: Long = 0L,
         queueSelection: Boolean = false
     ) {
+        if (confirmedPlayTrackId != null && confirmedPlayTrackId != targetTrackId) {
+            flushPlaybackOutcome(completed = false)
+        }
         if (isManualSelection) clearUpNextForSelection()
         restoringUpNext = false
         if (!isManualSelection && !queueSelection) {
@@ -1065,7 +1086,11 @@ class PlaybackManager(
 
                     val totalDur = if (durationMs > 0) durationMs else audioDur
                     if (trackId != null && trackId == confirmedPlayTrackId) {
-                        if (positionMs > confirmedMaxPosMs) confirmedMaxPosMs = positionMs
+                        val nowTick = currentTimeMillis()
+                        if (isPlaying && !isPaused && lastListenTickMs > 0L) {
+                            confirmedListenedMs += (nowTick - lastListenTickMs).coerceIn(0L, 2_000L)
+                        }
+                        lastListenTickMs = nowTick
                         if (totalDur > confirmedPlayDurationMs) confirmedPlayDurationMs = totalDur
                     }
                     val playedSinceStartMs = currentTimeMillis() - trackStartSystemTime

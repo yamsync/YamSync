@@ -827,7 +827,20 @@ class TrackListCoordinator(
                 val localIdSet = localTracks.mapTo(HashSet(localTracks.size * 2)) { normalizeCanonicalTrackId(it.id) }
                 val extraYandexIds = yandexIds.filter { normalizeCanonicalTrackId(it) !in localIdSet }
                 val mergedIds = localTracks.map { it.id } + extraYandexIds
-                mergedIds to localTracks
+                val initialYandexCount = (pageSize - localTracks.size).coerceAtLeast(0)
+                val initialYandexTracks = if (initialYandexCount > 0 && extraYandexIds.isNotEmpty()) {
+                    try {
+                        withContext(DispatcherIO) {
+                            repository.getTracksDetails(extraYandexIds.take(initialYandexCount)).result
+                        }
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+                mergedIds to (localTracks + initialYandexTracks)
             }
         )
     }
