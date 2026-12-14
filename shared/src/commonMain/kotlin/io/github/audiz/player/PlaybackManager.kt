@@ -261,6 +261,7 @@ class PlaybackManager(
     val systemMediaControls = SystemMediaControls()
     var isTrackLiked: ((String?) -> Boolean)? = null
     internal var trackLoudnessStore: TrackLoudnessStore? = null
+    internal var checkYouTubeAvailable: (suspend () -> Boolean)? = null
 
     var isPlaying by mutableStateOf(false)
         private set
@@ -881,6 +882,23 @@ class PlaybackManager(
                     isPrevLoading = false
                     isPlayLoading = false
                     return@launch
+                }
+
+                // 2.5. Быстрая проверка доступности YouTube до запуска прокси/FFmpeg (исключает 3-минутные таймауты).
+                if (io.github.audiz.external.isYouTubeTrackId(targetTrackId)) {
+                    val ytAvailable = checkYouTubeAvailable?.invoke() ?: true
+                    if (!ytAvailable) {
+                        audioPlayer.stop()
+                        isPlaying = false
+                        isPaused = false
+                        isNextLoading = false
+                        isPrevLoading = false
+                        isPlayLoading = false
+                        releasePlaybackWakeLock()
+                        systemMediaControls.updatePlaybackState(false, false, positionMs)
+                        onError("YouTube недоступен — проверьте прокси или VPN в настройках")
+                        return@launch
+                    }
                 }
 
                 val isPreloadedInMemory = preloaded?.trackId == targetTrackId && preloaded.quality == selectedQuality && preloaded.audioData != null

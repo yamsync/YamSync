@@ -465,6 +465,7 @@ class OurWaveEngine internal constructor(
     private val awaitHiddenStoreLoaded: suspend () -> Unit = {},
     private val artistSimilarityStore: ArtistSimilarityStore? = null,
     private val getLocalPlaylists: () -> List<LocalPlaylist> = { emptyList() },
+    private val checkYouTubeAvailable: suspend () -> Boolean = { true },
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
     suspend fun generateBatch(
@@ -605,7 +606,12 @@ class OurWaveEngine internal constructor(
             }
         }
 
-        val radioResult = collectYouTubeRadioCandidates(seedTracks)
+        val radioResult = if (checkYouTubeAvailable()) {
+            collectYouTubeRadioCandidates(seedTracks)
+        } else {
+            AppLogger.w(TAG, "YouTube недоступен — пропускаем YouTube Radio и используем офлайн-фоллбэк")
+            RadioCollectionResult(emptyList(), emptyMap())
+        }
         recordRadioSimilarityEdges(seedTracks, radioResult)
         val calibrationAnchors = if (allowCalibrationAnchor) {
             OurWaveRanker.buildCalibrationAnchors(

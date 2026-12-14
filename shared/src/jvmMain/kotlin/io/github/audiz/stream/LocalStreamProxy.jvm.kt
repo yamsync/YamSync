@@ -367,6 +367,7 @@ actual object LocalStreamProxy {
             val artist = queryParams["artist"]?.let { decodeParam(it) } ?: "Artist"
 
             val session = getOrCreateSession(trackId, quality) ?: run {
+                onStreamReadFailedCallback?.invoke(trackId)
                 send500(socket, "Failed to initialize track session")
                 return
             }

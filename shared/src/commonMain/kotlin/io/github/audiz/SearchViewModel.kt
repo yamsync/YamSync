@@ -754,6 +754,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             awaitHiddenStoreLoaded = { playlistManager.awaitHiddenStoreLoaded() },
             artistSimilarityStore = artistSimilarityStore,
             getLocalPlaylists = { localPlaylists.toList() },
+            checkYouTubeAvailable = { youTubeAvailabilityMonitor.checkAvailability() },
         )
     }
 
@@ -911,7 +912,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 playbackSessionManager.updateTrackMetadata(track)
             }
         }
-    ).also { it.trackLoudnessStore = trackLoudnessStore }
+    ).also {
+        it.trackLoudnessStore = trackLoudnessStore
+        it.checkYouTubeAvailable = { youTubeAvailabilityMonitor.checkAvailability() }
+    }
 
     val playlistManager: PlaylistManager = PlaylistManager(
         scope = viewModelScope,
