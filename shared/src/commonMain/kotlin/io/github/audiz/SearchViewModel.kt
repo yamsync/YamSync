@@ -1150,6 +1150,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         onPlaylistsUpdated = { playlistManager.loadLocalPlaylistsFromDisk() }
     ).apply {
         trackLoudnessStore = this@SearchViewModel.trackLoudnessStore
+        artistSimilarityStore = this@SearchViewModel.artistSimilarityStore
+        trackPlayStatsStore = this@SearchViewModel.trackPlayStatsStore
+        getLocalAccountFingerprint = {
+            playlistManager.userPlaylists.firstOrNull { it.uid > 0L }?.uid?.let { uid ->
+                "uid:${uid.toString().hashCode().toUInt().toString(16)}"
+            }
+        }
         playlistManager.onLocalPlaylistsChanged = {
             invalidateLocalManifestAndRefresh()
         }

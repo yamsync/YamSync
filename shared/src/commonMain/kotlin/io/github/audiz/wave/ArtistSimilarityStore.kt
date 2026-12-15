@@ -368,6 +368,41 @@ internal class ArtistSimilarityStore(
         ArtistSimilarityGraph(copy)
     }
 
+    fun artistCount(): Int = synchronized(lock) { edges.size }
+
+    fun exportEdges(): Map<String, Map<String, Float>> = synchronized(lock) {
+        val copy = LinkedHashMap<String, Map<String, Float>>(edges.size)
+        for ((artist, neighbors) in edges) {
+            if (neighbors.isNotEmpty()) copy[artist] = HashMap(neighbors)
+        }
+        copy
+    }
+
+    fun mergeEdges(remoteEdges: Map<String, Map<String, Float>>): Int {
+        if (remoteEdges.isEmpty()) return 0
+        var updatedCount = 0
+        synchronized(lock) {
+            for ((rawA, neighbors) in remoteEdges) {
+                val a = normalizeGraphArtist(rawA)
+                if (a.isEmpty()) continue
+                val target = edges.getOrPut(a) { HashMap() }
+                for ((rawB, w) in neighbors) {
+                    val b = normalizeGraphArtist(rawB)
+                    if (b.isEmpty() || b == a || !w.isFinite() || w <= 0f) continue
+                    val clamped = w.coerceIn(0f, 1f)
+                    val prev = target[b] ?: 0f
+                    if (clamped - prev > 0.005f) {
+                        target[b] = clamped
+                        updatedCount++
+                    }
+                }
+            }
+            if (updatedCount > 0) pruneLocked()
+        }
+        if (updatedCount > 0) scheduleFlush()
+        return updatedCount
+    }
+
     private fun addBidirectionalEdgeLocked(a: String, b: String, increment: Float): Boolean {
         val updatedA = updateDirectedLocked(a, b, increment)
         val updatedB = updateDirectedLocked(b, a, increment)
