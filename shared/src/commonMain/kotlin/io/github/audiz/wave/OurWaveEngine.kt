@@ -96,9 +96,18 @@ internal object OurWaveRanker {
             }
         }
 
+        val likedArtistWeights = HashMap(artistWeights)
         for ((artist, score) in implicitArtistScores) {
             if (artist.isNotBlank()) {
-                artistWeights[artist] = (artistWeights[artist] ?: 0f) + score
+                val likedBase = likedArtistWeights[artist]
+                val updated = (artistWeights[artist] ?: 0f) + score
+                // Лайкнутый артист не должен уходить в долгосрочный минус из-за скипов под другое настроение;
+                // для отказа «прямо сейчас» работает сессионный cooledArtists + similarityGraph.
+                artistWeights[artist] = if (likedBase != null && likedBase > 0f) {
+                    maxOf(likedBase * 0.35f, updated)
+                } else {
+                    updated
+                }
             }
         }
 
@@ -327,54 +336,55 @@ internal object OurWaveRanker {
         similarityGraph: ArtistSimilarityGraph,
     ): Float {
         var delta = 0f
+        val isOffline = mode == OurWaveMode.OFFLINE
         if (normGenre.isNotEmpty()) {
             if (sessionMood.phase == WaveMoodPhase.LOCKED && normGenre in sessionMood.lockedGenres) {
-                delta += if (mode == OurWaveMode.OFFLINE) 1.5f else 0.7f
+                delta += if (isOffline) 1.5f else 0.7f
             } else if (normGenre in sessionMood.cooledGenres) {
-                delta -= if (mode == OurWaveMode.OFFLINE) 1.3f else 0.75f
+                delta -= if (isOffline) 1.3f else 0.75f
             }
         }
-        if (mode == OurWaveMode.OFFLINE) {
-            if (sessionMood.phase == WaveMoodPhase.LOCKED && sessionMood.lockedYears.isNotEmpty()) {
-                val year = track.albums.firstOrNull()?.year?.takeIf { it > 1900 }
-                if (year != null && sessionMood.lockedYears.any { abs(it - year) <= 7 }) {
-                    delta += 0.65f
+        if (sessionMood.phase == WaveMoodPhase.LOCKED && sessionMood.lockedYears.isNotEmpty()) {
+            val year = track.albums.firstOrNull()?.year?.takeIf { it > 1900 }
+            if (year != null && sessionMood.lockedYears.any { abs(it - year) <= 7 }) {
+                delta += if (isOffline) 0.65f else 0.4f
+            }
+        }
+        if (primaryArtist.isNotEmpty()) {
+            var bestPositiveSim = 0f
+            if (!similarityGraph.isEmpty()) {
+                for (anchor in sessionMood.positiveAnchors) {
+                    val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
+                    if (anchorArtist.isEmpty() || anchorArtist == primaryArtist) continue
+                    val sim = similarityGraph.similarity(anchorArtist, primaryArtist)
+                    if (sim > bestPositiveSim) bestPositiveSim = sim
+                }
+                if (bestPositiveSim > 0f) {
+                    val lockedMult = if (isOffline) 2.6f else 1.8f
+                    val exploringMult = if (isOffline) 1.5f else 1.0f
+                    delta += bestPositiveSim * if (sessionMood.phase == WaveMoodPhase.LOCKED) lockedMult else exploringMult
+                }
+                var bestSoftSim = 0f
+                for (anchor in sessionMood.softAttentionAnchors) {
+                    val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
+                    if (anchorArtist.isEmpty() || anchorArtist == primaryArtist) continue
+                    val sim = similarityGraph.similarity(anchorArtist, primaryArtist)
+                    if (sim > bestSoftSim) bestSoftSim = sim
+                }
+                if (bestSoftSim > 0f) {
+                    delta += bestSoftSim * if (isOffline) 1.1f else 0.75f
                 }
             }
-            if (primaryArtist.isNotEmpty()) {
-                var bestPositiveSim = 0f
-                if (!similarityGraph.isEmpty()) {
-                    for (anchor in sessionMood.positiveAnchors) {
-                        val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
-                        if (anchorArtist.isEmpty() || anchorArtist == primaryArtist) continue
-                        val sim = similarityGraph.similarity(anchorArtist, primaryArtist)
-                        if (sim > bestPositiveSim) bestPositiveSim = sim
-                    }
-                    if (bestPositiveSim > 0f) {
-                        delta += bestPositiveSim * if (sessionMood.phase == WaveMoodPhase.LOCKED) 2.6f else 1.5f
-                    }
-                    var bestSoftSim = 0f
-                    for (anchor in sessionMood.softAttentionAnchors) {
-                        val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
-                        if (anchorArtist.isEmpty() || anchorArtist == primaryArtist) continue
-                        val sim = similarityGraph.similarity(anchorArtist, primaryArtist)
-                        if (sim > bestSoftSim) bestSoftSim = sim
-                    }
-                    if (bestSoftSim > 0f) {
-                        delta += bestSoftSim * 1.1f
-                    }
+            if (primaryArtist in sessionMood.cooledArtists) {
+                delta -= if (isOffline) 2.2f else 2.6f
+            } else if (!similarityGraph.isEmpty() && bestPositiveSim < 0.2f && sessionMood.cooledArtists.isNotEmpty()) {
+                var maxCooledSim = 0f
+                for (cooled in sessionMood.cooledArtists) {
+                    val sim = similarityGraph.similarity(cooled, primaryArtist)
+                    if (sim > maxCooledSim) maxCooledSim = sim
                 }
-                if (primaryArtist in sessionMood.cooledArtists) {
-                    delta -= 1.8f
-                } else if (!similarityGraph.isEmpty() && bestPositiveSim < 0.2f && sessionMood.cooledArtists.isNotEmpty()) {
-                    var maxCooledSim = 0f
-                    for (cooled in sessionMood.cooledArtists) {
-                        val sim = similarityGraph.similarity(cooled, primaryArtist)
-                        if (sim > maxCooledSim) maxCooledSim = sim
-                    }
-                    if (maxCooledSim > 0.35f) {
-                        delta -= maxCooledSim * 0.9f
-                    }
+                if (maxCooledSim > 0.35f) {
+                    delta -= maxCooledSim * if (isOffline) 0.9f else 1.15f
                 }
             }
         }
@@ -560,6 +570,7 @@ class OurWaveEngine internal constructor(
                     .takeLast(12)
                     .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
                     .filterTo(HashSet()) { it.isNotEmpty() }
+                    .apply { addAll(sessionMood.cooledArtists) }
 
                 val moodSeeds = if (sessionMood.phase == WaveMoodPhase.LOCKED && sessionMood.positiveAnchors.isNotEmpty()) {
                     val anchors = sessionMood.positiveAnchors.take(3)
@@ -690,7 +701,14 @@ class OurWaveEngine internal constructor(
             val radioArtists = radioResult.candidates
                 .mapNotNull { (_, track) -> track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
                 .filterTo(HashSet()) { it.isNotEmpty() }
-            val (vibeMatchedEntries, otherEntries) = likes.partition { entry ->
+            val eligibleLikes = if (sessionMood.cooledArtists.isEmpty()) {
+                likes
+            } else {
+                likes.filter { entry ->
+                    normalizeTrackTastePart(entry.artist.substringBefore(",")) !in sessionMood.cooledArtists
+                }
+            }
+            val (vibeMatchedEntries, otherEntries) = eligibleLikes.partition { entry ->
                 val primaryArtist = normalizeTrackTastePart(entry.artist.substringBefore(","))
                 val artistHit = primaryArtist.isNotEmpty() && primaryArtist in radioArtists
                 val g = entry.genre?.let(::normalizeTrackTastePart).orEmpty()
@@ -735,6 +753,7 @@ class OurWaveEngine internal constructor(
         val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name } +
             anchorTracks.mapNotNull { it.artists.firstOrNull()?.name }
         val delayFamiliarAtFront = anchorTracks.isNotEmpty() || !allowCalibrationAnchor
+        val onlineSimilarityGraph = artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY
         val tailRanked = OurWaveRanker.rankAndDiversify(
             candidates = filtered,
             profile = profile,
@@ -744,6 +763,7 @@ class OurWaveEngine internal constructor(
             sessionMood = sessionMood,
             originSeedsByTrackId = originByTrackId,
             startsAfterFamiliar = delayFamiliarAtFront,
+            similarityGraph = onlineSimilarityGraph,
         )
         val finalTracks = anchorTracks + tailRanked
         val rankedOrigins = buildMap {

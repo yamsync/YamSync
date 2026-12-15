@@ -98,6 +98,7 @@ class WaveManager(
         get() = effectiveWaveSource ?: resolveWaveEngineSource(currentWaveSeeds)
 
     companion object {
+        private const val MAX_WAVE_PAST_TRACKS = 20
         val ALL_STYLE_PRESETS: List<ThematicWavePreset> = listOf(
             ThematicWavePreset("Рок", listOf("genre:rock")),
             ThematicWavePreset("Поп", listOf("genre:pop")),
@@ -885,6 +886,8 @@ class WaveManager(
         val engine = ourWaveEngine ?: return
         val seeds = currentWaveSeeds
         if (!OurWaveSeeds.isOurWaveSeeds(seeds)) return
+        val capturedGeneration = ourWaveSessionMood.generation
+        val capturedSnapshot = ourWaveSessionMood.snapshot()
         replenishmentJob?.cancel()
         replenishmentJob = scope.launch {
             try {
@@ -900,10 +903,14 @@ class WaveManager(
                     anchorTrack = ourWaveAnchorTrack ?: currentPlayingTrack,
                     excludedIds = excluded,
                     recentPastTracks = wavePastTracks.toList() + listOfNotNull(triggerTrack, currentPlayingTrack),
-                    sessionMood = ourWaveSessionMood.snapshot(),
+                    sessionMood = capturedSnapshot,
                     batchSize = 16,
                 )
                 if (!isWaveMode || currentWaveSeeds != seeds) return@launch
+                if (ourWaveSessionMood.generation != capturedGeneration) {
+                    // За время сетевого запроса пользователь успел изменить настроение — не перезаписываем хвост устаревшим батчем.
+                    return@launch
+                }
                 ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
                 if (result.tracks.isNotEmpty()) {
                     applyOurWaveSourceState(result)
@@ -918,7 +925,7 @@ class WaveManager(
                         playbackManager?.onQueueUpdated()
                         AppLogger.i(
                             "WaveManager",
-                            "🌊 Наша Волна: хвост обновлён (${freshTail.size} треков, фаза=${ourWaveSessionMood.phase}${reason?.let { ", $it" }.orEmpty()})"
+                            "🌊 Наша Волна: хвост обновлён (${freshTail.size} треков, фаза=${capturedSnapshot.phase}${reason?.let { ", $it" }.orEmpty()})"
                         )
                     }
                 }
@@ -1199,7 +1206,7 @@ class WaveManager(
         if (waveFutureTracks.isNotEmpty()) {
             if (current != null && wavePastTracks.lastOrNull()?.id != current.id) {
                 wavePastTracks.add(current)
-                if (wavePastTracks.size > 5) {
+                if (wavePastTracks.size > MAX_WAVE_PAST_TRACKS) {
                     wavePastTracks.removeAt(0)
                 }
             }
@@ -1269,7 +1276,7 @@ class WaveManager(
 
             if (oldTrack != null && wavePastTracks.lastOrNull()?.id != oldTrack.id) {
                 wavePastTracks.add(oldTrack)
-                if (wavePastTracks.size > 5) {
+                if (wavePastTracks.size > MAX_WAVE_PAST_TRACKS) {
                     wavePastTracks.removeAt(0)
                 }
             }
@@ -1382,7 +1389,7 @@ class WaveManager(
             val current = currentWaveTrack
             if (current != null && wavePastTracks.lastOrNull()?.id != current.id) {
                 wavePastTracks.add(current)
-                if (wavePastTracks.size > 5) {
+                if (wavePastTracks.size > MAX_WAVE_PAST_TRACKS) {
                     wavePastTracks.removeAt(0)
                 }
             }
@@ -1403,7 +1410,7 @@ class WaveManager(
         val current = currentWaveTrack
         if (current != null && wavePastTracks.lastOrNull()?.id != current.id) {
             wavePastTracks.add(current)
-            if (wavePastTracks.size > 5) {
+            if (wavePastTracks.size > MAX_WAVE_PAST_TRACKS) {
                 wavePastTracks.removeAt(0)
             }
         }
@@ -1554,7 +1561,7 @@ class WaveManager(
     private fun recordWaveTrackFinished(current: FullTrackInfo) {
         if (wavePastTracks.lastOrNull()?.id != current.id) {
             wavePastTracks.add(current)
-            if (wavePastTracks.size > 5) {
+            if (wavePastTracks.size > MAX_WAVE_PAST_TRACKS) {
                 wavePastTracks.removeAt(0)
             }
         }

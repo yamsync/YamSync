@@ -166,4 +166,80 @@ class ArtistSimilarityStoreTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun normalizesChannelSuffixesAndCollabsInGraph() {
+        assertEquals("elysion", normalizeGraphArtist("Elysion Official"))
+        assertEquals("moby", normalizeGraphArtist("Moby featuring Mylene Farmer"))
+        assertEquals("blank & jones", normalizeGraphArtist("Blank & Jones with Elles"))
+        assertEquals("enigma", normalizeGraphArtist("Enigma - Topic"))
+    }
+
+    @Test
+    fun onlineRankerUsesSimilarityGraphToShiftVibeAwayFromCooledLikedArtist() {
+        val likes = (1..10).map { idx ->
+            LikedTrackEntry(
+                key = "roxette::hit $idx",
+                artist = "Roxette",
+                title = "Hit $idx",
+                likedAt = 1_700_000_000_000L,
+            )
+        }
+        val profile = OurWaveRanker.buildTasteProfile(
+            likes = likes,
+            implicitArtistScores = mapOf("roxette" to -2.5f),
+            nowMs = 1_700_000_000_000L,
+        )
+        // Долгосрочный вес любимого артиста остаётся положительным, несмотря на скипы.
+        assertTrue((profile.artistWeights["roxette"] ?: 0f) > 0f)
+
+        val timecopAnchor = FullTrackInfo(
+            id = "yt:tc1",
+            title = "On the Run",
+            available = true,
+            artists = listOf(FullArtistInfo(0L, "Timecop1983")),
+        )
+        val dynatronCandidate = FullTrackInfo(
+            id = "yt:dyn1",
+            title = "Pulse Power",
+            available = true,
+            artists = listOf(FullArtistInfo(0L, "Dynatron")),
+        )
+        val roxetteCandidate = FullTrackInfo(
+            id = "yt:rox1",
+            title = "Listen to Your Heart",
+            available = true,
+            artists = listOf(FullArtistInfo(0L, "Roxette")),
+        )
+        val madonnaCandidate = FullTrackInfo(
+            id = "yt:mad1",
+            title = "Frozen",
+            available = true,
+            artists = listOf(FullArtistInfo(0L, "Madonna")),
+        )
+        val graph = ArtistSimilarityGraph(
+            mapOf(
+                "timecop1983" to mapOf("dynatron" to 0.95f),
+                "dynatron" to mapOf("timecop1983" to 0.95f),
+                "roxette" to mapOf("madonna" to 0.95f),
+                "madonna" to mapOf("roxette" to 0.95f),
+            )
+        )
+        val mood = OurWaveSessionSnapshot(
+            phase = WaveMoodPhase.LOCKED,
+            moodConfidence = 0.8f,
+            positiveAnchors = listOf(timecopAnchor),
+            cooledArtists = setOf("roxette"),
+        )
+        val ranked = OurWaveRanker.rankAndDiversify(
+            candidates = listOf(roxetteCandidate, madonnaCandidate, dynatronCandidate),
+            profile = profile,
+            mode = OurWaveMode.PERSONAL,
+            limit = 3,
+            sessionMood = mood,
+            similarityGraph = graph,
+            random = Random(7),
+        )
+        assertEquals("Dynatron", ranked.first().artists.first().name)
+    }
 }

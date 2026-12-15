@@ -21,12 +21,37 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.math.min
 
+internal fun normalizeGraphArtist(raw: String): String {
+    var s = normalizeTrackTastePart(raw)
+    if (s.isEmpty()) return ""
+    for (sep in GRAPH_COLLAB_SEPARATORS) {
+        val idx = s.indexOf(sep)
+        if (idx >= 2) {
+            s = s.substring(0, idx).trim()
+        }
+    }
+    var stripped = true
+    while (stripped) {
+        stripped = false
+        for (suffix in GRAPH_CHANNEL_SUFFIXES) {
+            if (s.endsWith(suffix) && s.length - suffix.length >= 2) {
+                s = s.substring(0, s.length - suffix.length).trim()
+                stripped = true
+            }
+        }
+    }
+    return s
+}
+
+private val GRAPH_COLLAB_SEPARATORS = listOf(" featuring ", " feat. ", " feat ", " ft. ", " ft ", " with ")
+private val GRAPH_CHANNEL_SUFFIXES = listOf(" - topic", " topic", " official", " vevo")
+
 class ArtistSimilarityGraph(
     private val adjacency: Map<String, Map<String, Float>>,
 ) {
     fun similarity(artistA: String, artistB: String): Float {
-        val a = normalizeTrackTastePart(artistA)
-        val b = normalizeTrackTastePart(artistB)
+        val a = normalizeGraphArtist(artistA)
+        val b = normalizeGraphArtist(artistB)
         if (a.isEmpty() || b.isEmpty()) return 0f
         if (a == b) return 1f
         return adjacency[a]?.get(b) ?: adjacency[b]?.get(a) ?: 0f
@@ -65,7 +90,7 @@ internal object OfflineWaveMetadataTools {
         if (playlists.isEmpty() || downloadedTracks.isEmpty()) return emptyMap()
         val artistByPath = HashMap<String, String>(downloadedTracks.size * 2)
         for (track in downloadedTracks) {
-            val primaryArtist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
+            val primaryArtist = normalizeGraphArtist(track.artists.firstOrNull()?.name.orEmpty())
             if (primaryArtist.isEmpty()) continue
             val pathFromId = track.id.removePrefix("local:")
             if (pathFromId.isNotBlank()) artistByPath[pathFromId] = primaryArtist
@@ -107,8 +132,8 @@ internal object OfflineWaveMetadataTools {
         if (pairs.isEmpty()) return emptyMap()
         val raw = HashMap<String, MutableMap<String, Float>>()
         for ((rawA, rawB) in pairs) {
-            val a = normalizeTrackTastePart(rawA)
-            val b = normalizeTrackTastePart(rawB)
+            val a = normalizeGraphArtist(rawA)
+            val b = normalizeGraphArtist(rawB)
             if (a.isEmpty() || b.isEmpty() || a == b) continue
             val na = raw.getOrPut(a) { HashMap() }
             na[b] = min(1f, (na[b] ?: 0f) + 0.25f)
@@ -279,11 +304,11 @@ internal class ArtistSimilarityStore(
             loadedFromPath = filePath
             if (parsed != null) {
                 for ((rawA, neighbors) in parsed.edges) {
-                    val a = normalizeTrackTastePart(rawA)
+                    val a = normalizeGraphArtist(rawA)
                     if (a.isEmpty()) continue
                     val target = edges.getOrPut(a) { HashMap() }
                     for ((rawB, w) in neighbors) {
-                        val b = normalizeTrackTastePart(rawB)
+                        val b = normalizeGraphArtist(rawB)
                         if (b.isEmpty() || b == a || !w.isFinite() || w <= 0f) continue
                         target[b] = maxOf(target[b] ?: 0f, w.coerceIn(0f, 1f))
                     }
@@ -295,10 +320,10 @@ internal class ArtistSimilarityStore(
     }
 
     fun recordRadioBatch(seedArtist: String, candidateArtists: Collection<String>) {
-        val seed = normalizeTrackTastePart(seedArtist)
+        val seed = normalizeGraphArtist(seedArtist)
         if (seed.isEmpty() || candidateArtists.isEmpty()) return
         val uniqueCandidates = candidateArtists
-            .map(::normalizeTrackTastePart)
+            .map(::normalizeGraphArtist)
             .filterTo(LinkedHashSet()) { it.isNotEmpty() && it != seed }
         if (uniqueCandidates.isEmpty()) return
 
@@ -316,7 +341,7 @@ internal class ArtistSimilarityStore(
 
     fun recordStationBatch(artistsInOrder: List<String>) {
         val cleaned = artistsInOrder
-            .map(::normalizeTrackTastePart)
+            .map(::normalizeGraphArtist)
             .filter { it.isNotEmpty() }
         if (cleaned.size < 2) return
 
@@ -361,9 +386,22 @@ internal class ArtistSimilarityStore(
     }
 
     private fun pruneLocked() {
-        while (edges.size > MAX_ARTISTS) {
-            val oldest = edges.keys.firstOrNull() ?: break
-            edges.remove(oldest)
+        if (edges.size > MAX_ARTISTS) {
+            val toDropCount = edges.size - MAX_ARTISTS
+            // Вытесняем самые слабые периферийные узлы, а не по LRU, чтобы не терять ядро вкуса.
+            val weakestKeys = edges.entries
+                .map { (k, v) -> k to v.values.sum() }
+                .sortedBy { it.second }
+                .take(toDropCount)
+                .mapTo(HashSet(toDropCount)) { it.first }
+            for (k in weakestKeys) {
+                edges.remove(k)
+            }
+            for ((_, neighbors) in edges) {
+                for (dropped in weakestKeys) {
+                    neighbors.remove(dropped)
+                }
+            }
         }
         for ((_, neighbors) in edges) {
             if (neighbors.size > MAX_NEIGHBORS_PER_ARTIST) {
@@ -408,7 +446,7 @@ internal class ArtistSimilarityStore(
     companion object {
         private const val TAG = "ArtistSimilarityStore"
         private const val FILE_NAME = "artist_similarity.json"
-        private const val MAX_ARTISTS = 600
+        private const val MAX_ARTISTS = 1_800
         private const val MAX_NEIGHBORS_PER_ARTIST = 24
         private const val RADIO_EDGE_INCREMENT = 0.35f
         private const val STATION_EDGE_INCREMENT = 0.16f

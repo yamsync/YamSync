@@ -298,14 +298,27 @@ internal class YouTubeNewReleasesCoordinator(
         }
 
         val seenBrowseIds = HashSet<String>()
-        val finalReleases = scoredReleases
+        val seenArtistTitles = HashSet<String>()
+        val countPerArtist = HashMap<String, Int>()
+        val finalReleases = ArrayList<NewReleaseAlbum>(MAX_STORED_RELEASES)
+        val sorted = scoredReleases
             .sortedWith(compareByDescending<Pair<Float, NewReleaseAlbum>> { it.second.year ?: 0 }.thenByDescending { it.first })
             .map { it.second }
-            .filter { rel ->
-                val key = rel.externalBrowseId ?: rel.id.toString()
-                seenBrowseIds.add(key) && rel.artists.none(isArtistHidden)
+        for (rel in sorted) {
+            if (finalReleases.size >= MAX_STORED_RELEASES) break
+            if (rel.artists.any(isArtistHidden)) continue
+            val browseKey = rel.externalBrowseId ?: rel.id.toString()
+            if (!seenBrowseIds.add(browseKey)) continue
+            val primaryArtist = normalizeTrackTastePart(rel.artists.firstOrNull().orEmpty())
+            val titleKey = normalizeTrackTastePart(rel.title)
+            if (titleKey.isNotEmpty() && !seenArtistTitles.add("$primaryArtist::$titleKey")) continue
+            if (primaryArtist.isNotEmpty()) {
+                val prevCount = countPerArtist[primaryArtist] ?: 0
+                if (prevCount >= MAX_RELEASES_PER_ARTIST) continue
+                countPerArtist[primaryArtist] = prevCount + 1
             }
-            .take(MAX_STORED_RELEASES)
+            finalReleases.add(rel)
+        }
 
         if (finalReleases.isNotEmpty() || browseIdsByNorm.isNotEmpty()) {
             writeCache(
@@ -357,13 +370,14 @@ internal class YouTubeNewReleasesCoordinator(
     companion object {
         private const val TAG = "YouTubeNewReleases"
         private const val CACHE_FILE = "yt_new_releases.json"
-        private const val CACHE_VERSION = 2
+        private const val CACHE_VERSION = 3
         private const val CACHE_TTL_MS = 12 * 60 * 60_000L
         private const val MAX_CORE_ARTISTS = 12
         private const val MAX_SIMILAR_ARTISTS = 5
         private const val MAX_NEW_RESOLVES_PER_REFRESH = 6
         private const val MAX_CONCURRENT_REQUESTS = 3
         private const val MAX_STORED_RELEASES = 24
+        private const val MAX_RELEASES_PER_ARTIST = 2
 
         private val compactJson = Json {
             ignoreUnknownKeys = true
