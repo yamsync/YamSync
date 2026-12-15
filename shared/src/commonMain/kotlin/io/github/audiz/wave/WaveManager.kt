@@ -1087,7 +1087,10 @@ class WaveManager(
 
     private fun loadNextOurWaveBatch(lastFinishedTrack: FullTrackInfo?, crossfadeMs: Long, source: TrackPlaySource) {
         val engine = ourWaveEngine ?: return
+        // Не отменяем уже идущую загрузку следующей пачки, чтобы повторные события конца трека не создавали шторм запросов.
+        if (isWaveLoading && replenishmentJob?.isActive == true) return
         val seeds = currentWaveSeeds
+        isWaveLoading = true
         playbackManager?.setLoadingFlags(
             next = source == TrackPlaySource.NEXT,
             prev = source == TrackPlaySource.PREV,
@@ -1095,7 +1098,6 @@ class WaveManager(
         )
         replenishmentJob?.cancel()
         replenishmentJob = scope.launch {
-            isWaveLoading = true
             try {
                 val excluded = buildSet {
                     lastFinishedTrack?.let { add(it.id) }
@@ -1641,6 +1643,7 @@ class WaveManager(
             return
         }
 
+        if (isWaveLoading && replenishmentJob?.isActive == true) return
         AppLogger.d("WaveManager", "🌊 Волна: вся пачка из ${waveTracks.size} треков доиграла. Запрашиваем следующую пачку...")
         loadNextWaveBatchAfterNaturalCompletion(current, crossfadeMs = crossfadeMs)
     }
@@ -1744,6 +1747,7 @@ class WaveManager(
 
     fun loadNextWaveBatchAfterNaturalCompletion(lastFinishedTrack: FullTrackInfo? = null, crossfadeMs: Long = 0L) {
         if (!isWaveMode) return
+        if (isWaveLoading && replenishmentJob?.isActive == true) return
         if (isOurWaveActive) {
             loadNextOurWaveBatch(lastFinishedTrack, crossfadeMs = crossfadeMs, source = TrackPlaySource.PLAY)
             return
@@ -1755,10 +1759,10 @@ class WaveManager(
             return
         }
 
+        isWaveLoading = true
         playbackManager?.setLoadingFlags(next = false, prev = false, play = true)
         replenishmentJob?.cancel()
         replenishmentJob = scope.launch {
-            isWaveLoading = true
             try {
                 val feedbacksToSend = pendingWaveFeedbacks.toList()
                 pendingWaveFeedbacks.clear()
