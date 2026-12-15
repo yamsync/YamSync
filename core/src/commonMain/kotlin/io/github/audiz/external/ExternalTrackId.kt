@@ -4,6 +4,7 @@ const val YOUTUBE_TRACK_PREFIX = "yt:"
 const val YOUTUBE_ARTIST_PREFIX = "yt:artist:"
 const val YOUTUBE_BROWSE_PREFIX = "yt:browse:"
 const val SOUNDCLOUD_TRACK_PREFIX = "sc:"
+const val DEEZER_TRACK_PREFIX = "dz:"
 
 fun isYouTubeTrackId(trackId: String?): Boolean =
     trackId != null && trackId.startsWith(YOUTUBE_TRACK_PREFIX) && trackId.length > YOUTUBE_TRACK_PREFIX.length
@@ -20,8 +21,11 @@ fun isYouTubeAlbumBrowseId(browseUuid: String?): Boolean =
 fun isSoundCloudTrackId(trackId: String?): Boolean =
     trackId != null && trackId.startsWith(SOUNDCLOUD_TRACK_PREFIX) && trackId.length > SOUNDCLOUD_TRACK_PREFIX.length
 
+fun isDeezerTrackId(trackId: String?): Boolean =
+    trackId != null && trackId.startsWith(DEEZER_TRACK_PREFIX) && trackId.length > DEEZER_TRACK_PREFIX.length
+
 fun isExternalTrackId(trackId: String?): Boolean =
-    isYouTubeTrackId(trackId) || isSoundCloudTrackId(trackId)
+    isYouTubeTrackId(trackId) || isSoundCloudTrackId(trackId) || isDeezerTrackId(trackId)
 
 fun extractYouTubeVideoId(trackId: String?): String? =
     if (isYouTubeTrackId(trackId)) trackId!!.removePrefix(YOUTUBE_TRACK_PREFIX) else null
@@ -52,6 +56,10 @@ fun normalizeCanonicalTrackId(trackId: String): String {
         isSoundCloudTrackId(trimmed) -> {
             val scId = trimmed.removePrefix(SOUNDCLOUD_TRACK_PREFIX).substringBefore(":")
             "$SOUNDCLOUD_TRACK_PREFIX$scId"
+        }
+        isDeezerTrackId(trimmed) -> {
+            val dzId = trimmed.removePrefix(DEEZER_TRACK_PREFIX).substringBefore(":")
+            "$DEEZER_TRACK_PREFIX$dzId"
         }
         else -> trimmed.substringBefore(":")
     }

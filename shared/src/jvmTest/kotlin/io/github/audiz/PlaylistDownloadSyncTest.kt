@@ -373,6 +373,8 @@ class PlaylistDownloadSyncTest {
         assertEquals("yt:abc123", io.github.audiz.external.normalizeCanonicalTrackId("yt:abc123"))
         assertEquals("yt:abc123", io.github.audiz.external.normalizeCanonicalTrackId("yt:abc123:0"))
         assertEquals("sc:987654", io.github.audiz.external.normalizeCanonicalTrackId("sc:987654"))
+        assertEquals("dz:555111", io.github.audiz.external.normalizeCanonicalTrackId("dz:555111"))
+        assertEquals("dz:555111", io.github.audiz.external.normalizeCanonicalTrackId("dz:555111:0"))
         assertEquals(
             "local:C:\\Music\\song.mp3",
             io.github.audiz.external.normalizeCanonicalTrackId("local:C:\\Music\\song.mp3"),
