@@ -189,10 +189,19 @@ internal object OurWaveRanker {
         return chosen
     }
 
-    /**
-     * Ранжирует кандидатов по профилю вкуса и применяет жёсткий лимит на артиста в батче
-     * плюс окно охлаждения, чтобы одни и те же исполнители не ходили по кругу.
-     */
+    internal data class RankedWaveResult(
+        val tracks: List<FullTrackInfo>,
+        val traceItems: List<WaveScoreTraceItem>,
+    )
+
+    private data class MoodBreakdown(
+        val moodOther: Float,
+        val graphPos: Float,
+        val graphCool: Float,
+    ) {
+        val total: Float get() = moodOther + graphPos + graphCool
+    }
+
     fun rankAndDiversify(
         candidates: List<FullTrackInfo>,
         profile: OurWaveTasteProfile,
@@ -206,8 +215,36 @@ internal object OurWaveRanker {
         lastPlayedAtByTasteKey: Map<String, Long> = emptyMap(),
         nowMs: Long = 0L,
         random: Random = Random.Default,
-    ): List<FullTrackInfo> {
-        if (candidates.isEmpty() || limit <= 0) return emptyList()
+    ): List<FullTrackInfo> = rankAndDiversifyDetailed(
+        candidates = candidates,
+        profile = profile,
+        mode = mode,
+        limit = limit,
+        recentArtistNames = recentArtistNames,
+        sessionMood = sessionMood,
+        originSeedsByTrackId = originSeedsByTrackId,
+        startsAfterFamiliar = startsAfterFamiliar,
+        similarityGraph = similarityGraph,
+        lastPlayedAtByTasteKey = lastPlayedAtByTasteKey,
+        nowMs = nowMs,
+        random = random,
+    ).tracks
+
+    internal fun rankAndDiversifyDetailed(
+        candidates: List<FullTrackInfo>,
+        profile: OurWaveTasteProfile,
+        mode: OurWaveMode,
+        limit: Int,
+        recentArtistNames: List<String> = emptyList(),
+        sessionMood: OurWaveSessionSnapshot = OurWaveSessionSnapshot.EMPTY,
+        originSeedsByTrackId: Map<String, String> = emptyMap(),
+        startsAfterFamiliar: Boolean = false,
+        similarityGraph: ArtistSimilarityGraph = ArtistSimilarityGraph.EMPTY,
+        lastPlayedAtByTasteKey: Map<String, Long> = emptyMap(),
+        nowMs: Long = 0L,
+        random: Random = Random.Default,
+    ): RankedWaveResult {
+        if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
 
         val maxPerArtistInBatch = when (mode) {
             OurWaveMode.DISCOVER -> 1
@@ -239,7 +276,7 @@ internal object OurWaveRanker {
             val normGenre = track.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart).orEmpty()
             val rawGenreScore = if (normGenre.isNotEmpty()) profile.genreWeights[normGenre] ?: 0f else 0f
             val genreContribution = if (rawGenreScore > 0f) ln(1.0 + rawGenreScore.toDouble()).toFloat() * 0.45f else 0f
-            val moodAdjustment = computeMoodAdjustment(
+            val moodBreakdown = computeMoodAdjustment(
                 track = track,
                 primaryArtist = primaryArtist,
                 normGenre = normGenre,
@@ -268,12 +305,28 @@ internal object OurWaveRanker {
             }
             val sessionCooldown = if (primaryArtist.isNotEmpty() && primaryArtist in sessionCooldownArtists) -1.8f else 0f
             val jitter = random.nextFloat() * 0.65f
-            val baseScore = artistContribution + genreContribution + moodAdjustment + modeAdjustment +
+            val baseScore = artistContribution + genreContribution + moodBreakdown.total + modeAdjustment +
                 freshnessAdjustment + sessionCooldown + jitter
-            RankedCandidate(track, primaryArtist, originSeed, isLiked, baseScore)
+            RankedCandidate(
+                track = track,
+                primaryArtist = primaryArtist,
+                originSeed = originSeed,
+                isFamiliar = isLiked,
+                baseScore = baseScore,
+                artistW = artistContribution,
+                genreW = genreContribution,
+                moodW = moodBreakdown.moodOther,
+                graphPos = moodBreakdown.graphPos,
+                graphCool = moodBreakdown.graphCool,
+                modeW = modeAdjustment,
+                freshW = freshnessAdjustment,
+                cooldownW = sessionCooldown,
+                jitter = jitter,
+            )
         }.toMutableList()
 
         val selected = ArrayList<FullTrackInfo>(minOf(limit, scored.size))
+        val traceItems = ArrayList<WaveScoreTraceItem>(minOf(limit, scored.size))
         val recentWindow = ArrayDeque<String>()
         for (name in recentArtistNames.takeLast(minArtistSpacing)) {
             val norm = normalizeTrackTastePart(name)
@@ -316,6 +369,7 @@ internal object OurWaveRanker {
             val chosenIdx = if (bestStrictIdx >= 0) bestStrictIdx else bestFallbackIdx
             val picked = scored.removeAt(chosenIdx)
             selected.add(picked.track)
+            traceItems.add(picked.toTraceItem())
             lastOriginSeed = picked.originSeed
             tracksSinceLastFamiliar = if (picked.isFamiliar) 0 else (tracksSinceLastFamiliar + 1)
             if (picked.primaryArtist.isNotEmpty()) {
@@ -324,7 +378,7 @@ internal object OurWaveRanker {
                 recentWindow.addLast(picked.primaryArtist)
             }
         }
-        return selected
+        return RankedWaveResult(selected, traceItems)
     }
 
     private fun computeMoodAdjustment(
@@ -334,20 +388,22 @@ internal object OurWaveRanker {
         mode: OurWaveMode,
         sessionMood: OurWaveSessionSnapshot,
         similarityGraph: ArtistSimilarityGraph,
-    ): Float {
-        var delta = 0f
+    ): MoodBreakdown {
+        var moodOther = 0f
+        var graphPos = 0f
+        var graphCool = 0f
         val isOffline = mode == OurWaveMode.OFFLINE
         if (normGenre.isNotEmpty()) {
             if (sessionMood.phase == WaveMoodPhase.LOCKED && normGenre in sessionMood.lockedGenres) {
-                delta += if (isOffline) 1.5f else 0.7f
+                moodOther += if (isOffline) 1.5f else 0.7f
             } else if (normGenre in sessionMood.cooledGenres) {
-                delta -= if (isOffline) 1.3f else 0.75f
+                moodOther -= if (isOffline) 1.3f else 0.75f
             }
         }
         if (sessionMood.phase == WaveMoodPhase.LOCKED && sessionMood.lockedYears.isNotEmpty()) {
             val year = track.albums.firstOrNull()?.year?.takeIf { it > 1900 }
             if (year != null && sessionMood.lockedYears.any { abs(it - year) <= 7 }) {
-                delta += if (isOffline) 0.65f else 0.4f
+                moodOther += if (isOffline) 0.65f else 0.4f
             }
         }
         if (primaryArtist.isNotEmpty()) {
@@ -362,7 +418,7 @@ internal object OurWaveRanker {
                 if (bestPositiveSim > 0f) {
                     val lockedMult = if (isOffline) 2.6f else 1.8f
                     val exploringMult = if (isOffline) 1.5f else 1.0f
-                    delta += bestPositiveSim * if (sessionMood.phase == WaveMoodPhase.LOCKED) lockedMult else exploringMult
+                    graphPos += bestPositiveSim * if (sessionMood.phase == WaveMoodPhase.LOCKED) lockedMult else exploringMult
                 }
                 var bestSoftSim = 0f
                 for (anchor in sessionMood.softAttentionAnchors) {
@@ -372,11 +428,11 @@ internal object OurWaveRanker {
                     if (sim > bestSoftSim) bestSoftSim = sim
                 }
                 if (bestSoftSim > 0f) {
-                    delta += bestSoftSim * if (isOffline) 1.1f else 0.75f
+                    graphPos += bestSoftSim * if (isOffline) 1.1f else 0.75f
                 }
             }
             if (primaryArtist in sessionMood.cooledArtists) {
-                delta -= if (isOffline) 2.2f else 2.6f
+                moodOther -= if (isOffline) 2.2f else 2.6f
             } else if (!similarityGraph.isEmpty() && bestPositiveSim < 0.2f && sessionMood.cooledArtists.isNotEmpty()) {
                 var maxCooledSim = 0f
                 for (cooled in sessionMood.cooledArtists) {
@@ -384,11 +440,11 @@ internal object OurWaveRanker {
                     if (sim > maxCooledSim) maxCooledSim = sim
                 }
                 if (maxCooledSim > 0.35f) {
-                    delta -= maxCooledSim * if (isOffline) 0.9f else 1.15f
+                    graphCool -= maxCooledSim * if (isOffline) 0.9f else 1.15f
                 }
             }
         }
-        return delta
+        return MoodBreakdown(moodOther = moodOther, graphPos = graphPos, graphCool = graphCool)
     }
 
     private fun computeOfflineFreshness(
@@ -417,7 +473,38 @@ internal object OurWaveRanker {
         val originSeed: String?,
         val isFamiliar: Boolean,
         val baseScore: Float,
-    )
+        val artistW: Float,
+        val genreW: Float,
+        val moodW: Float,
+        val graphPos: Float,
+        val graphCool: Float,
+        val modeW: Float,
+        val freshW: Float,
+        val cooldownW: Float,
+        val jitter: Float,
+    ) {
+        fun toTraceItem(): WaveScoreTraceItem = WaveScoreTraceItem(
+            id = track.id,
+            artist = track.artists.joinToString(", ") { it.name },
+            title = track.title,
+            genre = track.albums.firstOrNull()?.genre,
+            year = track.albums.firstOrNull()?.year,
+            originSeed = originSeed,
+            isLiked = isFamiliar,
+            score = round2(baseScore),
+            artistW = round2(artistW),
+            genreW = round2(genreW),
+            moodW = round2(moodW),
+            graphPos = round2(graphPos),
+            graphCool = round2(graphCool),
+            modeW = round2(modeW),
+            freshW = round2(freshW),
+            cooldownW = round2(cooldownW),
+            jitter = round2(jitter),
+        )
+    }
+
+    private fun round2(value: Float): Float = kotlin.math.round(value * 100f) / 100f
 
     fun buildCalibrationAnchors(
         seedTracks: List<FullTrackInfo>,
@@ -478,6 +565,7 @@ class OurWaveEngine internal constructor(
     private val artistSimilarityStore: ArtistSimilarityStore? = null,
     private val getLocalPlaylists: () -> List<LocalPlaylist> = { emptyList() },
     private val checkYouTubeAvailable: suspend () -> Boolean = { true },
+    private val traceLogger: OurWaveTraceLogger? = null,
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
     private data class CachedRadioEntry(
@@ -754,7 +842,7 @@ class OurWaveEngine internal constructor(
             anchorTracks.mapNotNull { it.artists.firstOrNull()?.name }
         val delayFamiliarAtFront = anchorTracks.isNotEmpty() || !allowCalibrationAnchor
         val onlineSimilarityGraph = artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY
-        val tailRanked = OurWaveRanker.rankAndDiversify(
+        val tailResult = OurWaveRanker.rankAndDiversifyDetailed(
             candidates = filtered,
             profile = profile,
             mode = mode,
@@ -765,19 +853,50 @@ class OurWaveEngine internal constructor(
             startsAfterFamiliar = delayFamiliarAtFront,
             similarityGraph = onlineSimilarityGraph,
         )
-        val finalTracks = anchorTracks + tailRanked
+        val finalTracks = anchorTracks + tailResult.tracks
         val rankedOrigins = buildMap {
             for (track in finalTracks) {
                 val normId = normalizeCanonicalTrackId(track.id)
                 originByTrackId[normId]?.let { put(normId, it) }
             }
         }
+        val effectiveSource = if (usingDeezerFallback) WaveEngineSource.OUR_DEEZER else WaveEngineSource.OUR_YOUTUBE
+        val effectiveFallbackReason = if (usingDeezerFallback) radioResult.failureReason else null
+        traceLogger?.recordBatch(
+            WaveBatchTrace(
+                ts = now,
+                mode = mode.name,
+                source = effectiveSource.name,
+                isFallback = usingDeezerFallback,
+                fallbackReason = effectiveFallbackReason,
+                phase = sessionMood.phase.name,
+                moodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f,
+                seedTracks = seedTracks.map { formatTraceTrack(it) },
+                positiveAnchors = sessionMood.positiveAnchors.map { formatTraceTrack(it) },
+                cooledArtists = sessionMood.cooledArtists.toList(),
+                lockedGenres = sessionMood.lockedGenres.toList(),
+                cooledGenres = sessionMood.cooledGenres.toList(),
+                poolSize = filtered.size,
+                picked = anchorTracks.map { anchor ->
+                    WaveScoreTraceItem(
+                        id = anchor.id,
+                        artist = anchor.artists.joinToString(", ") { it.name },
+                        title = anchor.title,
+                        genre = anchor.albums.firstOrNull()?.genre,
+                        year = anchor.albums.firstOrNull()?.year,
+                        originSeed = originByTrackId[normalizeCanonicalTrackId(anchor.id)] ?: "calibration_anchor",
+                        isLiked = true,
+                        score = 99f,
+                    )
+                } + tailResult.traceItems,
+            )
+        )
         return OurWaveBatchResult(
             tracks = finalTracks,
             trackOriginSeeds = rankedOrigins,
-            effectiveSource = if (usingDeezerFallback) WaveEngineSource.OUR_DEEZER else WaveEngineSource.OUR_YOUTUBE,
+            effectiveSource = effectiveSource,
             isFallback = usingDeezerFallback,
-            fallbackReason = if (usingDeezerFallback) radioResult.failureReason else null,
+            fallbackReason = effectiveFallbackReason,
         )
     }
 
@@ -813,7 +932,7 @@ class OurWaveEngine internal constructor(
         val lastPlayedAt = recentPlaybackHistory.lastPlayedAtByTasteKey()
         val filtered = filterCandidates(enrichedDownloaded, excludedNormalized, excludedTasteKeys)
         val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
-        val ranked = OurWaveRanker.rankAndDiversify(
+        val rankedResult = OurWaveRanker.rankAndDiversifyDetailed(
             candidates = filtered,
             profile = profile,
             mode = OurWaveMode.OFFLINE,
@@ -824,12 +943,34 @@ class OurWaveEngine internal constructor(
             lastPlayedAtByTasteKey = lastPlayedAt,
             nowMs = now,
         )
+        traceLogger?.recordBatch(
+            WaveBatchTrace(
+                ts = now,
+                mode = OurWaveMode.OFFLINE.name,
+                source = WaveEngineSource.OUR_OFFLINE.name,
+                isFallback = isFallback,
+                fallbackReason = fallbackReason,
+                phase = sessionMood.phase.name,
+                moodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f,
+                positiveAnchors = sessionMood.positiveAnchors.map { formatTraceTrack(it) },
+                cooledArtists = sessionMood.cooledArtists.toList(),
+                lockedGenres = sessionMood.lockedGenres.toList(),
+                cooledGenres = sessionMood.cooledGenres.toList(),
+                poolSize = filtered.size,
+                picked = rankedResult.traceItems,
+            )
+        )
         return OurWaveBatchResult(
-            tracks = ranked,
+            tracks = rankedResult.tracks,
             effectiveSource = WaveEngineSource.OUR_OFFLINE,
             isFallback = isFallback,
             fallbackReason = fallbackReason,
         )
+    }
+
+    private fun formatTraceTrack(track: FullTrackInfo): String {
+        val artist = track.artists.firstOrNull()?.name?.trim().orEmpty()
+        return if (artist.isNotEmpty()) "$artist — ${track.title}" else track.title
     }
 
     private data class RadioCollectionResult(

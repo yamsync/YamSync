@@ -729,6 +729,11 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         viewModelScope.launch { store.loadFromDisk() }
     }
 
+    private val ourWaveTraceLogger = io.github.audiz.wave.OurWaveTraceLogger(
+        scope = viewModelScope,
+        getMusicStoragePath = { settingsManager.musicStoragePath },
+    )
+
     private val trackLoudnessStore = io.github.audiz.player.TrackLoudnessStore(
         scope = viewModelScope,
         getMusicStoragePath = { settingsManager.musicStoragePath },
@@ -850,6 +855,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             artistSimilarityStore = artistSimilarityStore,
             getLocalPlaylists = { localPlaylists.toList() },
             checkYouTubeAvailable = { youTubeAvailabilityMonitor.checkAvailability() },
+            traceLogger = ourWaveTraceLogger,
         )
     }
 
@@ -874,7 +880,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getMusicStoragePath = { settingsManager.musicStoragePath },
         ourWaveEngineProvider = { ourWaveEngine },
         onStationArtistsLoaded = { artists -> artistSimilarityStore.recordStationBatch(artists) },
-    )
+    ).also { manager ->
+        manager.attachOurWaveTraceLogger(ourWaveTraceLogger)
+    }
 
     val localMediaManager = LocalMediaManager()
 
@@ -2390,6 +2398,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     override fun onCleared() {
         super.onCleared()
         artistSimilarityStore.close()
+        ourWaveTraceLogger.close()
         trackLoudnessStore.close()
         playbackManager.release()
     }

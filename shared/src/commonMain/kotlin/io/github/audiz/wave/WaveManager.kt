@@ -32,6 +32,7 @@ import io.github.audiz.releasePlaybackWakeLock
 import io.github.audiz.saveAppConfig
 import io.github.audiz.saveWaveCatalogCache
 import io.github.audiz.models.ThematicWavePreset
+import io.github.audiz.currentTimeMillis
 import io.github.audiz.util.AppLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -59,7 +60,12 @@ class WaveManager(
 ) : WavePlaybackBridge {
     private val ourWaveEngine: OurWaveEngine? by lazy { ourWaveEngineProvider?.invoke() }
     private val ourWaveSessionMood = OurWaveSessionMood()
+    private var ourWaveTraceLogger: OurWaveTraceLogger? = null
     private var playbackManager: PlaybackManager? = null
+
+    internal fun attachOurWaveTraceLogger(logger: OurWaveTraceLogger) {
+        this.ourWaveTraceLogger = logger
+    }
 
     fun attachPlayback(playback: PlaybackManager) {
         this.playbackManager = playback
@@ -757,6 +763,14 @@ class WaveManager(
 
         replenishmentJob?.cancel()
         ourWaveSessionMood.reset()
+        ourWaveTraceLogger?.recordSessionStart(
+            mode = OurWaveSeeds.modeForSeeds(seeds),
+            seeds = seeds,
+            anchor = (ourWaveAnchorTrack ?: restoredTrack)?.let { t ->
+                val a = t.artists.firstOrNull()?.name?.trim().orEmpty()
+                if (a.isNotEmpty()) "$a — ${t.title}" else t.title
+            },
+        )
         replenishmentJob = scope.launch {
             isWaveLoading = true
             try {
@@ -955,11 +969,94 @@ class WaveManager(
 
     fun onOurWaveTrackLiked(track: FullTrackInfo) {
         if (!isWaveMode || !isOurWaveActive) return
+        val phaseBefore = ourWaveSessionMood.phase
+        val confBefore = ourWaveSessionMood.moodConfidence
         val action = ourWaveSessionMood.onTrackLiked(track)
+        recordOurWaveOutcomeTrace(
+            track = track,
+            listenedMs = playbackManager?.currentTrackListenedMs() ?: 0L,
+            durationMs = track.durationMs,
+            completed = false,
+            liked = true,
+            verdict = "LIKED",
+            phaseBefore = phaseBefore,
+            confBefore = confBefore,
+            action = action,
+        )
         if (action.shouldRebuildTail) {
             val current = currentWaveTrack ?: track
             rebuildOurWaveTail(track, current, action.reason)
         }
+    }
+
+    private fun evaluateOurWaveOutcome(
+        track: FullTrackInfo,
+        listenedMs: Long,
+        durationMs: Long,
+        completed: Boolean,
+    ): SessionMoodAction {
+        val phaseBefore = ourWaveSessionMood.phase
+        val confBefore = ourWaveSessionMood.moodConfidence
+        val verdict = classifyTrackListen(listenedMs = listenedMs, durationMs = durationMs, completed = completed)
+        val action = ourWaveSessionMood.onTrackOutcome(
+            track = track,
+            listenedMs = listenedMs,
+            durationMs = durationMs,
+            completed = completed,
+        )
+        recordOurWaveOutcomeTrace(
+            track = track,
+            listenedMs = listenedMs,
+            durationMs = durationMs,
+            completed = completed,
+            liked = false,
+            verdict = verdict.name,
+            phaseBefore = phaseBefore,
+            confBefore = confBefore,
+            action = action,
+        )
+        return action
+    }
+
+    private fun recordOurWaveOutcomeTrace(
+        track: FullTrackInfo,
+        listenedMs: Long,
+        durationMs: Long,
+        completed: Boolean,
+        liked: Boolean,
+        verdict: String,
+        phaseBefore: WaveMoodPhase,
+        confBefore: Float,
+        action: SessionMoodAction,
+    ) {
+        val logger = ourWaveTraceLogger ?: return
+        val snap = ourWaveSessionMood.snapshot()
+        val actionName = when {
+            action.shouldRebuildTail -> "rebuild_tail"
+            action.dropOriginSeedId != null -> "drop_cluster"
+            else -> "none"
+        }
+        logger.recordOutcome(
+            WaveOutcomeTrace(
+                ts = currentTimeMillis(),
+                trackId = track.id,
+                artist = track.artists.joinToString(", ") { it.name },
+                title = track.title,
+                originSeed = ourWaveSessionMood.originSeedFor(track.id),
+                listenedMs = listenedMs,
+                durationMs = durationMs,
+                completed = completed,
+                liked = liked,
+                verdict = verdict,
+                phaseBefore = phaseBefore.name,
+                phaseAfter = snap.phase.name,
+                confidenceBefore = kotlin.math.round(confBefore * 100f) / 100f,
+                confidenceAfter = kotlin.math.round(snap.moodConfidence * 100f) / 100f,
+                action = actionName,
+                reason = action.reason,
+                cooledArtists = snap.cooledArtists.toList(),
+            )
+        )
     }
 
     fun onRecommendationHidden(track: FullTrackInfo, hiddenArtistName: String? = null) {
@@ -983,7 +1080,7 @@ class WaveManager(
         }
         if (isOurWaveActive) {
             val dur = track.durationMs.coerceAtLeast(180_000L)
-            val action = ourWaveSessionMood.onTrackOutcome(track, listenedMs = 0L, durationMs = dur, completed = false)
+            val action = evaluateOurWaveOutcome(track, listenedMs = 0L, durationMs = dur, completed = false)
             action.dropOriginSeedId?.let(::dropOriginSeedFromTail)
         }
     }
@@ -1287,7 +1384,7 @@ class WaveManager(
 
             if (isOurWaveActive) {
                 val moodAction = if (oldTrack != null) {
-                    ourWaveSessionMood.onTrackOutcome(
+                    evaluateOurWaveOutcome(
                         track = oldTrack,
                         listenedMs = oldListenedMs,
                         durationMs = oldDurationMs,
@@ -1526,7 +1623,7 @@ class WaveManager(
             val nextTrack = waveTracks[waveCurrentIndex]
             if (isOurWaveActive && current != null) {
                 val dur = current.durationMs.takeIf { it > 0L } ?: (playbackManager?.durationMs ?: 0L)
-                val moodAction = ourWaveSessionMood.onTrackOutcome(
+                val moodAction = evaluateOurWaveOutcome(
                     track = current,
                     listenedMs = dur,
                     durationMs = dur,
