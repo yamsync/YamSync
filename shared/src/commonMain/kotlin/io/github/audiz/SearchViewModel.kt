@@ -734,6 +734,17 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getMusicStoragePath = { settingsManager.musicStoragePath },
     )
 
+    private val trackPlayStatsStore = io.github.audiz.player.TrackPlayStatsStore(
+        scope = viewModelScope,
+        getMusicStoragePath = { settingsManager.musicStoragePath },
+    ).also { store ->
+        viewModelScope.launch {
+            store.loadFromDisk()
+            recentPlaybackHistory.awaitLoaded()
+            store.bootstrapFromHistoryIfEmpty(recentPlaybackHistory.allEntriesSnapshot())
+        }
+    }
+
     private val trackLoudnessStore = io.github.audiz.player.TrackLoudnessStore(
         scope = viewModelScope,
         getMusicStoragePath = { settingsManager.musicStoragePath },
@@ -856,6 +867,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             getLocalPlaylists = { localPlaylists.toList() },
             checkYouTubeAvailable = { youTubeAvailabilityMonitor.checkAvailability() },
             traceLogger = ourWaveTraceLogger,
+            trackPlayStatsStore = trackPlayStatsStore,
         )
     }
 
@@ -985,12 +997,21 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 durationMs = playerDurationMs,
                 origin = playbackOrigin,
             )
+            trackPlayStatsStore.recordPlay(
+                trackId = trackId,
+                track = info,
+                title = playerTrackTitle,
+                artist = playerArtistName,
+                coverUri = resolvedCover,
+                durationMs = playerDurationMs,
+            )
             if (!resolvedCover.isNullOrBlank()) {
                 latestHistoryCoverUri = resolvedCover
             }
         },
         onPlaybackOutcome = { trackId, listenedMs, durationMs, completed ->
             recentPlaybackHistory.recordOutcome(trackId, listenedMs, durationMs, completed)
+            trackPlayStatsStore.recordOutcome(trackId, listenedMs, durationMs, completed)
         },
         onTrackStarted = { trackId, title, artist, cover, isWave, source ->
             if (source == TrackPlaySource.NEXT && isTracksListVisible && !isPreviewingTrackList) {
@@ -2400,6 +2421,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         super.onCleared()
         artistSimilarityStore.close()
         ourWaveTraceLogger.close()
+        trackPlayStatsStore.close()
         trackLoudnessStore.close()
         playbackManager.release()
     }

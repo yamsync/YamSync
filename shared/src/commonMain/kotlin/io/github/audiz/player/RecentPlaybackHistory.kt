@@ -259,7 +259,14 @@ internal class RecentPlaybackHistory(
         return result
     }
 
-    fun artistImplicitScores(currentNowMs: Long = nowMs()): Map<String, Float> {
+    fun allEntriesSnapshot(): List<PlaybackHistoryEntry> = synchronized(lock) {
+        plays.toList()
+    }
+
+    fun artistImplicitScores(
+        currentNowMs: Long = nowMs(),
+        fatiguedTrackKeys: Set<String> = emptySet(),
+    ): Map<String, Float> {
         val snapshot = synchronized(lock) { plays.toList() }
         if (snapshot.isEmpty()) return emptyMap()
         val scores = HashMap<String, Float>()
@@ -275,8 +282,10 @@ internal class RecentPlaybackHistory(
                     entry.listenedMs in INSTANT_FLICK_MS..skipCutoffMs ||
                         (entry.listenedMs == 0L && entry.playedAt > 0L && currentNowMs - entry.playedAt >= DUPLICATE_WINDOW_MS)
                     )
+            val isFatiguedSkip = (isInstantFlick || isEarlySkip) && entry.key.isNotBlank() && entry.key in fatiguedTrackKeys
             val delta = when {
                 entry.completed || (entry.durationMs > 0L && entry.listenedMs >= entry.durationMs * 0.75) -> 0.5f
+                isFatiguedSkip -> 0f
                 isInstantFlick -> -0.15f
                 isEarlySkip -> -0.45f
                 else -> 0.1f

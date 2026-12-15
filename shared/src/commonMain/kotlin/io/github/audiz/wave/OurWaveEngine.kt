@@ -16,6 +16,8 @@ import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.player.RecentPlaybackHistory
+import io.github.audiz.player.TrackPlayStatsStore
+import io.github.audiz.player.TrackPlayStatsView
 import io.github.audiz.util.AppLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -213,6 +215,7 @@ internal object OurWaveRanker {
         startsAfterFamiliar: Boolean = false,
         similarityGraph: ArtistSimilarityGraph = ArtistSimilarityGraph.EMPTY,
         lastPlayedAtByTasteKey: Map<String, Long> = emptyMap(),
+        trackStats: TrackPlayStatsView = TrackPlayStatsView.EMPTY,
         nowMs: Long = 0L,
         random: Random = Random.Default,
     ): List<FullTrackInfo> = rankAndDiversifyDetailed(
@@ -226,6 +229,7 @@ internal object OurWaveRanker {
         startsAfterFamiliar = startsAfterFamiliar,
         similarityGraph = similarityGraph,
         lastPlayedAtByTasteKey = lastPlayedAtByTasteKey,
+        trackStats = trackStats,
         nowMs = nowMs,
         random = random,
     ).tracks
@@ -241,6 +245,7 @@ internal object OurWaveRanker {
         startsAfterFamiliar: Boolean = false,
         similarityGraph: ArtistSimilarityGraph = ArtistSimilarityGraph.EMPTY,
         lastPlayedAtByTasteKey: Map<String, Long> = emptyMap(),
+        trackStats: TrackPlayStatsView = TrackPlayStatsView.EMPTY,
         nowMs: Long = 0L,
         random: Random = Random.Default,
     ): RankedWaveResult {
@@ -275,7 +280,10 @@ internal object OurWaveRanker {
             }
             val normGenre = track.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart).orEmpty()
             val rawGenreScore = if (normGenre.isNotEmpty()) profile.genreWeights[normGenre] ?: 0f else 0f
-            val genreContribution = if (rawGenreScore > 0f) ln(1.0 + rawGenreScore.toDouble()).toFloat() * 0.45f else 0f
+            // В онлайн-режиме YouTube-кандидаты почти не имеют тега жанра: уменьшаем вес жанра,
+            // чтобы подмешанные знакомые лайки с жанром не получали несправедливый перекос.
+            val genreMultiplier = if (mode == OurWaveMode.OFFLINE) 0.45f else 0.15f
+            val genreContribution = if (rawGenreScore > 0f) ln(1.0 + rawGenreScore.toDouble()).toFloat() * genreMultiplier else 0f
             val moodBreakdown = computeMoodAdjustment(
                 track = track,
                 primaryArtist = primaryArtist,
@@ -292,16 +300,20 @@ internal object OurWaveRanker {
                 OurWaveMode.DISCOVER -> if (isLiked) -4.5f else 0.5f
                 OurWaveMode.OFFLINE -> if (isLiked) 1.2f else 0.2f
                 OurWaveMode.PERSONAL -> when {
-                    isVibeMatchedLike -> 1.35f
-                    isLiked -> 0.95f
+                    isVibeMatchedLike -> 0.85f
+                    isLiked -> 0.35f
                     else -> 0.4f
                 }
                 OurWaveMode.TRACK -> 0.2f
             }
-            val freshnessAdjustment = if (mode == OurWaveMode.OFFLINE && nowMs > 0L && lastPlayedAtByTasteKey.isNotEmpty()) {
-                computeOfflineFreshness(tasteKeys, lastPlayedAtByTasteKey, nowMs)
-            } else {
-                0f
+            val freshnessAdjustment = when {
+                nowMs > 0L && !trackStats.isEmpty() -> {
+                    trackStats.freshnessAdjustment(tasteKeys, nowMs, isOffline = mode == OurWaveMode.OFFLINE)
+                }
+                mode == OurWaveMode.OFFLINE && nowMs > 0L && lastPlayedAtByTasteKey.isNotEmpty() -> {
+                    computeOfflineFreshness(tasteKeys, lastPlayedAtByTasteKey, nowMs)
+                }
+                else -> 0f
             }
             val sessionCooldown = if (primaryArtist.isNotEmpty() && primaryArtist in sessionCooldownArtists) -1.8f else 0f
             val jitter = random.nextFloat() * 0.65f
@@ -566,6 +578,7 @@ class OurWaveEngine internal constructor(
     private val getLocalPlaylists: () -> List<LocalPlaylist> = { emptyList() },
     private val checkYouTubeAvailable: suspend () -> Boolean = { true },
     private val traceLogger: OurWaveTraceLogger? = null,
+    private val trackPlayStatsStore: TrackPlayStatsStore? = null,
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
     private data class CachedRadioEntry(
@@ -613,11 +626,17 @@ class OurWaveEngine internal constructor(
         recentPlaybackHistory.awaitLoaded()
         awaitHiddenStoreLoaded()
         artistSimilarityStore?.awaitLoaded()
+        trackPlayStatsStore?.awaitLoaded()
 
         val mode = OurWaveSeeds.modeForSeeds(seeds)
         val now = nowMs()
+        val statsView = trackPlayStatsStore?.snapshot() ?: TrackPlayStatsView.EMPTY
+        val fatiguedKeys = statsView.fatiguedKeys(now)
         val likes = likedTracksStore.allEntriesSortedNewestFirst()
-        val implicitScores = recentPlaybackHistory.artistImplicitScores(currentNowMs = now)
+        val implicitScores = recentPlaybackHistory.artistImplicitScores(
+            currentNowMs = now,
+            fatiguedTrackKeys = fatiguedKeys,
+        )
         val profile = OurWaveRanker.buildTasteProfile(likes, implicitScores, now)
         val downloaded = withContext(DispatcherIO) {
             try {
@@ -784,17 +803,16 @@ class OurWaveEngine internal constructor(
             addCandidate(candidate, originSeed = originSeed)
         }
 
+        val onlineSimilarityGraph = artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY
+
         if (mode == OurWaveMode.PERSONAL && radioResult.candidates.isNotEmpty()) {
             val familiarLimit = if (calibrationAnchors.isNotEmpty()) 2 else 3
             val radioArtists = radioResult.candidates
                 .mapNotNull { (_, track) -> track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
                 .filterTo(HashSet()) { it.isNotEmpty() }
-            val eligibleLikes = if (sessionMood.cooledArtists.isEmpty()) {
-                likes
-            } else {
-                likes.filter { entry ->
-                    normalizeTrackTastePart(entry.artist.substringBefore(",")) !in sessionMood.cooledArtists
-                }
+            val eligibleLikes = likes.filter { entry ->
+                val primaryArtist = normalizeTrackTastePart(entry.artist.substringBefore(","))
+                primaryArtist !in sessionMood.cooledArtists && entry.key !in fatiguedKeys
             }
             val (vibeMatchedEntries, otherEntries) = eligibleLikes.partition { entry ->
                 val primaryArtist = normalizeTrackTastePart(entry.artist.substringBefore(","))
@@ -805,7 +823,17 @@ class OurWaveEngine internal constructor(
                     sessionMood.lockedYears.any { abs(it - entry.year) <= 7 }
                 artistHit || genreHit || yearHit
             }
-            val prioritizedFamiliar = vibeMatchedEntries.shuffled().map { it.toPlaybackTrackInfo() } +
+            // Приоритет: давно не слышанные любимые треки (rediscovery) в текущем вайбе, затем свежие лайки.
+            val rediscovery = statsView.rediscoveryTracks(now, limit = 16).filter { track ->
+                val primaryArtist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
+                if (primaryArtist.isEmpty() || primaryArtist in sessionMood.cooledArtists) return@filter false
+                primaryArtist in radioArtists || sessionMood.positiveAnchors.any { anchor ->
+                    val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
+                    anchorArtist.isNotEmpty() && onlineSimilarityGraph.similarity(anchorArtist, primaryArtist) >= 0.35f
+                }
+            }
+            val prioritizedFamiliar = rediscovery.shuffled() +
+                vibeMatchedEntries.shuffled().map { it.toPlaybackTrackInfo() } +
                 otherEntries.shuffled().map { it.toPlaybackTrackInfo() }
             var addedFamiliar = 0
             for (fam in prioritizedFamiliar) {
@@ -841,7 +869,6 @@ class OurWaveEngine internal constructor(
         val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name } +
             anchorTracks.mapNotNull { it.artists.firstOrNull()?.name }
         val delayFamiliarAtFront = anchorTracks.isNotEmpty() || !allowCalibrationAnchor
-        val onlineSimilarityGraph = artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY
         val tailResult = OurWaveRanker.rankAndDiversifyDetailed(
             candidates = filtered,
             profile = profile,
@@ -852,6 +879,8 @@ class OurWaveEngine internal constructor(
             originSeedsByTrackId = originByTrackId,
             startsAfterFamiliar = delayFamiliarAtFront,
             similarityGraph = onlineSimilarityGraph,
+            trackStats = statsView,
+            nowMs = now,
         )
         val finalTracks = anchorTracks + tailResult.tracks
         val rankedOrigins = buildMap {
@@ -930,6 +959,7 @@ class OurWaveEngine internal constructor(
             .mergedWith(playlistEdges)
             .mergedWith(historyEdges)
         val lastPlayedAt = recentPlaybackHistory.lastPlayedAtByTasteKey()
+        val statsView = trackPlayStatsStore?.snapshot() ?: TrackPlayStatsView.EMPTY
         val filtered = filterCandidates(enrichedDownloaded, excludedNormalized, excludedTasteKeys)
         val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
         val rankedResult = OurWaveRanker.rankAndDiversifyDetailed(
@@ -941,6 +971,7 @@ class OurWaveEngine internal constructor(
             sessionMood = sessionMood,
             similarityGraph = combinedGraph,
             lastPlayedAtByTasteKey = lastPlayedAt,
+            trackStats = statsView,
             nowMs = now,
         )
         traceLogger?.recordBatch(
