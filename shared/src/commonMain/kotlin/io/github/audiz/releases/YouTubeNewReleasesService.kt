@@ -43,6 +43,7 @@ internal class YouTubeAvailabilityMonitor(
     var status: YouTubeAvailabilityStatus = YouTubeAvailabilityStatus.UNKNOWN
         private set
 
+    @kotlin.concurrent.Volatile
     private var lastCheckedAtMs: Long = 0L
 
     suspend fun checkAvailability(force: Boolean = false): Boolean {
@@ -59,17 +60,32 @@ internal class YouTubeAvailabilityMonitor(
                     return@withLock false
                 }
             }
-            val reachable = try {
-                probe()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                false
+            val wasAvailable = status == YouTubeAvailabilityStatus.AVAILABLE
+            var reachable = runProbe()
+            // Защита от разового сетевого/прокси-лага при перепроверке уже работавшего YouTube.
+            if (!reachable && wasAvailable) {
+                AppLogger.w("YouTubeAvailability", "Повторная проверка доступности YouTube после разового сбоя")
+                reachable = runProbe()
             }
             status = if (reachable) YouTubeAvailabilityStatus.AVAILABLE else YouTubeAvailabilityStatus.UNAVAILABLE
             lastCheckedAtMs = nowMs()
+            if (!reachable) {
+                AppLogger.w(
+                    "YouTubeAvailability",
+                    "YouTube помечен как недоступный на ${unavailableCooldownMs / 1000}с"
+                )
+            }
             reachable
         }
+    }
+
+    private suspend fun runProbe(): Boolean = try {
+        probe()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        AppLogger.w("YouTubeAvailability", "Ошибка проверки доступности YouTube: ${t.message}")
+        false
     }
 
     fun invalidate() {

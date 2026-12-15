@@ -406,12 +406,20 @@ class YouTubeMusicClient(
                 val response = getHttpClient().get("https://music.youtube.com/generate_204") {
                     header(HttpHeaders.UserAgent, WEB_USER_AGENT)
                 }
-                response.status.value in 200..399
+                val ok = response.status.value in 200..399
+                if (!ok) {
+                    CoreLogger.w("YouTubeMusicClient", "probeReachable: HTTP ${response.status.value}")
+                }
+                ok
+            }
+            if (result == null) {
+                CoreLogger.w("YouTubeMusicClient", "probeReachable: таймаут ${timeoutMs}мс")
             }
             result == true
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            CoreLogger.w("YouTubeMusicClient", "probeReachable: ошибка ${t::class.simpleName}: ${t.message}")
             false
         }
     }

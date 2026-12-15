@@ -330,6 +330,7 @@ class PlaybackManager(
     }
 
     internal var checkYouTubeAvailable: (suspend () -> Boolean)? = null
+    internal var onYouTubeAvailable: (() -> Unit)? = null
     internal var isSoundCloudEnabled: (() -> Boolean)? = null
     private val resolvedDeezerIds = LinkedHashMap<String, Pair<String, Long?>>()
     internal var isRecordOnlyListened: () -> Boolean = { false }
@@ -530,6 +531,9 @@ class PlaybackManager(
                     scope.launch { reportStreamReadFailure(failedTrackId) }
                 },
                 onStreamMetaResolved = { resolvedTrackId, meta ->
+                    if (io.github.audiz.external.isYouTubeTrackId(resolvedTrackId)) {
+                        onYouTubeAvailable?.invoke()
+                    }
                     val loudnessDb = meta.loudnessDb
                     val metaDurationMs = meta.durationMs?.takeIf { it > 0L }
                     if ((loudnessDb != null && loudnessDb.isFinite()) || metaDurationMs != null) {
@@ -1007,6 +1011,10 @@ class PlaybackManager(
                 if (io.github.audiz.external.isYouTubeTrackId(effectiveTrackId)) {
                     val ytAvailable = checkYouTubeAvailable?.invoke() ?: true
                     if (!ytAvailable) {
+                        io.github.audiz.util.AppLogger.w(
+                            "PlaybackManager",
+                            "Остановка воспроизведения [$effectiveTrackId]: YouTube недоступен по результатам проверки"
+                        )
                         audioPlayer.stop()
                         isPlaying = false
                         isPaused = false
