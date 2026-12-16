@@ -64,45 +64,56 @@ internal fun TasteStatisticsContent(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 1. Четыре карточки-метрики
+        // 1. Четыре карточки-метрики (4×1 на широких окнах, 2×2 на узких)
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val cols = if (maxWidth >= 520.dp) 4 else 2
+            val isWide = maxWidth >= 520.dp
             val gap = 8.dp
-            val cardWidth = (maxWidth - gap * (cols - 1)) / cols
-
             val coveragePct = if (data.likedArtistsTotal > 0) {
                 (data.likedArtistsCovered * 100) / data.likedArtistsTotal
             } else 0
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(gap),
-                verticalArrangement = Arrangement.spacedBy(gap),
-                maxItemsInEachRow = cols,
-            ) {
-                StatMetricCard(
-                    title = "Дослушано",
-                    value = "${data.totalCompletedPlays}",
-                    subtitle = formatListeningDuration(data.estimatedListeningMinutes),
-                    modifier = Modifier.width(cardWidth),
-                )
-                StatMetricCard(
-                    title = "Любимые",
-                    value = "${data.likesCount}",
-                    subtitle = if (data.softLikesCount > 0) "+${data.softLikesCount} мягких" else "в библиотеке",
-                    modifier = Modifier.width(cardWidth),
-                )
-                StatMetricCard(
-                    title = "Граф вкуса",
-                    value = "${data.graphArtistCount}",
-                    subtitle = if (data.likedArtistsTotal > 0) "покрытие $coveragePct%" else "${data.graphEdgeCount} связей",
-                    modifier = Modifier.width(cardWidth),
-                )
-                StatMetricCard(
-                    title = "Точность волны",
-                    value = data.waveLockedHitRatePercent?.let { "$it%" } ?: "—",
-                    subtitle = if (data.waveEvaluatedTracks > 0) "оценок: ${data.waveEvaluatedTracks}" else "мало данных",
-                    modifier = Modifier.width(cardWidth),
-                )
+            val cards = listOf(
+                Triple("Дослушано", "${data.totalCompletedPlays}", formatListeningDuration(data.estimatedListeningMinutes)),
+                Triple("Любимые", "${data.likesCount}", if (data.softLikesCount > 0) "+${data.softLikesCount} мягких" else "в библиотеке"),
+                Triple("Граф вкуса", "${data.graphArtistCount}", if (data.likedArtistsTotal > 0) "покрытие $coveragePct%" else "${data.graphEdgeCount} связей"),
+                Triple("Точность волны", data.waveLockedHitRatePercent?.let { "$it%" } ?: "—", if (data.waveEvaluatedTracks > 0) "оценок: ${data.waveEvaluatedTracks}" else "мало данных"),
+            )
+
+            if (isWide) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    cards.forEach { (title, value, subtitle) ->
+                        StatMetricCard(
+                            title = title,
+                            value = value,
+                            subtitle = subtitle,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    cards.chunked(2).forEach { rowCards ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(gap),
+                        ) {
+                            rowCards.forEach { (title, value, subtitle) ->
+                                StatMetricCard(
+                                    title = title,
+                                    value = value,
+                                    subtitle = subtitle,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
