@@ -62,6 +62,11 @@ data class TrackPlayStatEntry(
             completedCount > skipCount &&
             recentSkips == 0
 
+    fun softLikeLevel(): Float {
+        if (!isSoftLiked()) return 0f
+        return (completedCount.toFloat() / SOFT_LIKE_MAX_COMPLETIONS.toFloat()).coerceIn(0.1f, 1f)
+    }
+
     fun isRediscoveryCandidate(nowMs: Long): Boolean {
         if (completedCount < 3 || skipCount > completedCount) return false
         if (lastPlayedAt <= 0L || title.isBlank() || trackId.isBlank() || trackId.startsWith("liked:")) return false
@@ -95,6 +100,7 @@ data class TrackPlayStatEntry(
 
     private companion object {
         const val SOFT_LIKE_MIN_COMPLETIONS = 2
+        const val SOFT_LIKE_MAX_COMPLETIONS = 20
         const val RECENT_PLAYS_HALF_LIFE_DAYS = 7.0
         const val REDISCOVERY_MIN_DAYS = 21.0
         const val RECENT_SKIP_COOLDOWN_DAYS = 14.0
@@ -453,12 +459,17 @@ internal class TrackPlayStatsStore(
         if (changed) scheduleFlush()
     }
 
-    fun isTrackSoftLiked(track: FullTrackInfo, minCompletions: Int = 2): Boolean {
+    fun trackSoftLikeLevel(track: FullTrackInfo): Float {
         val artists = track.artists.map { it.name }
         val keys = buildTrackTasteLookupKeys(artists.joinToString(", "), track.title, artists, track.version)
-        if (keys.isEmpty()) return false
+        if (keys.isEmpty()) return 0f
         return synchronized(lock) {
-            keys.any { k -> statsByKey[k]?.isSoftLiked(minCompletions) == true }
+            var best = 0f
+            for (k in keys) {
+                val lvl = statsByKey[k]?.softLikeLevel() ?: 0f
+                if (lvl > best) best = lvl
+            }
+            best
         }
     }
 

@@ -1257,10 +1257,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     private var playerLibraryState by mutableStateOf(PlayerLibraryState())
 
-    private fun isCurrentTrackSoftLiked(track: FullTrackInfo?): Boolean {
+    private fun currentTrackSoftLikeLevel(track: FullTrackInfo?): Float {
         trackStatsVersion // Подписка Compose на обновления статистики прослушиваний
-        val target = track ?: return false
-        return trackPlayStatsStore.isTrackSoftLiked(target)
+        val target = track ?: return 0f
+        return trackPlayStatsStore.trackSoftLikeLevel(target)
     }
 
     internal fun playerUiState(showWavePreview: Boolean): PlayerUiState {
@@ -1288,7 +1288,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             isPrevLoading = isPrevTrackLoading,
             isPlayLoading = isPlayTrackLoading,
             isFavorite = isCurrentTrackLiked,
-            isSoftFavorite = !isCurrentTrackLiked && isCurrentTrackSoftLiked(target),
+            softFavoriteLevel = if (isCurrentTrackLiked) 0f else currentTrackSoftLikeLevel(target),
             isDisliked = !isLocal && isCurrentTrackDisliked,
             isLocalTrack = isLocal,
             canSaveTrack = trackId != null && !isLocal,

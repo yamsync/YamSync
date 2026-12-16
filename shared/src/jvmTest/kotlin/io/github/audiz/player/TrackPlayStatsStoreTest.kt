@@ -171,6 +171,7 @@ class TrackPlayStatsStoreTest {
             assertEquals(3, entry?.completedCount)
             assertTrue(entry?.isRediscoveryCandidate(now) == true)
             assertTrue(entry?.isSoftLiked() == true)
+            assertEquals(3f / 20f, entry?.softLikeLevel() ?: 0f, 0.001f)
 
             val profile = OurWaveRanker.buildTasteProfile(
                 likes = emptyList(),

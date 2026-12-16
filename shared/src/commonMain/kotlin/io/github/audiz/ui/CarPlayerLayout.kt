@@ -196,7 +196,7 @@ private fun CompactFullPlayer(
                         Spacer(Modifier.width(8.dp))
                         FavoriteButton(
                             isFavorite = state.isFavorite,
-                            isSoftFavorite = state.isSoftFavorite,
+                            softFavoriteLevel = state.softFavoriteLevel,
                             size = if (short) 40.dp else 48.dp,
                             onClick = toggleFavorite,
                         )

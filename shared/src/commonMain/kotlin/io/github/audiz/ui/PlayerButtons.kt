@@ -22,7 +22,12 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.lerp
 import kotlinx.coroutines.isActive
 import io.github.audiz.dsp.AudioVisualizer
 import androidx.compose.material.icons.Icons
@@ -266,12 +271,71 @@ fun DownloadStateButton(
     }
 }
 
-private val SoftFavoriteTint = Color(0xFFFF6B8A)
+private fun buildMaterialHeartPath(w: Float, h: Float): Path {
+    val sx = w / 24f
+    val sy = h / 24f
+    return Path().apply {
+        moveTo(12f * sx, 21.35f * sy)
+        lineTo(10.55f * sx, 20.03f * sy)
+        cubicTo(5.4f * sx, 15.36f * sy, 2f * sx, 12.28f * sy, 2f * sx, 8.5f * sy)
+        cubicTo(2f * sx, 5.42f * sy, 4.42f * sx, 3f * sy, 7.5f * sx, 3f * sy)
+        cubicTo(9.24f * sx, 3f * sy, 10.91f * sx, 3.81f * sy, 12f * sx, 5.09f * sy)
+        cubicTo(13.09f * sx, 3.81f * sy, 14.76f * sx, 3f * sy, 16.5f * sx, 3f * sy)
+        cubicTo(19.58f * sx, 3f * sy, 22f * sx, 5.42f * sy, 22f * sx, 8.5f * sy)
+        cubicTo(22f * sx, 12.28f * sy, 18.6f * sx, 15.36f * sy, 13.45f * sx, 20.04f * sy)
+        close()
+    }
+}
+
+@Composable
+fun SoftFavoriteHeartIcon(
+    level: Float,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    baseColor: Color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+) {
+    val clamped = level.coerceIn(0f, 1f)
+    val outlineTint = lerp(baseColor, accentColor, 0.30f + 0.70f * clamped)
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        if (clamped > 0f) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val heart = buildMaterialHeartPath(size.width, size.height)
+                val minDim = minOf(size.width, size.height)
+                // Внутри clipPath наружная половина Stroke обрезается, оставляя свечение только по внутреннему кольцу.
+                val maxInnerWidth = minDim * (0.14f + 0.34f * clamped)
+                clipPath(heart) {
+                    drawPath(
+                        path = heart,
+                        color = accentColor.copy(alpha = 0.08f + 0.14f * clamped),
+                        style = Stroke(width = maxInnerWidth, join = StrokeJoin.Round),
+                    )
+                    drawPath(
+                        path = heart,
+                        color = accentColor.copy(alpha = 0.12f + 0.22f * clamped),
+                        style = Stroke(width = maxInnerWidth * 0.65f, join = StrokeJoin.Round),
+                    )
+                    drawPath(
+                        path = heart,
+                        color = accentColor.copy(alpha = 0.18f + 0.30f * clamped),
+                        style = Stroke(width = maxInnerWidth * 0.32f, join = StrokeJoin.Round),
+                    )
+                }
+            }
+        }
+        Icon(
+            imageVector = Icons.Filled.FavoriteBorder,
+            contentDescription = contentDescription,
+            tint = outlineTint,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
 
 @Composable
 fun FavoriteButton(
     isFavorite: Boolean,
-    isSoftFavorite: Boolean = false,
+    softFavoriteLevel: Float = 0f,
     modifier: Modifier = Modifier,
     size: Dp = 28.dp,
     onClick: () -> Unit
@@ -284,16 +348,41 @@ fun FavoriteButton(
             modifier = modifier,
             onClick = onClick
         )
-    } else if (isSoftFavorite) {
-        OutlineIconButton(
-            icon = Icons.Filled.FavoriteBorder,
-            contentDescription = "Часто слушаете · добавить в любимые",
-            size = size,
-            contentColor = SoftFavoriteTint,
-            borderColor = SoftFavoriteTint.copy(alpha = 0.45f),
-            modifier = modifier,
-            onClick = onClick
+    } else if (softFavoriteLevel > 0f) {
+        val clamped = softFavoriteLevel.coerceIn(0f, 1f)
+        val interactionSource = remember { MutableInteractionSource() }
+        val isPressed by interactionSource.collectIsPressedAsState()
+        val scale by animateFloatAsState(
+            targetValue = if (isPressed) 0.88f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessLow
+            ),
+            label = "softFavoriteScale"
         )
+        val accent = MaterialTheme.colorScheme.primary
+        val borderColor = lerp(
+            MaterialTheme.colorScheme.outlineVariant,
+            accent,
+            0.25f + 0.55f * clamped,
+        )
+        Box(
+            modifier = modifier
+                .size(size)
+                .scale(scale)
+                .clip(CircleShape)
+                .border(0.5.dp, borderColor, CircleShape)
+                .clickable(interactionSource = interactionSource, onClick = onClick)
+                .pointerHoverIcon(PointerIcon.Hand),
+            contentAlignment = Alignment.Center,
+        ) {
+            SoftFavoriteHeartIcon(
+                level = clamped,
+                contentDescription = "Часто слушаете · добавить в любимые",
+                accentColor = accent,
+                modifier = Modifier.size(size * 0.44f),
+            )
+        }
     } else {
         OutlineIconButton(
             icon = Icons.Filled.FavoriteBorder,

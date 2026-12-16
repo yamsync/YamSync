@@ -22,7 +22,7 @@ data class PlayerUiState(
     val isSavingToDisk: Boolean = false,
     val isSharing: Boolean = false,
     val isFavorite: Boolean = false,
-    val isSoftFavorite: Boolean = false,
+    val softFavoriteLevel: Float = 0f,
     val isDisliked: Boolean = false,
     val playlistCount: Int = 0,
     val isConfigActive: Boolean = false,

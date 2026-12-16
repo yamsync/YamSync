@@ -248,17 +248,33 @@ fun DesktopPlayerBar(
                         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        CompactPlayerAction(
-                            if (state.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            when {
-                                state.isFavorite -> "Убрать из любимых"
-                                state.isSoftFavorite -> "Часто слушаете · добавить в любимые"
-                                else -> "Добавить в любимые"
-                            },
-                            actions.onToggleFavorite,
-                            active = state.isFavorite,
-                            tintOverride = if (!state.isFavorite && state.isSoftFavorite) Color(0xFFFF6B8A) else null,
-                        )
+                        if (!state.isFavorite && state.softFavoriteLevel > 0f) {
+                            val canToggle = actions.onToggleFavorite != null
+                            Box(
+                                modifier = Modifier.size(buttonSize).clip(RoundedCornerShape(6.dp))
+                                    .clickable(
+                                        enabled = canToggle,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { actions.onToggleFavorite?.invoke() }
+                                    )
+                                    .pointerHoverIcon(if (canToggle) PointerIcon.Hand else PointerIcon.Default),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                SoftFavoriteHeartIcon(
+                                    level = state.softFavoriteLevel,
+                                    contentDescription = "Часто слушаете · добавить в любимые",
+                                    modifier = Modifier.size(minOf(17.dp, buttonSize * 0.65f)),
+                                )
+                            }
+                        } else {
+                            CompactPlayerAction(
+                                if (state.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                if (state.isFavorite) "Убрать из любимых" else "Добавить в любимые",
+                                actions.onToggleFavorite,
+                                active = state.isFavorite,
+                            )
+                        }
                         PlayerSaveButton(state, actions.onSaveOrManageTrack, buttonSize, iconSize = 17.dp)
                         PlayerPlaylistButton(state, actions.onAddToPlaylist, buttonSize, iconSize = 17.dp)
                         PlayerMoreMenuButton(
@@ -312,11 +328,10 @@ private fun CompactPlayerAction(
     onClick: (() -> Unit)?,
     size: Dp = 28.dp,
     active: Boolean = false,
-    tintOverride: Color? = null,
     isLoading: Boolean = false,
     enabled: Boolean = true
 ) {
-    val tint = tintOverride ?: if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
     Box(
         modifier = Modifier.size(size).clip(RoundedCornerShape(6.dp))
             .clickable(
