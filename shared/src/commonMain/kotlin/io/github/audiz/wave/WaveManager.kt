@@ -841,6 +841,7 @@ class WaveManager(
         if (result.isFallback && (!wasFallback || prevSource != result.effectiveSource || notifyOnInitialFallback)) {
             val targetLabel = when (result.effectiveSource) {
                 WaveEngineSource.OUR_DEEZER -> "Deezer"
+                WaveEngineSource.OUR_SOUNDCLOUD -> "SoundCloud"
                 WaveEngineSource.OUR_OFFLINE -> "диск"
                 else -> result.effectiveSource.badgeLabel
             }

@@ -805,16 +805,20 @@ class OurWaveEngine internal constructor(
                 ytRadioResult
             }
         }
+        val usingSoundCloudFallback: Boolean
         val radioResult: RadioCollectionResult = if (isSoundCloudWaveEnabled()) {
             if (baseRadioResult.candidates.isEmpty()) {
                 val scFallback = collectSoundCloudRelatedCandidates(seedTracks, maxSeeds = 2, maxCandidates = 24)
                 if (scFallback.candidates.isNotEmpty()) {
+                    usingSoundCloudFallback = true
                     AppLogger.i(TAG, "Переключились на SoundCloud Related (${scFallback.candidates.size} кандидатов)")
                     scFallback.copy(failureReason = baseRadioResult.failureReason)
                 } else {
+                    usingSoundCloudFallback = false
                     baseRadioResult
                 }
             } else if (mode == OurWaveMode.PERSONAL || mode == OurWaveMode.DISCOVER) {
+                usingSoundCloudFallback = false
                 val scMix = collectSoundCloudRelatedCandidates(seedTracks, maxSeeds = 1, maxCandidates = 8)
                 if (scMix.candidates.isNotEmpty()) {
                     baseRadioResult.copy(candidates = baseRadioResult.candidates + scMix.candidates)
@@ -822,9 +826,11 @@ class OurWaveEngine internal constructor(
                     baseRadioResult
                 }
             } else {
+                usingSoundCloudFallback = false
                 baseRadioResult
             }
         } else {
+            usingSoundCloudFallback = false
             baseRadioResult
         }
         if (radioResult.candidates.isEmpty() && downloaded.isNotEmpty()) {
@@ -969,14 +975,19 @@ class OurWaveEngine internal constructor(
                 originByTrackId[normId]?.let { put(normId, it) }
             }
         }
-        val effectiveSource = if (usingDeezerFallback) WaveEngineSource.OUR_DEEZER else WaveEngineSource.OUR_YOUTUBE
-        val effectiveFallbackReason = if (usingDeezerFallback) radioResult.failureReason else null
+        val effectiveSource = when {
+            usingDeezerFallback -> WaveEngineSource.OUR_DEEZER
+            usingSoundCloudFallback -> WaveEngineSource.OUR_SOUNDCLOUD
+            else -> WaveEngineSource.OUR_YOUTUBE
+        }
+        val isOnlineFallback = usingDeezerFallback || usingSoundCloudFallback
+        val effectiveFallbackReason = if (isOnlineFallback) radioResult.failureReason else null
         traceLogger?.recordBatch(
             WaveBatchTrace(
                 ts = now,
                 mode = mode.name,
                 source = effectiveSource.name,
-                isFallback = usingDeezerFallback,
+                isFallback = isOnlineFallback,
                 fallbackReason = effectiveFallbackReason,
                 phase = sessionMood.phase.name,
                 moodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f,
@@ -1004,7 +1015,7 @@ class OurWaveEngine internal constructor(
             tracks = finalTracks,
             trackOriginSeeds = rankedOrigins,
             effectiveSource = effectiveSource,
-            isFallback = usingDeezerFallback,
+            isFallback = isOnlineFallback,
             fallbackReason = effectiveFallbackReason,
         )
     }
