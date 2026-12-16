@@ -819,6 +819,7 @@ private fun MobileFullPlayerPage(
             actions.onToggleFavorite?.let { toggleFavorite ->
                 FavoriteButton(
                     isFavorite = state.isFavorite,
+                    isSoftFavorite = state.isSoftFavorite,
                     modifier = controlModifier,
                     size = 48.dp,
                     onClick = toggleFavorite,

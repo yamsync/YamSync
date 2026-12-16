@@ -170,6 +170,16 @@ class TrackPlayStatsStoreTest {
             assertEquals(3, entry?.playCount)
             assertEquals(3, entry?.completedCount)
             assertTrue(entry?.isRediscoveryCandidate(now) == true)
+            assertTrue(entry?.isSoftLiked() == true)
+
+            val profile = OurWaveRanker.buildTasteProfile(
+                likes = emptyList(),
+                implicitArtistScores = emptyMap(),
+                nowMs = now,
+                softLikedEntries = store.snapshot().softLikedEntries(),
+            )
+            assertTrue((profile.artistWeights["enigma"] ?: 0f) > 0f)
+            assertTrue("enigma::sadeness" in profile.softLikedKeys)
         } finally {
             store.close()
             scope.cancel()

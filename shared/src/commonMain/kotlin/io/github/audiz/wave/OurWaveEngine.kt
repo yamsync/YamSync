@@ -16,6 +16,7 @@ import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.player.RecentPlaybackHistory
+import io.github.audiz.player.TrackPlayStatEntry
 import io.github.audiz.player.TrackPlayStatsStore
 import io.github.audiz.player.TrackPlayStatsView
 import io.github.audiz.util.AppLogger
@@ -69,6 +70,7 @@ internal data class OurWaveTasteProfile(
     val artistWeights: Map<String, Float>,
     val genreWeights: Map<String, Float>,
     val likedKeys: Set<String>,
+    val softLikedKeys: Set<String> = emptySet(),
 )
 
 internal object OurWaveRanker {
@@ -77,10 +79,12 @@ internal object OurWaveRanker {
         likes: List<LikedTrackEntry>,
         implicitArtistScores: Map<String, Float>,
         nowMs: Long,
+        softLikedEntries: List<TrackPlayStatEntry> = emptyList(),
     ): OurWaveTasteProfile {
         val artistWeights = HashMap<String, Float>()
         val genreWeights = HashMap<String, Float>()
         val likedKeys = HashSet<String>(likes.size * 2)
+        val softLikedKeys = HashSet<String>(softLikedEntries.size * 2)
 
         for (entry in likes) {
             likedKeys.add(entry.key)
@@ -95,6 +99,23 @@ internal object OurWaveRanker {
             val normGenre = entry.genre?.let(::normalizeTrackTastePart).orEmpty()
             if (normGenre.isNotEmpty()) {
                 genreWeights[normGenre] = (genreWeights[normGenre] ?: 0f) + freshness
+            }
+        }
+
+        // Потенциально нравящиеся нелайкнутые треки (многократные дослушивания) дают мягкий долгосрочный вклад.
+        for (entry in softLikedEntries) {
+            if (entry.key in likedKeys) continue
+            softLikedKeys.add(entry.key)
+            val softWeight = 0.45f * (minOf(entry.completedCount, 5) / 2f)
+            for (rawArtist in entry.artist.split(",")) {
+                val norm = normalizeTrackTastePart(rawArtist)
+                if (norm.isNotEmpty()) {
+                    artistWeights[norm] = (artistWeights[norm] ?: 0f) + softWeight
+                }
+            }
+            val normGenre = entry.genre?.let(::normalizeTrackTastePart).orEmpty()
+            if (normGenre.isNotEmpty()) {
+                genreWeights[normGenre] = (genreWeights[normGenre] ?: 0f) + 0.4f
             }
         }
 
@@ -117,6 +138,7 @@ internal object OurWaveRanker {
             artistWeights = artistWeights,
             genreWeights = genreWeights,
             likedKeys = likedKeys,
+            softLikedKeys = softLikedKeys,
         )
     }
 
@@ -130,6 +152,7 @@ internal object OurWaveRanker {
         avoidGenres: Set<String> = emptySet(),
         avoidSeedIds: Set<String> = emptySet(),
         preferDistinctGenres: Boolean = false,
+        softLikeSeeds: List<FullTrackInfo> = emptyList(),
         random: Random = Random.Default,
     ): List<FullTrackInfo> {
         val pool = if (likes.isNotEmpty()) {
@@ -159,6 +182,24 @@ internal object OurWaveRanker {
         val chosen = mutableListOf<FullTrackInfo>()
         val usedArtists = HashSet<String>()
         val usedGenres = HashSet<String>()
+
+        // До 1 сида из часто дослушиваемых нелайкнутых треков, чтобы волна развивала и «мягкие лайки».
+        if (maxSeeds >= 3 && softLikeSeeds.isNotEmpty()) {
+            val softCandidate = softLikeSeeds.shuffled(random).firstOrNull { track ->
+                val artist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
+                val normId = normalizeCanonicalTrackId(track.id)
+                normId.isNotBlank() &&
+                    normId !in avoidSeedIds &&
+                    (artist.isEmpty() || artist !in avoidArtists)
+            }
+            if (softCandidate != null) {
+                chosen.add(softCandidate)
+                val artist = normalizeTrackTastePart(softCandidate.artists.firstOrNull()?.name.orEmpty())
+                val genre = softCandidate.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart).orEmpty()
+                if (artist.isNotBlank()) usedArtists.add(artist)
+                if (genre.isNotBlank()) usedGenres.add(genre)
+            }
+        }
         if (preferDistinctGenres) {
             for (track in pool) {
                 if (chosen.size >= maxSeeds) break
@@ -294,10 +335,15 @@ internal object OurWaveRanker {
             )
             val tasteKeys = trackTasteKeys(track)
             val isLiked = tasteKeys.any { it in profile.likedKeys }
+            val isSoftLiked = !isLiked && tasteKeys.any { it in profile.softLikedKeys }
             val originSeed = originSeedsByTrackId[normalizeCanonicalTrackId(track.id)]
             val isVibeMatchedLike = isLiked && originSeed != null
             val modeAdjustment = when (mode) {
-                OurWaveMode.DISCOVER -> if (isLiked) -4.5f else 0.5f
+                OurWaveMode.DISCOVER -> when {
+                    isLiked -> -4.5f
+                    isSoftLiked -> -2.0f
+                    else -> 0.5f
+                }
                 OurWaveMode.OFFLINE -> if (isLiked) 1.2f else 0.2f
                 OurWaveMode.PERSONAL -> when {
                     isVibeMatchedLike -> 0.85f
@@ -632,12 +678,13 @@ class OurWaveEngine internal constructor(
         val now = nowMs()
         val statsView = trackPlayStatsStore?.snapshot() ?: TrackPlayStatsView.EMPTY
         val fatiguedKeys = statsView.fatiguedKeys(now)
+        val softLikedEntries = statsView.softLikedEntries(minCompletions = 2)
         val likes = likedTracksStore.allEntriesSortedNewestFirst()
         val implicitScores = recentPlaybackHistory.artistImplicitScores(
             currentNowMs = now,
             fatiguedTrackKeys = fatiguedKeys,
         )
-        val profile = OurWaveRanker.buildTasteProfile(likes, implicitScores, now)
+        val profile = OurWaveRanker.buildTasteProfile(likes, implicitScores, now, softLikedEntries = softLikedEntries)
         val downloaded = withContext(DispatcherIO) {
             try {
                 getDownloadedTracks()
@@ -679,6 +726,11 @@ class OurWaveEngine internal constructor(
                     .filterTo(HashSet()) { it.isNotEmpty() }
                     .apply { addAll(sessionMood.cooledArtists) }
 
+                val softLikeSeeds = softLikedEntries
+                    .filter { it.completedCount >= 3 && it.key !in profile.likedKeys && it.trackId.isNotBlank() && !it.trackId.startsWith("liked:") }
+                    .map { it.toFullTrackInfo() }
+                    .filterNot { isTrackDisliked(it) }
+
                 val moodSeeds = if (sessionMood.phase == WaveMoodPhase.LOCKED && sessionMood.positiveAnchors.isNotEmpty()) {
                     val anchors = sessionMood.positiveAnchors.take(3)
                     val anchorIds = anchors.mapTo(HashSet()) { normalizeCanonicalTrackId(it.id) }
@@ -697,6 +749,7 @@ class OurWaveEngine internal constructor(
                         preferredGenres = sessionMood.lockedGenres,
                         avoidGenres = sessionMood.cooledGenres,
                         avoidSeedIds = sessionMood.rejectedSeedIds + combinedAnchorIds,
+                        softLikeSeeds = softLikeSeeds,
                     ).filter { normalizeCanonicalTrackId(it.id) !in combinedAnchorIds }
                     combinedAnchors + extra
                 } else {
@@ -712,6 +765,7 @@ class OurWaveEngine internal constructor(
                         avoidGenres = sessionMood.cooledGenres,
                         avoidSeedIds = sessionMood.rejectedSeedIds + softIds,
                         preferDistinctGenres = true,
+                        softLikeSeeds = softLikeSeeds,
                     ).filter { normalizeCanonicalTrackId(it.id) !in softIds }
                     softProbe + exploreSeeds
                 }

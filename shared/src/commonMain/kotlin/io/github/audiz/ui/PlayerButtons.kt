@@ -266,9 +266,12 @@ fun DownloadStateButton(
     }
 }
 
+private val SoftFavoriteTint = Color(0xFFFF6B8A)
+
 @Composable
 fun FavoriteButton(
     isFavorite: Boolean,
+    isSoftFavorite: Boolean = false,
     modifier: Modifier = Modifier,
     size: Dp = 28.dp,
     onClick: () -> Unit
@@ -278,6 +281,16 @@ fun FavoriteButton(
             icon = Icons.Filled.Favorite,
             contentDescription = "Favorited",
             size = size,
+            modifier = modifier,
+            onClick = onClick
+        )
+    } else if (isSoftFavorite) {
+        OutlineIconButton(
+            icon = Icons.Filled.FavoriteBorder,
+            contentDescription = "Часто слушаете · добавить в любимые",
+            size = size,
+            contentColor = SoftFavoriteTint,
+            borderColor = SoftFavoriteTint.copy(alpha = 0.45f),
             modifier = modifier,
             onClick = onClick
         )

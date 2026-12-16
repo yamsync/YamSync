@@ -734,9 +734,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getMusicStoragePath = { settingsManager.musicStoragePath },
     )
 
+    private var trackStatsVersion by mutableStateOf(0)
+
     private val trackPlayStatsStore = io.github.audiz.player.TrackPlayStatsStore(
         scope = viewModelScope,
         getMusicStoragePath = { settingsManager.musicStoragePath },
+        onStatsChanged = { trackStatsVersion++ },
     ).also { store ->
         viewModelScope.launch {
             store.loadFromDisk()
@@ -1254,6 +1257,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     private var playerLibraryState by mutableStateOf(PlayerLibraryState())
 
+    private fun isCurrentTrackSoftLiked(track: FullTrackInfo?): Boolean {
+        trackStatsVersion // Подписка Compose на обновления статистики прослушиваний
+        val target = track ?: return false
+        return trackPlayStatsStore.isTrackSoftLiked(target)
+    }
+
     internal fun playerUiState(showWavePreview: Boolean): PlayerUiState {
         val currentWave = currentWaveTrack
         val preview = currentWave.takeIf { showWavePreview }
@@ -1279,6 +1288,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             isPrevLoading = isPrevTrackLoading,
             isPlayLoading = isPlayTrackLoading,
             isFavorite = isCurrentTrackLiked,
+            isSoftFavorite = !isCurrentTrackLiked && isCurrentTrackSoftLiked(target),
             isDisliked = !isLocal && isCurrentTrackDisliked,
             isLocalTrack = isLocal,
             canSaveTrack = trackId != null && !isLocal,

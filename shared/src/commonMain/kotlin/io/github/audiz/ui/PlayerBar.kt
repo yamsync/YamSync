@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -249,9 +250,14 @@ fun DesktopPlayerBar(
                     ) {
                         CompactPlayerAction(
                             if (state.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            if (state.isFavorite) "Убрать из любимых" else "Добавить в любимые",
+                            when {
+                                state.isFavorite -> "Убрать из любимых"
+                                state.isSoftFavorite -> "Часто слушаете · добавить в любимые"
+                                else -> "Добавить в любимые"
+                            },
                             actions.onToggleFavorite,
-                            active = state.isFavorite
+                            active = state.isFavorite,
+                            tintOverride = if (!state.isFavorite && state.isSoftFavorite) Color(0xFFFF6B8A) else null,
                         )
                         PlayerSaveButton(state, actions.onSaveOrManageTrack, buttonSize, iconSize = 17.dp)
                         PlayerPlaylistButton(state, actions.onAddToPlaylist, buttonSize, iconSize = 17.dp)
@@ -306,10 +312,11 @@ private fun CompactPlayerAction(
     onClick: (() -> Unit)?,
     size: Dp = 28.dp,
     active: Boolean = false,
+    tintOverride: Color? = null,
     isLoading: Boolean = false,
     enabled: Boolean = true
 ) {
-    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+    val tint = tintOverride ?: if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
     Box(
         modifier = Modifier.size(size).clip(RoundedCornerShape(6.dp))
             .clickable(

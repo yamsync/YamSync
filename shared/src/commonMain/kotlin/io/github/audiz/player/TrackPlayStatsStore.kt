@@ -57,6 +57,11 @@ data class TrackPlayStatEntry(
         return recent >= 2.5f || hoursSinceLast < 72.0
     }
 
+    fun isSoftLiked(minCompletions: Int = SOFT_LIKE_MIN_COMPLETIONS): Boolean =
+        completedCount >= minCompletions &&
+            completedCount > skipCount &&
+            recentSkips == 0
+
     fun isRediscoveryCandidate(nowMs: Long): Boolean {
         if (completedCount < 3 || skipCount > completedCount) return false
         if (lastPlayedAt <= 0L || title.isBlank() || trackId.isBlank() || trackId.startsWith("liked:")) return false
@@ -89,6 +94,7 @@ data class TrackPlayStatEntry(
     }
 
     private companion object {
+        const val SOFT_LIKE_MIN_COMPLETIONS = 2
         const val RECENT_PLAYS_HALF_LIFE_DAYS = 7.0
         const val REDISCOVERY_MIN_DAYS = 21.0
         const val RECENT_SKIP_COOLDOWN_DAYS = 14.0
@@ -106,6 +112,25 @@ internal class TrackPlayStatsView(
             if (found != null) return found
         }
         return null
+    }
+
+    fun isSoftLiked(tasteKeys: List<String>, minCompletions: Int = 2): Boolean =
+        find(tasteKeys)?.isSoftLiked(minCompletions) == true
+
+    fun softLikedEntries(minCompletions: Int = 2): List<TrackPlayStatEntry> {
+        if (byKey.isEmpty()) return emptyList()
+        return byKey.values
+            .filter { it.isSoftLiked(minCompletions) }
+            .sortedWith(compareByDescending<TrackPlayStatEntry> { it.completedCount }.thenByDescending { it.lastCompletedAt })
+    }
+
+    fun softLikedKeys(minCompletions: Int = 2): Set<String> {
+        if (byKey.isEmpty()) return emptySet()
+        val result = HashSet<String>()
+        for ((k, entry) in byKey) {
+            if (entry.isSoftLiked(minCompletions)) result.add(k)
+        }
+        return result
     }
 
     fun fatiguedKeys(nowMs: Long): Set<String> {
@@ -195,6 +220,7 @@ internal class TrackPlayStatsStore(
     private val getMusicStoragePath: () -> String,
     private val readStorage: (String) -> String? = ::readTextFile,
     private val writeStorage: (String, String) -> Boolean = ::writeTextFileAtomic,
+    private val onStatsChanged: (() -> Unit)? = null,
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
     private val lock = Any()
@@ -270,6 +296,7 @@ internal class TrackPlayStatsStore(
             }
         }
         if (!loadedSignal.isCompleted) loadedSignal.complete(Unit)
+        onStatsChanged?.invoke()
     }
 
     fun bootstrapFromHistoryIfEmpty(historyEntries: List<PlaybackHistoryEntry>) {
@@ -426,6 +453,15 @@ internal class TrackPlayStatsStore(
         if (changed) scheduleFlush()
     }
 
+    fun isTrackSoftLiked(track: FullTrackInfo, minCompletions: Int = 2): Boolean {
+        val artists = track.artists.map { it.name }
+        val keys = buildTrackTasteLookupKeys(artists.joinToString(", "), track.title, artists, track.version)
+        if (keys.isEmpty()) return false
+        return synchronized(lock) {
+            keys.any { k -> statsByKey[k]?.isSoftLiked(minCompletions) == true }
+        }
+    }
+
     fun snapshot(): TrackPlayStatsView = synchronized(lock) {
         if (statsByKey.isEmpty()) TrackPlayStatsView.EMPTY
         else TrackPlayStatsView(HashMap(statsByKey))
@@ -497,6 +533,7 @@ internal class TrackPlayStatsStore(
     }
 
     private fun scheduleFlush() {
+        onStatsChanged?.invoke()
         startWriterIfNeeded()
         pendingWrites.trySend(Unit)
     }
