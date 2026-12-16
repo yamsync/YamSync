@@ -38,6 +38,7 @@ import io.github.audiz.network.ProxySettings
 import io.github.audiz.network.ProxyTestResult
 import io.github.audiz.network.ProxyType
 import io.github.audiz.player.RecentPlaybackHistory
+import io.github.audiz.player.VolumeNormalization
 import androidx.compose.ui.unit.dp
 
 data class SettingsState(
@@ -59,6 +60,7 @@ data class SettingsState(
     val uiMode: String = "mobile",
     val crossfadeSeconds: Int = 3,
     val isVolumeNormalizationEnabled: Boolean = true,
+    val youtubeLoudnessOffsetDb: Float = VolumeNormalization.DEFAULT_YOUTUBE_OFFSET_DB.toFloat(),
     val isUiWatchdogActive: Boolean = false,
     val hasPlusSubscription: Boolean? = null,
     val aiFilterMode: AiFilterMode = AiFilterMode.LABELS,
@@ -105,6 +107,7 @@ data class SettingsActions(
     val onSaveUiMode: (String) -> Unit = {},
     val onSaveCrossfade: (Int) -> Unit = {},
     val onToggleVolumeNormalization: (Boolean) -> Unit = {},
+    val onSaveYouTubeLoudnessOffsetDb: (Float) -> Unit = {},
     val onToggleUiWatchdog: (Boolean) -> Unit = {},
     val onRefreshPlusSubscription: () -> Unit = {},
     val onProjectOpened: () -> Unit = {},

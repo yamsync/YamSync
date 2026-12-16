@@ -1174,6 +1174,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val isVolumeNormalizationEnabled: Boolean get() = playbackManager.isVolumeNormalizationEnabled
     fun toggleVolumeNormalization(enabled: Boolean) = playbackManager.toggleVolumeNormalization(enabled)
 
+    val youtubeLoudnessOffsetDb: Float get() = playbackManager.youtubeLoudnessOffsetDb
+    fun setYouTubeLoudnessOffsetDb(offsetDb: Float) = playbackManager.setYouTubeLoudnessOffsetDb(offsetDb)
+
     val playerTrackId: String? get() = playbackManager.trackId
     internal val playerTrackArtists by derivedStateOf {
         val id = playerTrackId

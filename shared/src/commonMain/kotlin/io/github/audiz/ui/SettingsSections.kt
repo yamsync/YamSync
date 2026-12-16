@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Save
 import io.github.audiz.isPlatformPickerSupported
 import io.github.audiz.launchDirectoryPicker
+import io.github.audiz.player.VolumeNormalization
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -260,7 +261,7 @@ private fun VolumeNormalizationSettings(state: SettingsState, actions: SettingsA
                 style = MaterialTheme.typography.labelLarge,
             )
             Text(
-                text = "Приводит громкие и тихие треки YouTube и Яндекс Музыки к единому уровню (−14 LUFS) с мягким лимитером.",
+                text = "Приводит громкие и тихие треки YouTube и Яндекс Музыки к единому уровню с мягким лимитером.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -269,6 +270,68 @@ private fun VolumeNormalizationSettings(state: SettingsState, actions: SettingsA
             checked = state.isVolumeNormalizationEnabled,
             onCheckedChange = { actions.onToggleVolumeNormalization(it) },
             modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+        )
+    }
+
+    if (state.isVolumeNormalizationEnabled) {
+        val defaultOffset = VolumeNormalization.DEFAULT_YOUTUBE_OFFSET_DB.toFloat()
+        val roundedOffset = state.youtubeLoudnessOffsetDb.roundToInt()
+        val formattedOffset = when {
+            roundedOffset > 0 -> "+$roundedOffset дБ"
+            roundedOffset < 0 -> "−${-roundedOffset} дБ"
+            else -> "0 дБ"
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Коррекция громкости YouTube",
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            if (roundedOffset != defaultOffset.roundToInt()) {
+                Text(
+                    text = "Сброс",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = false,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { actions.onSaveYouTubeLoudnessOffsetDb(defaultOffset) }
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(
+                text = formattedOffset,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                softWrap = false,
+                maxLines = 1,
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = "Подстраивает уровень YouTube под Яндекс Музыку (по умолчанию +${defaultOffset.roundToInt()} дБ). Изменение применяется сразу.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Slider(
+            value = roundedOffset.toFloat(),
+            onValueChange = { actions.onSaveYouTubeLoudnessOffsetDb(it.roundToInt().toFloat()) },
+            valueRange = VolumeNormalization.MIN_YOUTUBE_OFFSET_DB.toFloat()..VolumeNormalization.MAX_YOUTUBE_OFFSET_DB.toFloat(),
+            steps = (VolumeNormalization.MAX_YOUTUBE_OFFSET_DB - VolumeNormalization.MIN_YOUTUBE_OFFSET_DB).roundToInt() - 1,
+            modifier = Modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand),
         )
     }
 }

@@ -366,6 +366,16 @@ class PlaybackManager(
         loadAppConfig(AppConfigKeys.PLAYER_VOLUME_NORMALIZATION)?.toBooleanStrictOrNull() ?: true
     )
         private set
+    var youtubeLoudnessOffsetDb by mutableStateOf(
+        loadAppConfig(AppConfigKeys.PLAYER_YOUTUBE_LOUDNESS_OFFSET_DB)?.toFloatOrNull()
+            ?.takeIf { it.isFinite() }
+            ?.coerceIn(
+                VolumeNormalization.MIN_YOUTUBE_OFFSET_DB.toFloat(),
+                VolumeNormalization.MAX_YOUTUBE_OFFSET_DB.toFloat(),
+            )
+            ?: VolumeNormalization.DEFAULT_YOUTUBE_OFFSET_DB.toFloat()
+    )
+        private set
     private val streamLoudnessDbCache = LinkedHashMap<String, Double>()
 
     val isShuffleEnabled: Boolean get() = queueManager.isShuffleEnabled
@@ -605,6 +615,20 @@ class PlaybackManager(
         }
     }
 
+    fun setYouTubeLoudnessOffsetDb(offsetDb: Float) {
+        val clamped = offsetDb.coerceIn(
+            VolumeNormalization.MIN_YOUTUBE_OFFSET_DB.toFloat(),
+            VolumeNormalization.MAX_YOUTUBE_OFFSET_DB.toFloat(),
+        )
+        val rounded = kotlin.math.round(clamped * 2f) / 2f
+        youtubeLoudnessOffsetDb = rounded
+        saveAppConfig(AppConfigKeys.PLAYER_YOUTUBE_LOUDNESS_OFFSET_DB, rounded.toString())
+        val currentId = trackId
+        if (currentId != null && isVolumeNormalizationEnabled) {
+            applyTrackNormalizationGain(currentId)
+        }
+    }
+
     private fun rememberLoudnessDb(targetTrackId: String, loudnessDb: Double?) {
         if (loudnessDb == null || !loudnessDb.isFinite()) return
         if (streamLoudnessDbCache.size >= 128 && targetTrackId !in streamLoudnessDbCache) {
@@ -626,15 +650,21 @@ class PlaybackManager(
         val loudnessDb = loudnessDbOverride
             ?: streamLoudnessDbCache[targetTrackId]
             ?: if (r128 == null) trackLoudnessStore?.findLoudnessDb(filePath, resolvedArtist, resolvedTitle) else null
+        val isYouTubeTrack = io.github.audiz.external.isYouTubeTrackId(targetTrackId) ||
+            loudnessDbOverride != null ||
+            streamLoudnessDbCache.containsKey(targetTrackId)
         val gain = VolumeNormalization.resolveTrackGain(
             enabled = isVolumeNormalizationEnabled,
             loudnessDb = loudnessDb,
             r128 = r128,
+            youtubeOffsetDb = youtubeLoudnessOffsetDb.toDouble(),
+            isYouTubeTrack = isYouTubeTrack,
         )
         if (loudnessDb != null || r128 != null) {
+            val ytOffset = if (isYouTubeTrack) youtubeLoudnessOffsetDb else 0f
             io.github.audiz.util.AppLogger.d(
                 "PlaybackManager",
-                "🎚️ Нормализация [$targetTrackId]: enabled=$isVolumeNormalizationEnabled, loudnessDb=$loudnessDb, r128=${r128?.integratedLoudness}, gain=$gain",
+                "🎚️ Нормализация [$targetTrackId]: enabled=$isVolumeNormalizationEnabled, loudnessDb=$loudnessDb, r128=${r128?.integratedLoudness}, ytOffset=$ytOffset, gain=$gain",
             )
         }
         audioPlayer.setTrackGain(gain)
