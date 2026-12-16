@@ -719,7 +719,7 @@ class OurWaveEngine internal constructor(
         val seedTracks = when (mode) {
             OurWaveMode.TRACK -> listOfNotNull(anchorTrack)
             else -> {
-                val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst()
+                val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst(onlyMeaningfulListens = true)
                 val avoidArtists = recentPastTracks
                     .takeLast(12)
                     .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }

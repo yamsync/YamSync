@@ -1008,13 +1008,16 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 coverUri = resolvedCover,
                 durationMs = playerDurationMs,
             )
-            if (!resolvedCover.isNullOrBlank()) {
+            if (latestHistoryCoverUri.isNullOrBlank() && !resolvedCover.isNullOrBlank()) {
                 latestHistoryCoverUri = resolvedCover
             }
         },
         onPlaybackOutcome = { trackId, listenedMs, durationMs, completed ->
             recentPlaybackHistory.recordOutcome(trackId, listenedMs, durationMs, completed)
             trackPlayStatsStore.recordOutcome(trackId, listenedMs, durationMs, completed)
+            recentPlaybackHistory.latestCoverUri(onlyMeaningfulListens = true)?.let {
+                latestHistoryCoverUri = it
+            }
         },
         onTrackStarted = { trackId, title, artist, cover, isWave, source ->
             if (source == TrackPlaySource.NEXT && isTracksListVisible && !isPreviewingTrackList) {
@@ -1087,7 +1090,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             },
             getLocalHistoryTracks = {
                 recentPlaybackHistory.awaitLoaded()
-                recentPlaybackHistory.toUniqueTracksNewestFirst()
+                recentPlaybackHistory.toUniqueTracksNewestFirst(onlyMeaningfulListens = true)
             },
             getAccessToken = { settingsManager.currentAccessToken },
         )
@@ -1878,7 +1881,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun refreshLatestHistoryCover() {
         launchSafe {
             recentPlaybackHistory.awaitLoaded()
-            val localCover = recentPlaybackHistory.latestCoverUri()
+            val localCover = recentPlaybackHistory.latestCoverUri(onlyMeaningfulListens = true)
             if (!localCover.isNullOrBlank()) {
                 latestHistoryCoverUri = localCover
             }
