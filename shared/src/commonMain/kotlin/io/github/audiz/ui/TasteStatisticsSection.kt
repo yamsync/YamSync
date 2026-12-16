@@ -1,7 +1,9 @@
 package io.github.audiz.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -10,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -17,10 +20,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.audiz.wave.TasteArtistStat
-import io.github.audiz.wave.TasteGenreStat
-import io.github.audiz.wave.TasteStatisticsSnapshot
-import io.github.audiz.wave.TasteTrackStat
+import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.wave.*
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -33,6 +34,8 @@ internal fun TasteStatisticsContent(
     exportMessage: String?,
     onRefresh: () -> Unit,
     onExport: () -> Unit,
+    onPlayTrackList: (tracks: List<FullTrackInfo>, startTrack: FullTrackInfo?) -> Unit,
+    onToggleTrackLike: (FullTrackInfo) -> Unit,
 ) {
     LaunchedEffect(Unit) {
         if (stats == null && !isLoading) {
@@ -59,6 +62,13 @@ internal fun TasteStatisticsContent(
 
     val data = stats ?: TasteStatisticsSnapshot()
     val accent = MaterialTheme.colorScheme.primary
+
+    var showAllArtists by remember { mutableStateOf(false) }
+    var showAllSoftLikes by remember { mutableStateOf(false) }
+    var showAllTopTracks by remember { mutableStateOf(false) }
+    var expandedArtistName by remember { mutableStateOf<String?>(null) }
+    // Локальное мгновенное отражение лайков, поставленных прямо со страницы статистики
+    val likedOverrides = remember(data) { mutableStateMapOf<String, Boolean>() }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -117,7 +127,63 @@ internal fun TasteStatisticsContent(
             }
         }
 
-        // 2. Музыкальный портрет (Топ жанров)
+        // 2. Наша Волна в цифрах (детальная телеметрия)
+        if (data.waveEvaluatedTracks > 0 || data.fatiguedTracksCount > 0 || data.rediscoveryTracksCount > 0) {
+            StatsCardContainer(title = "Наша Волна в цифрах", icon = Icons.Filled.Waves) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (data.waveExploringHitRatePercent != null || data.waveLockedHitRatePercent != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            WavePhaseMiniBar(
+                                label = "Поиск вайба",
+                                percent = data.waveExploringHitRatePercent,
+                                barColor = accent.copy(alpha = 0.45f),
+                                modifier = Modifier.weight(1f),
+                            )
+                            WavePhaseMiniBar(
+                                label = "Вайб пойман",
+                                percent = data.waveLockedHitRatePercent,
+                                barColor = accent,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        data.waveAvgTimeToVibe?.let { ttv ->
+                            val ttvText = if (ttv == ttv.toInt().toFloat()) "${ttv.toInt()}" else "$ttv"
+                            StatPillBadge("Вход в вайб: ~$ttvText скип.")
+                        }
+                        if (data.fatiguedTracksCount > 0) {
+                            StatPillBadge("На отдыхе: ${data.fatiguedTracksCount}")
+                        }
+                        if (data.rediscoveryTracksCount > 0) {
+                            StatPillBadge("Давно не слушали: ${data.rediscoveryTracksCount}")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Эпохи (Десятилетия)
+        if (data.decades.size >= 2) {
+            StatsCardContainer(title = "Эпохи", icon = Icons.Filled.History) {
+                DecadesHistogram(decades = data.decades, accent = accent)
+            }
+        }
+
+        // 4. Источники прослушивания
+        if (data.sources.isNotEmpty()) {
+            StatsCardContainer(title = "Источники прослушивания", icon = Icons.Filled.Public) {
+                SourcesStackedBar(sources = data.sources, accent = accent)
+            }
+        }
+
+        // 5. Музыкальный портрет (Топ жанров)
         if (data.topGenres.isNotEmpty()) {
             StatsCardContainer(title = "Музыкальный портрет", icon = Icons.Filled.PieChart) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -128,40 +194,122 @@ internal fun TasteStatisticsContent(
             }
         }
 
-        // 3. Топ артистов и связи в графе
+        // 6. Топ артистов и связи в графе (кликабельно — раскрывает до 10 соседей с %)
         if (data.topArtists.isNotEmpty()) {
+            val visibleArtists = if (showAllArtists) data.topArtists else data.topArtists.take(6)
             StatsCardContainer(title = "Топ артистов и связи в графе", icon = Icons.Filled.Hub) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    data.topArtists.forEach { artist ->
-                        ArtistGraphRow(artist = artist, accent = accent)
+                    visibleArtists.forEach { artist ->
+                        val isExpanded = expandedArtistName == artist.name
+                        ArtistGraphRow(
+                            artist = artist,
+                            accent = accent,
+                            isExpanded = isExpanded,
+                            onToggleExpand = {
+                                expandedArtistName = if (isExpanded) null else artist.name
+                            },
+                        )
+                    }
+                    if (data.topArtists.size > 6) {
+                        ExpandToggleLink(
+                            expanded = showAllArtists,
+                            totalCount = data.topArtists.size,
+                            onClick = { showAllArtists = !showAllArtists },
+                        )
                     }
                 }
             }
         }
 
-        // 4. Самые частые треки
-        if (data.topTracks.isNotEmpty()) {
-            StatsCardContainer(title = "Чаще всего дослушиваете", icon = Icons.Filled.Replay) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    data.topTracks.forEachIndexed { idx, track ->
-                        StatTrackRow(index = idx + 1, track = track)
-                    }
-                }
-            }
-        }
-
-        // 5. Мягкие лайки (нравятся, но ещё без лайка)
+        // 7. Мягкие лайки (нравятся, но ещё без лайка) — все треки, клик = играть, сердечко = лайк
         if (data.topSoftLikedTracks.isNotEmpty()) {
-            StatsCardContainer(title = "Нравятся, но ещё без лайка", icon = Icons.Filled.FavoriteBorder) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    data.topSoftLikedTracks.forEachIndexed { idx, track ->
-                        StatTrackRow(index = idx + 1, track = track)
+            val allSoftTracks = remember(data.topSoftLikedTracks) { data.topSoftLikedTracks.map { it.track } }
+            val visibleSoft = if (showAllSoftLikes) data.topSoftLikedTracks else data.topSoftLikedTracks.take(5)
+            StatsCardContainer(
+                title = "Нравятся, но ещё без лайка (${data.topSoftLikedTracks.size})",
+                icon = Icons.Filled.FavoriteBorder,
+                headerAction = {
+                    TextButton(
+                        onClick = { onPlayTrackList(allSoftTracks, allSoftTracks.firstOrNull()) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp).pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("Слушать все", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    visibleSoft.forEachIndexed { idx, track ->
+                        val isLiked = likedOverrides[track.track.id] ?: track.isLiked
+                        StatTrackRow(
+                            index = idx + 1,
+                            track = track,
+                            isLiked = isLiked,
+                            onPlay = { onPlayTrackList(allSoftTracks, track.track) },
+                            onToggleLike = {
+                                likedOverrides[track.track.id] = !isLiked
+                                onToggleTrackLike(track.track)
+                            },
+                        )
+                    }
+                    if (data.topSoftLikedTracks.size > 5) {
+                        ExpandToggleLink(
+                            expanded = showAllSoftLikes,
+                            totalCount = data.topSoftLikedTracks.size,
+                            onClick = { showAllSoftLikes = !showAllSoftLikes },
+                        )
                     }
                 }
             }
         }
 
-        // 6. Экспорт графа и диагностики Нашей Волны
+        // 8. Самые частые треки
+        if (data.topTracks.isNotEmpty()) {
+            val allTopTracks = remember(data.topTracks) { data.topTracks.map { it.track } }
+            val visibleTop = if (showAllTopTracks) data.topTracks else data.topTracks.take(5)
+            StatsCardContainer(
+                title = "Чаще всего дослушиваете",
+                icon = Icons.Filled.Replay,
+                headerAction = {
+                    TextButton(
+                        onClick = { onPlayTrackList(allTopTracks, allTopTracks.firstOrNull()) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp).pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("Слушать все", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    visibleTop.forEachIndexed { idx, track ->
+                        val isLiked = likedOverrides[track.track.id] ?: track.isLiked
+                        StatTrackRow(
+                            index = idx + 1,
+                            track = track,
+                            isLiked = isLiked,
+                            onPlay = { onPlayTrackList(allTopTracks, track.track) },
+                            onToggleLike = {
+                                likedOverrides[track.track.id] = !isLiked
+                                onToggleTrackLike(track.track)
+                            },
+                        )
+                    }
+                    if (data.topTracks.size > 5) {
+                        ExpandToggleLink(
+                            expanded = showAllTopTracks,
+                            totalCount = data.topTracks.size,
+                            onClick = { showAllTopTracks = !showAllTopTracks },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 9. Экспорт графа и диагностики Нашей Волны
         StatsCardContainer(title = "Экспорт профиля Нашей Волны", icon = Icons.Filled.FileDownload) {
             val clipboard = LocalClipboardManager.current
             var justCopied by remember { mutableStateOf(false) }
@@ -239,6 +387,189 @@ internal fun TasteStatisticsContent(
 }
 
 @Composable
+private fun WavePhaseMiniBar(
+    label: String,
+    percent: Int?,
+    barColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = percent?.let { "$it%" } ?: "—",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            if (percent != null && percent > 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth((percent / 100f).coerceIn(0.05f, 1f))
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(barColor),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatPillBadge(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun DecadesHistogram(decades: List<TasteDecadeStat>, accent: Color) {
+    val barMaxHeight = 56.dp
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        decades.forEach { d ->
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "${d.count}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(barMaxHeight),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.65f)
+                            .height((barMaxHeight * d.share.coerceIn(0.10f, 1f)))
+                            .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
+                            .background(accent.copy(alpha = 0.45f + 0.50f * d.share)),
+                    )
+                }
+                Text(
+                    text = d.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SourcesStackedBar(sources: List<TasteSourceStat>, accent: Color) {
+    val palette = listOf(
+        accent,
+        accent.copy(alpha = 0.65f),
+        MaterialTheme.colorScheme.secondary,
+        MaterialTheme.colorScheme.tertiary,
+        MaterialTheme.colorScheme.outline,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            sources.forEachIndexed { idx, src ->
+                val weight = src.share.coerceAtLeast(0.03f)
+                Box(
+                    modifier = Modifier
+                        .weight(weight)
+                        .fillMaxHeight()
+                        .background(palette[idx % palette.size]),
+                )
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            sources.forEachIndexed { idx, src ->
+                val pct = (src.share * 100f).toInt().coerceAtLeast(1)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(palette[idx % palette.size]),
+                    )
+                    Text(
+                        text = "${src.label} $pct%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandToggleLink(expanded: Boolean, totalCount: Int, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        modifier = Modifier.height(30.dp).pointerHoverIcon(PointerIcon.Hand),
+    ) {
+        Text(
+            text = if (expanded) "Свернуть" else "Показать все ($totalCount)",
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+        )
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
 private fun StatMetricCard(
     title: String,
     value: String,
@@ -281,6 +612,7 @@ private fun StatMetricCard(
 private fun StatsCardContainer(
     title: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    headerAction: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     Column(
@@ -292,6 +624,7 @@ private fun StatsCardContainer(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -307,14 +640,16 @@ private fun StatsCardContainer(
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            headerAction?.invoke()
         }
         content()
     }
 }
 
 @Composable
-private fun GenreBarRow(genre: TasteGenreStat, accent: androidx.compose.ui.graphics.Color) {
+private fun GenreBarRow(genre: TasteGenreStat, accent: Color) {
     val pct = (genre.share * 100f).toInt().coerceIn(1, 100)
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -351,9 +686,31 @@ private fun GenreBarRow(genre: TasteGenreStat, accent: androidx.compose.ui.graph
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ArtistGraphRow(artist: TasteArtistStat, accent: androidx.compose.ui.graphics.Color) {
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+private fun ArtistGraphRow(
+    artist: TasteArtistStat,
+    accent: Color,
+    isExpanded: Boolean,
+    onToggleExpand: () -> Unit,
+) {
+    val clickable = artist.neighbors.isNotEmpty()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .then(
+                if (clickable) {
+                    Modifier
+                        .clickable(onClick = onToggleExpand)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                } else {
+                    Modifier
+                }
+            )
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = artist.name,
@@ -375,6 +732,14 @@ private fun ArtistGraphRow(artist: TasteArtistStat, accent: androidx.compose.ui.
                     maxLines = 1,
                 )
             }
+            if (clickable) {
+                Icon(
+                    imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp).size(15.dp),
+                )
+            }
         }
         Box(
             modifier = Modifier
@@ -391,7 +756,27 @@ private fun ArtistGraphRow(artist: TasteArtistStat, accent: androidx.compose.ui.
                     .background(accent.copy(alpha = 0.75f)),
             )
         }
-        if (artist.topNeighbors.isNotEmpty()) {
+        if (isExpanded && artist.neighbors.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
+                artist.neighbors.forEach { nbr ->
+                    Text(
+                        text = "${nbr.name} · ${nbr.weightPercent}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(accent.copy(alpha = 0.14f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        } else if (artist.topNeighbors.isNotEmpty()) {
             Text(
                 text = "Рядом в графе: ${artist.topNeighbors.joinToString(", ")}",
                 style = MaterialTheme.typography.labelSmall,
@@ -404,9 +789,20 @@ private fun ArtistGraphRow(artist: TasteArtistStat, accent: androidx.compose.ui.
 }
 
 @Composable
-private fun StatTrackRow(index: Int, track: TasteTrackStat) {
+private fun StatTrackRow(
+    index: Int,
+    track: TasteTrackStat,
+    isLiked: Boolean,
+    onPlay: () -> Unit,
+    onToggleLike: () -> Unit,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onPlay)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -414,7 +810,8 @@ private fun StatTrackRow(index: Int, track: TasteTrackStat) {
             text = "$index.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(18.dp),
+            modifier = Modifier.width(22.dp),
+            maxLines = 1,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -432,19 +829,35 @@ private fun StatTrackRow(index: Int, track: TasteTrackStat) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (track.isLiked) {
-            Icon(
-                imageVector = Icons.Filled.Favorite,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(15.dp),
-            )
-        } else if (track.softLikeLevel > 0f) {
-            SoftFavoriteHeartIcon(
-                level = track.softLikeLevel,
-                contentDescription = "Потенциально нравится",
-                modifier = Modifier.size(15.dp),
-            )
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onToggleLike)
+                .pointerHoverIcon(PointerIcon.Hand),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isLiked) {
+                Icon(
+                    imageVector = Icons.Filled.Favorite,
+                    contentDescription = "Убрать из любимых",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+            } else if (track.softLikeLevel > 0f) {
+                SoftFavoriteHeartIcon(
+                    level = track.softLikeLevel,
+                    contentDescription = "Добавить в любимые",
+                    modifier = Modifier.size(16.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.FavoriteBorder,
+                    contentDescription = "Добавить в любимые",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
         Text(
             text = "×${track.completedCount}",

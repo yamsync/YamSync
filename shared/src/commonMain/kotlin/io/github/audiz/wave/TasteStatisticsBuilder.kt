@@ -1,7 +1,9 @@
 package io.github.audiz.wave
 
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.buildTrackTasteLookupKeys
 import io.github.audiz.likes.normalizeTrackTastePart
+import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.TrackPlayStatEntry
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -15,6 +17,11 @@ data class TasteGenreStat(
     val count: Int,
 )
 
+data class TasteArtistNeighbor(
+    val name: String,
+    val weightPercent: Int,
+)
+
 data class TasteArtistStat(
     val name: String,
     val score: Float,
@@ -22,6 +29,7 @@ data class TasteArtistStat(
     val likesCount: Int,
     val completedCount: Int,
     val topNeighbors: List<String>,
+    val neighbors: List<TasteArtistNeighbor> = emptyList(),
 )
 
 data class TasteTrackStat(
@@ -30,6 +38,21 @@ data class TasteTrackStat(
     val completedCount: Int,
     val isLiked: Boolean,
     val softLikeLevel: Float,
+    val track: FullTrackInfo,
+)
+
+data class TasteDecadeStat(
+    val decade: Int,
+    val label: String,
+    val count: Int,
+    val share: Float,
+)
+
+data class TasteSourceStat(
+    val key: String,
+    val label: String,
+    val count: Int,
+    val share: Float,
 )
 
 data class TasteStatisticsSnapshot(
@@ -43,7 +66,13 @@ data class TasteStatisticsSnapshot(
     val likedArtistsCovered: Int = 0,
     val likedArtistsTotal: Int = 0,
     val waveLockedHitRatePercent: Int? = null,
+    val waveExploringHitRatePercent: Int? = null,
+    val waveAvgTimeToVibe: Float? = null,
     val waveEvaluatedTracks: Int = 0,
+    val fatiguedTracksCount: Int = 0,
+    val rediscoveryTracksCount: Int = 0,
+    val decades: List<TasteDecadeStat> = emptyList(),
+    val sources: List<TasteSourceStat> = emptyList(),
     val topGenres: List<TasteGenreStat> = emptyList(),
     val topArtists: List<TasteArtistStat> = emptyList(),
     val topTracks: List<TasteTrackStat> = emptyList(),
@@ -63,6 +92,7 @@ data class OurWaveDiagnosticSummary(
     val likedArtistsCovered: Int,
     val likedArtistsTotal: Int,
     val waveLockedHitRatePercent: Int? = null,
+    val waveExploringHitRatePercent: Int? = null,
     val waveEvaluatedTracks: Int = 0,
 )
 
@@ -112,12 +142,15 @@ object TasteStatisticsBuilder {
         trackStats: List<TrackPlayStatEntry>,
         graphEdges: Map<String, Map<String, Float>>,
         traceLines: List<String> = emptyList(),
+        nowMs: Long = 0L,
     ): TasteStatisticsSnapshot {
-        val likedKeys = HashSet<String>(likes.size * 2)
+        val likedLookupKeys = HashSet<String>(likes.size * 4)
         val displayArtistByNorm = HashMap<String, String>()
         val artistLikes = HashMap<String, Int>()
         val artistCompleted = HashMap<String, Int>()
         val genreWeights = HashMap<String, Int>()
+        val decadeWeights = HashMap<Int, Int>()
+        val sourceWeights = HashMap<String, Int>()
         val likedPrimaryArtists = HashSet<String>()
 
         fun registerDisplayArtist(raw: String): String {
@@ -130,7 +163,10 @@ object TasteStatisticsBuilder {
         }
 
         for (like in likes) {
-            likedKeys.add(like.key)
+            likedLookupKeys.add(like.key)
+            likedLookupKeys.addAll(
+                buildExpandedLookupKeys(like.artist, like.title, like.version)
+            )
             val primaryRaw = like.artist.substringBefore(",").trim()
             val primaryNorm = registerDisplayArtist(primaryRaw)
             if (primaryNorm.isNotEmpty()) {
@@ -144,18 +180,39 @@ object TasteStatisticsBuilder {
                     genreWeights[gNorm] = (genreWeights[gNorm] ?: 0) + 2
                 }
             }
+            val year = like.year ?: 0
+            if (year in 1950..2035) {
+                val decade = (year / 10) * 10
+                decadeWeights[decade] = (decadeWeights[decade] ?: 0) + 1
+            }
         }
 
         var totalCompletedPlays = 0
         var estimatedListeningMs = 0L
-        var softLikesCount = 0
-        val softLikedCandidates = ArrayList<TasteTrackStat>()
-        val topTrackCandidates = ArrayList<TasteTrackStat>()
+        var fatiguedTracksCount = 0
+        var rediscoveryTracksCount = 0
+
+        data class MergedTrackAggregate(
+            var bestEntry: TrackPlayStatEntry,
+            var cleanTitle: String,
+            var totalCompleted: Int,
+            var totalSkips: Int,
+            var anyRecentSkips: Boolean,
+            var isLiked: Boolean,
+            var bestSoftLevel: Float,
+        )
+
+        val mergedByCanonicalKey = LinkedHashMap<String, MergedTrackAggregate>()
 
         for (stat in trackStats) {
             totalCompletedPlays += stat.completedCount
             val dur = if (stat.durationMs > 0L) stat.durationMs else 210_000L
             estimatedListeningMs += stat.completedCount.toLong() * dur
+
+            if (nowMs > 0L) {
+                if (stat.isFatigued(nowMs)) fatiguedTracksCount++
+                if (stat.isRediscoveryCandidate(nowMs)) rediscoveryTracksCount++
+            }
 
             val primaryRaw = stat.artist.substringBefore(",").trim()
             val primaryNorm = registerDisplayArtist(primaryRaw)
@@ -171,36 +228,77 @@ object TasteStatisticsBuilder {
                 }
             }
 
-            val isLiked = stat.key in likedKeys
-            val softLevel = if (isLiked) 0f else stat.softLikeLevel()
-            if (softLevel > 0f) {
-                softLikesCount++
-                if (stat.title.isNotBlank()) {
-                    softLikedCandidates.add(
-                        TasteTrackStat(
-                            artist = stat.artist.ifBlank { "Неизвестный исполнитель" },
-                            title = stat.title,
-                            completedCount = stat.completedCount,
-                            isLiked = false,
-                            softLikeLevel = softLevel,
-                        )
-                    )
-                }
+            val year = stat.year ?: 0
+            if (year in 1950..2035 && stat.completedCount > 0) {
+                val decade = (year / 10) * 10
+                decadeWeights[decade] = (decadeWeights[decade] ?: 0) + stat.completedCount
             }
-            if (stat.completedCount > 0 && stat.title.isNotBlank()) {
-                topTrackCandidates.add(
-                    TasteTrackStat(
-                        artist = stat.artist.ifBlank { "Неизвестный исполнитель" },
-                        title = stat.title,
-                        completedCount = stat.completedCount,
-                        isLiked = isLiked,
-                        softLikeLevel = softLevel,
-                    )
+
+            if (stat.completedCount > 0) {
+                val srcKey = detectSourceKey(stat.trackId)
+                sourceWeights[srcKey] = (sourceWeights[srcKey] ?: 0) + stat.completedCount
+            }
+
+            if (stat.completedCount <= 0 || stat.title.isBlank()) continue
+
+            val cleanedTitle = stripRedundantArtistPrefix(stat.artist, stat.title)
+            val statLookupKeys = buildExpandedLookupKeys(stat.artist, cleanedTitle, stat.version) + stat.key
+            val isLiked = statLookupKeys.any { it in likedLookupKeys }
+            val canonicalGroupKey = statLookupKeys.firstOrNull { it.isNotBlank() } ?: stat.key
+
+            val existing = mergedByCanonicalKey[canonicalGroupKey]
+            if (existing == null) {
+                val softLvl = if (isLiked) 0f else stat.softLikeLevel()
+                mergedByCanonicalKey[canonicalGroupKey] = MergedTrackAggregate(
+                    bestEntry = stat,
+                    cleanTitle = cleanedTitle,
+                    totalCompleted = stat.completedCount,
+                    totalSkips = stat.skipCount,
+                    anyRecentSkips = stat.recentSkips > 0,
+                    isLiked = isLiked,
+                    bestSoftLevel = softLvl,
                 )
+            } else {
+                existing.totalCompleted += stat.completedCount
+                existing.totalSkips += stat.skipCount
+                existing.anyRecentSkips = existing.anyRecentSkips || stat.recentSkips > 0
+                existing.isLiked = existing.isLiked || isLiked
+                if (stat.completedCount > existing.bestEntry.completedCount ||
+                    (existing.bestEntry.coverUri.isNullOrBlank() && !stat.coverUri.isNullOrBlank())
+                ) {
+                    existing.bestEntry = stat
+                    existing.cleanTitle = cleanedTitle
+                }
+                existing.bestSoftLevel = if (existing.isLiked) {
+                    0f
+                } else if (existing.totalCompleted >= 2 && existing.totalCompleted > existing.totalSkips && !existing.anyRecentSkips) {
+                    (existing.totalCompleted.toFloat() / 20f).coerceIn(0.1f, 1f)
+                } else {
+                    0f
+                }
             }
         }
 
-        // Регистрируем имена из графа, если их ещё нет в displayArtistByNorm
+        val allMergedTracks = mergedByCanonicalKey.values.map { agg ->
+            val trackInfo = agg.bestEntry.toFullTrackInfo().copy(title = agg.cleanTitle)
+            TasteTrackStat(
+                artist = agg.bestEntry.artist.ifBlank { "Неизвестный исполнитель" },
+                title = agg.cleanTitle,
+                completedCount = agg.totalCompleted,
+                isLiked = agg.isLiked,
+                softLikeLevel = agg.bestSoftLevel,
+                track = trackInfo,
+            )
+        }
+
+        val softLikedList = allMergedTracks
+            .filter { !it.isLiked && it.softLikeLevel > 0f }
+            .sortedByDescending { it.completedCount }
+
+        val topTracksList = allMergedTracks
+            .sortedByDescending { it.completedCount }
+            .take(30)
+
         val totalGraphEdges = graphEdges.values.sumOf { it.size }
         val likedArtistsCovered = likedPrimaryArtists.count { it in graphEdges }
 
@@ -217,7 +315,33 @@ object TasteStatisticsBuilder {
                 )
             }
 
-        // Топ артистов + соседи из графа
+        // Десятилетия
+        val maxDecadeCount = decadeWeights.values.maxOrNull()?.coerceAtLeast(1) ?: 1
+        val decades = decadeWeights.entries
+            .sortedBy { it.key }
+            .map { (decade, count) ->
+                TasteDecadeStat(
+                    decade = decade,
+                    label = "${decade % 100}-е".let { if (decade >= 2000) "$decade-е" else it },
+                    count = count,
+                    share = count.toFloat() / maxDecadeCount.toFloat(),
+                )
+            }
+
+        // Источники прослушивания
+        val totalSourceCount = sourceWeights.values.sum().coerceAtLeast(1)
+        val sources = sourceWeights.entries
+            .sortedByDescending { it.value }
+            .map { (key, count) ->
+                TasteSourceStat(
+                    key = key,
+                    label = formatSourceLabel(key),
+                    count = count,
+                    share = count.toFloat() / totalSourceCount.toFloat(),
+                )
+            }
+
+        // Топ артистов + до 10 соседей из графа с весом в %
         val allArtists = HashSet<String>(artistLikes.size + artistCompleted.size)
         allArtists.addAll(artistLikes.keys)
         allArtists.addAll(artistCompleted.keys)
@@ -226,14 +350,19 @@ object TasteStatisticsBuilder {
             val c = artistCompleted[norm] ?: 0
             val score = l * 2.5f + c * 1.0f
             Triple(norm, score, l to c)
-        }.sortedByDescending { it.second }.take(8)
+        }.sortedByDescending { it.second }.take(20)
         val maxArtistScore = scoredArtists.firstOrNull()?.second?.coerceAtLeast(1f) ?: 1f
         val topArtists = scoredArtists.map { (norm, score, counts) ->
-            val neighbors = graphEdges[norm]
+            val detailedNeighbors = graphEdges[norm]
                 ?.entries
                 ?.sortedByDescending { it.value }
-                ?.take(3)
-                ?.map { (nbrNorm, _) -> displayArtistByNorm[nbrNorm] ?: capitalizeWords(nbrNorm) }
+                ?.take(10)
+                ?.map { (nbrNorm, weight) ->
+                    TasteArtistNeighbor(
+                        name = displayArtistByNorm[nbrNorm] ?: capitalizeWords(nbrNorm),
+                        weightPercent = (weight.coerceIn(0f, 1f) * 100f).roundToInt(),
+                    )
+                }
                 .orEmpty()
             TasteArtistStat(
                 name = displayArtistByNorm[norm] ?: capitalizeWords(norm),
@@ -241,26 +370,53 @@ object TasteStatisticsBuilder {
                 share = (score / maxArtistScore).coerceIn(0.08f, 1f),
                 likesCount = counts.first,
                 completedCount = counts.second,
-                topNeighbors = neighbors,
+                topNeighbors = detailedNeighbors.take(3).map { it.name },
+                neighbors = detailedNeighbors,
             )
         }
 
-        // Точность Нашей Волны в фазе LOCKED из трейса
+        // Метрики Нашей Волны из трейса (EXPLORING vs LOCKED + Time-to-Vibe)
         var lockedTotal = 0
         var lockedPositive = 0
+        var exploringTotal = 0
+        var exploringPositive = 0
         var totalOutcomes = 0
+        val ttvValues = ArrayList<Int>()
+        var currentSessionSkips = 0
+        var sessionHitFound = false
+        var lastEventTs = 0L
+
         for (line in traceLines) {
-            if (!line.contains("\"event\":\"outcome\"")) continue
+            if (!line.contains("\"event\":\"session_start\"") && !line.contains("\"event\":\"outcome\"")) continue
             try {
                 val obj = compactJson.parseToJsonElement(line).jsonObject
-                if (obj["event"]?.jsonPrimitive?.content != "outcome") continue
+                val event = obj["event"]?.jsonPrimitive?.content ?: continue
+                val ts = obj["ts"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                val isNewSession = event == "session_start" || (lastEventTs > 0L && ts - lastEventTs > 30 * 60_000L)
+                if (isNewSession) {
+                    currentSessionSkips = 0
+                    sessionHitFound = false
+                }
+                if (ts > 0L) lastEventTs = ts
+                if (event != "outcome") continue
+
                 totalOutcomes++
                 val phaseBefore = obj["phaseBefore"]?.jsonPrimitive?.content
                 val verdict = obj["verdict"]?.jsonPrimitive?.content
+                val isPositive = verdict == "POSITIVE_VIBE" || verdict == "LIKED"
                 if (phaseBefore == "LOCKED") {
                     lockedTotal++
-                    if (verdict == "POSITIVE_VIBE" || verdict == "LIKED") {
-                        lockedPositive++
+                    if (isPositive) lockedPositive++
+                } else if (phaseBefore == "EXPLORING") {
+                    exploringTotal++
+                    if (isPositive) exploringPositive++
+                }
+                if (!sessionHitFound) {
+                    if (isPositive) {
+                        ttvValues.add(currentSessionSkips)
+                        sessionHitFound = true
+                    } else if (verdict == "SKIP_NOT_IN_MOOD") {
+                        currentSessionSkips++
                     }
                 }
             } catch (_: Throwable) {
@@ -271,27 +427,41 @@ object TasteStatisticsBuilder {
         } else {
             null
         }
+        val exploringHitRate = if (exploringTotal >= 5) {
+            ((exploringPositive.toDouble() / exploringTotal.toDouble()) * 100.0).roundToInt()
+        } else {
+            null
+        }
+        val avgTtv = if (ttvValues.isNotEmpty()) {
+            val sorted = ttvValues.sorted()
+            val mid = sorted.size / 2
+            if (sorted.size % 2 == 1) sorted[mid].toFloat() else (sorted[mid - 1] + sorted[mid]) / 2f
+        } else {
+            null
+        }
 
         return TasteStatisticsSnapshot(
             totalTrackedTracks = trackStats.size,
             totalCompletedPlays = totalCompletedPlays,
             estimatedListeningMinutes = estimatedListeningMs / 60_000L,
             likesCount = likes.size,
-            softLikesCount = softLikesCount,
+            softLikesCount = softLikedList.size,
             graphArtistCount = graphEdges.size,
             graphEdgeCount = totalGraphEdges,
             likedArtistsCovered = likedArtistsCovered,
             likedArtistsTotal = likedPrimaryArtists.size,
             waveLockedHitRatePercent = lockedHitRate,
+            waveExploringHitRatePercent = exploringHitRate,
+            waveAvgTimeToVibe = avgTtv,
             waveEvaluatedTracks = totalOutcomes,
+            fatiguedTracksCount = fatiguedTracksCount,
+            rediscoveryTracksCount = rediscoveryTracksCount,
+            decades = decades,
+            sources = sources,
             topGenres = topGenres,
             topArtists = topArtists,
-            topTracks = topTrackCandidates
-                .sortedByDescending { it.completedCount }
-                .take(5),
-            topSoftLikedTracks = softLikedCandidates
-                .sortedByDescending { it.completedCount }
-                .take(5),
+            topTracks = topTracksList,
+            topSoftLikedTracks = softLikedList.take(50),
         )
     }
 
@@ -303,16 +473,9 @@ object TasteStatisticsBuilder {
         exportedAtMs: Long,
     ): String {
         val sanitizedStats = trackStats.map { s ->
-            val src = when {
-                s.trackId.startsWith("yt:") -> "yt"
-                s.trackId.startsWith("sc:") -> "sc"
-                s.trackId.startsWith("dz:") -> "dz"
-                s.trackId.startsWith("local:") || s.trackId.contains('/') || s.trackId.contains('\\') -> "local"
-                else -> "ym"
-            }
             OurWaveSanitizedTrackStat(
                 key = s.key,
-                source = src,
+                source = detectSourceKey(s.trackId),
                 artist = s.artist,
                 title = s.title,
                 year = s.year,
@@ -342,6 +505,7 @@ object TasteStatisticsBuilder {
                 likedArtistsCovered = snapshot.likedArtistsCovered,
                 likedArtistsTotal = snapshot.likedArtistsTotal,
                 waveLockedHitRatePercent = snapshot.waveLockedHitRatePercent,
+                waveExploringHitRatePercent = snapshot.waveExploringHitRatePercent,
                 waveEvaluatedTracks = snapshot.waveEvaluatedTracks,
             ),
             similarityEdges = graphEdges,
@@ -349,6 +513,48 @@ object TasteStatisticsBuilder {
             traceEvents = traceLines.takeLast(500),
         )
         return prettyJson.encodeToString(OurWaveDiagnosticExport.serializer(), payload)
+    }
+
+    internal fun stripRedundantArtistPrefix(artist: String, title: String): String {
+        val cleanTitle = title.trim()
+        val primaryArtist = artist.substringBefore(",").trim()
+        if (primaryArtist.length < 2 || cleanTitle.length <= primaryArtist.length + 3) return cleanTitle
+        for (sep in listOf(" - ", " — ", " – ", ": ")) {
+            val prefix = primaryArtist + sep
+            if (cleanTitle.startsWith(prefix, ignoreCase = true)) {
+                val stripped = cleanTitle.substring(prefix.length).trim()
+                if (stripped.isNotEmpty()) return stripped
+            }
+        }
+        return cleanTitle
+    }
+
+    private fun buildExpandedLookupKeys(artist: String, title: String, version: String?): List<String> {
+        val artists = artist.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val keys = LinkedHashSet<String>()
+        keys.addAll(buildTrackTasteLookupKeys(artist, title, artists, version))
+        val stripped = stripRedundantArtistPrefix(artist, title)
+        if (stripped != title) {
+            keys.addAll(buildTrackTasteLookupKeys(artist, stripped, artists, version))
+        }
+        return keys.toList()
+    }
+
+    private fun detectSourceKey(trackId: String): String = when {
+        trackId.startsWith("yt:") -> "yt"
+        trackId.startsWith("sc:") -> "sc"
+        trackId.startsWith("dz:") -> "dz"
+        trackId.startsWith("local:") || trackId.contains('/') || trackId.contains('\\') -> "local"
+        else -> "ym"
+    }
+
+    private fun formatSourceLabel(key: String): String = when (key) {
+        "yt" -> "YouTube"
+        "ym" -> "Яндекс"
+        "sc" -> "SoundCloud"
+        "dz" -> "Deezer"
+        "local" -> "Диск"
+        else -> key
     }
 
     private fun formatGenreLabel(raw: String): String = when (raw) {

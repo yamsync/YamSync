@@ -2360,6 +2360,18 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         playStandaloneTrack(track)
     }
 
+    fun playStatisticsTrackList(tracks: List<FullTrackInfo>, startTrack: FullTrackInfo? = null) {
+        val first = startTrack ?: tracks.firstOrNull() ?: return
+        closeTrackListPreview()
+        val active = trackListNavigation.active
+        if (tracks.isNotEmpty()) {
+            active.loadedTracks.clear()
+            active.loadedTracks.addAll(tracks)
+            playbackManager.refreshUpNextPreload()
+        }
+        playStandaloneTrack(first)
+    }
+
     fun playTrackByExternalId(trackId: String) =
         playbackListForNavigation().playTrackByExternalId(trackId)
 
@@ -2489,6 +2501,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                         trackStats = trackPlayStatsStore.exportEntries(),
                         graphEdges = artistSimilarityStore.exportEdges(),
                         traceLines = traceLines,
+                        nowMs = currentTimeMillis(),
                     )
                 }
                 tasteStatistics = snapshot
@@ -2531,6 +2544,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                         trackStats = stats,
                         graphEdges = edges,
                         traceLines = traceLines,
+                        nowMs = currentTimeMillis(),
                     )
                     val json = io.github.audiz.wave.TasteStatisticsBuilder.buildExportJson(
                         snapshot = snap,

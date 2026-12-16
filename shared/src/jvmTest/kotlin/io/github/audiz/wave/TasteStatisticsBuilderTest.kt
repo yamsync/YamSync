@@ -44,9 +44,20 @@ class TasteStatisticsBuilderTest {
                 artist = "Dynatron",
                 title = "Pulse Power",
                 genre = "electronics",
+                year = 2016,
                 durationMs = 240_000L,
                 playCount = 4,
                 completedCount = 4,
+            ),
+            // YouTube-дубль уже лайкнутого трека с префиксом «Artist - » не должен попадать в мягкие лайки
+            TrackPlayStatEntry(
+                key = "timecop1983::timecop1983 - on the run",
+                trackId = "yt:tc_dup",
+                artist = "Timecop1983",
+                title = "Timecop1983 - On the Run",
+                durationMs = 240_000L,
+                playCount = 3,
+                completedCount = 3,
             ),
         )
         val edges = mapOf(
@@ -54,26 +65,33 @@ class TasteStatisticsBuilderTest {
             "dynatron" to mapOf("timecop1983" to 0.95f),
         )
         val traceLines = listOf(
-            """{"event":"outcome","phaseBefore":"LOCKED","verdict":"POSITIVE_VIBE"}""",
-            """{"event":"outcome","phaseBefore":"LOCKED","verdict":"POSITIVE_VIBE"}""",
-            """{"event":"outcome","phaseBefore":"LOCKED","verdict":"POSITIVE_VIBE"}""",
-            """{"event":"outcome","phaseBefore":"LOCKED","verdict":"SKIP_NOT_IN_MOOD"}""",
-            """{"event":"outcome","phaseBefore":"LOCKED","verdict":"POSITIVE_VIBE"}""",
+            """{"event":"session_start","ts":1000}""",
+            """{"event":"outcome","ts":2000,"phaseBefore":"EXPLORING","verdict":"SKIP_NOT_IN_MOOD"}""",
+            """{"event":"outcome","ts":3000,"phaseBefore":"LOCKED","verdict":"POSITIVE_VIBE"}""",
+            """{"event":"outcome","ts":4000,"phaseBefore":"LOCKED","verdict":"POSITIVE_VIBE"}""",
+            """{"event":"outcome","ts":5000,"phaseBefore":"LOCKED","verdict":"POSITIVE_VIBE"}""",
+            """{"event":"outcome","ts":6000,"phaseBefore":"LOCKED","verdict":"SKIP_NOT_IN_MOOD"}""",
+            """{"event":"outcome","ts":7000,"phaseBefore":"LOCKED","verdict":"POSITIVE_VIBE"}""",
         )
 
-        val snap = TasteStatisticsBuilder.build(likes, stats, edges, traceLines)
-        assertEquals(2, snap.totalTrackedTracks)
-        assertEquals(9, snap.totalCompletedPlays)
-        assertEquals(36L, snap.estimatedListeningMinutes)
+        val snap = TasteStatisticsBuilder.build(likes, stats, edges, traceLines, nowMs = 1_765_000_000_000L)
+        assertEquals(3, snap.totalTrackedTracks)
+        assertEquals(12, snap.totalCompletedPlays)
+        assertEquals(48L, snap.estimatedListeningMinutes)
         assertEquals(2, snap.likesCount)
         assertEquals(1, snap.softLikesCount)
         assertEquals(2, snap.graphArtistCount)
         assertEquals(1, snap.likedArtistsCovered)
         assertEquals(2, snap.likedArtistsTotal)
         assertEquals(80, snap.waveLockedHitRatePercent)
+        assertEquals(1.0f, snap.waveAvgTimeToVibe)
         assertEquals("Timecop1983", snap.topArtists.first().name)
         assertTrue(snap.topArtists.first().topNeighbors.contains("Dynatron"))
+        assertEquals(95, snap.topArtists.first().neighbors.first().weightPercent)
         assertEquals(listOf("Pulse Power"), snap.topSoftLikedTracks.map { it.title })
+        assertTrue(snap.decades.any { it.decade == 2010 })
+        assertTrue(snap.sources.any { it.key == "yt" })
+        assertTrue(snap.sources.any { it.key == "local" })
 
         val exportJson = TasteStatisticsBuilder.buildExportJson(
             snapshot = snap,

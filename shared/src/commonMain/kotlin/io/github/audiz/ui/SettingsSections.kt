@@ -116,6 +116,8 @@ internal enum class SettingsBlock {
                 exportMessage = state.tasteExportMessage,
                 onRefresh = actions.onRefreshTasteStatistics,
                 onExport = actions.onExportWaveDiagnostics,
+                onPlayTrackList = actions.onPlayTasteTrackList,
+                onToggleTrackLike = actions.onToggleTasteTrackLike,
             )
         }
     }

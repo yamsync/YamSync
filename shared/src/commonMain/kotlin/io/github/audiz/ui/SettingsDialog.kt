@@ -138,6 +138,8 @@ data class SettingsActions(
     val onTestProxyConnection: (ProxySettings) -> Unit = {},
     val onRefreshTasteStatistics: () -> Unit = {},
     val onExportWaveDiagnostics: () -> Unit = {},
+    val onPlayTasteTrackList: (tracks: List<io.github.audiz.models.FullTrackInfo>, startTrack: io.github.audiz.models.FullTrackInfo?) -> Unit = { _, _ -> },
+    val onToggleTasteTrackLike: (io.github.audiz.models.FullTrackInfo) -> Unit = {},
 )
 
 @Composable

@@ -179,6 +179,10 @@ internal fun AppDialogsHost(
             onTestProxyConnection = searchViewModel::testProxyConnection,
             onRefreshTasteStatistics = searchViewModel::refreshTasteStatistics,
             onExportWaveDiagnostics = searchViewModel::exportWaveDiagnostics,
+            onPlayTasteTrackList = { tracks, startTrack ->
+                searchViewModel.playStatisticsTrackList(tracks, startTrack)
+            },
+            onToggleTasteTrackLike = searchViewModel::toggleLikeTrack,
         )
     )
 
