@@ -71,7 +71,8 @@ internal enum class SettingsBlock {
     HomeBackgrounds,
     HomeSections,
     Proxy,
-    AiFilter;
+    AiFilter,
+    TasteStatistics;
 
     @Composable
     fun Content(state: SettingsState, actions: SettingsActions) {
@@ -105,6 +106,15 @@ internal enum class SettingsBlock {
             HomeBackgrounds -> HomeBackgroundsSettings(state, actions)
             HomeSections -> HomeSectionsSettings(state, actions)
             Proxy -> ProxyNetworkSettings(state, actions)
+            TasteStatistics -> TasteStatisticsContent(
+                stats = state.tasteStatistics,
+                isLoading = state.isTasteStatisticsLoading,
+                isExporting = state.isTasteExporting,
+                exportResultPath = state.tasteExportPath,
+                exportMessage = state.tasteExportMessage,
+                onRefresh = actions.onRefreshTasteStatistics,
+                onExport = actions.onExportWaveDiagnostics,
+            )
         }
     }
 }

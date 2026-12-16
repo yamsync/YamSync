@@ -120,6 +120,11 @@ internal fun AppDialogsHost(
             proxySettings = searchViewModel.proxySettings,
             isTestingProxy = searchViewModel.isTestingProxy,
             proxyTestResult = searchViewModel.proxyTestResult,
+            tasteStatistics = searchViewModel.tasteStatistics,
+            isTasteStatisticsLoading = searchViewModel.isTasteStatisticsLoading,
+            isTasteExporting = searchViewModel.isTasteExporting,
+            tasteExportPath = searchViewModel.tasteExportPath,
+            tasteExportMessage = searchViewModel.tasteExportMessage,
         ),
         actions = SettingsActions(
             onClose = { nav.settingsExpanded = false },
@@ -170,6 +175,8 @@ internal fun AppDialogsHost(
             onToggleSoundCloud = searchViewModel::setSoundCloudEnabled,
             onSaveProxySettings = searchViewModel::saveProxySettings,
             onTestProxyConnection = searchViewModel::testProxyConnection,
+            onRefreshTasteStatistics = searchViewModel::refreshTasteStatistics,
+            onExportWaveDiagnostics = searchViewModel::exportWaveDiagnostics,
         )
     )
 

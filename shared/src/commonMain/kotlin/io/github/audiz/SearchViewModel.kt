@@ -2440,6 +2440,113 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         )
     }
 
+    var tasteStatistics by mutableStateOf<io.github.audiz.wave.TasteStatisticsSnapshot?>(null)
+        private set
+    var isTasteStatisticsLoading by mutableStateOf(false)
+        private set
+    var isTasteExporting by mutableStateOf(false)
+        private set
+    var tasteExportPath by mutableStateOf<String?>(null)
+        private set
+    var tasteExportMessage by mutableStateOf<String?>(null)
+        private set
+
+    fun refreshTasteStatistics() {
+        if (isTasteStatisticsLoading) return
+        isTasteStatisticsLoading = true
+        viewModelScope.launch {
+            try {
+                playlistManager.likedTracksStore.awaitLoaded()
+                trackPlayStatsStore.awaitLoaded()
+                artistSimilarityStore.awaitLoaded()
+                val basePath = settingsManager.musicStoragePath.trim()
+                val snapshot = withContext(DispatcherIO) {
+                    val traceLines = if (basePath.isNotBlank()) {
+                        readTextFile(io.github.audiz.wave.OurWaveTraceLogger.storagePath(basePath))
+                            ?.lineSequence()
+                            ?.map { it.trim() }
+                            ?.filter { it.isNotEmpty() }
+                            ?.toList()
+                            .orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                    io.github.audiz.wave.TasteStatisticsBuilder.build(
+                        likes = playlistManager.likedTracksStore.allEntriesSortedNewestFirst(),
+                        trackStats = trackPlayStatsStore.exportEntries(),
+                        graphEdges = artistSimilarityStore.exportEdges(),
+                        traceLines = traceLines,
+                    )
+                }
+                tasteStatistics = snapshot
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.w("SearchViewModel", "Не удалось собрать статистику вкуса: ${e.message}")
+            } finally {
+                isTasteStatisticsLoading = false
+            }
+        }
+    }
+
+    fun exportWaveDiagnostics() {
+        if (isTasteExporting) return
+        val basePath = settingsManager.musicStoragePath.trim()
+        if (basePath.isBlank()) {
+            tasteExportMessage = "Не задана папка хранения музыки"
+            return
+        }
+        isTasteExporting = true
+        tasteExportMessage = null
+        viewModelScope.launch {
+            try {
+                playlistManager.likedTracksStore.awaitLoaded()
+                trackPlayStatsStore.awaitLoaded()
+                artistSimilarityStore.awaitLoaded()
+                val exportPath = "${basePath.trimEnd('/', '\\')}/ourwave_profile_export.json"
+                val (snapshot, bytesCount, written) = withContext(DispatcherIO) {
+                    val traceLines = readTextFile(io.github.audiz.wave.OurWaveTraceLogger.storagePath(basePath))
+                        ?.lineSequence()
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        ?.toList()
+                        .orEmpty()
+                    val edges = artistSimilarityStore.exportEdges()
+                    val stats = trackPlayStatsStore.exportEntries()
+                    val snap = io.github.audiz.wave.TasteStatisticsBuilder.build(
+                        likes = playlistManager.likedTracksStore.allEntriesSortedNewestFirst(),
+                        trackStats = stats,
+                        graphEdges = edges,
+                        traceLines = traceLines,
+                    )
+                    val json = io.github.audiz.wave.TasteStatisticsBuilder.buildExportJson(
+                        snapshot = snap,
+                        graphEdges = edges,
+                        trackStats = stats,
+                        traceLines = traceLines,
+                        exportedAtMs = currentTimeMillis(),
+                    )
+                    val ok = writeTextFileAtomic(exportPath, json)
+                    Triple(snap, json.encodeToByteArray().size, ok)
+                }
+                tasteStatistics = snapshot
+                if (written) {
+                    tasteExportPath = exportPath
+                    val kb = (bytesCount / 1024).coerceAtLeast(1)
+                    tasteExportMessage = "Сохранено ($kb КБ): $exportPath"
+                } else {
+                    tasteExportMessage = "Не удалось записать файл $exportPath"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                tasteExportMessage = "Ошибка экспорта: ${e.message}"
+            } finally {
+                isTasteExporting = false
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         artistSimilarityStore.close()

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Palette
@@ -85,6 +86,11 @@ data class SettingsState(
     val proxySettings: ProxySettings = ProxySettings(),
     val isTestingProxy: Boolean = false,
     val proxyTestResult: ProxyTestResult? = null,
+    val tasteStatistics: io.github.audiz.wave.TasteStatisticsSnapshot? = null,
+    val isTasteStatisticsLoading: Boolean = false,
+    val isTasteExporting: Boolean = false,
+    val tasteExportPath: String? = null,
+    val tasteExportMessage: String? = null,
 )
 
 data class SettingsActions(
@@ -128,6 +134,8 @@ data class SettingsActions(
     val onToggleSoundCloud: (Boolean) -> Unit = {},
     val onSaveProxySettings: (ProxySettings) -> Unit = {},
     val onTestProxyConnection: (ProxySettings) -> Unit = {},
+    val onRefreshTasteStatistics: () -> Unit = {},
+    val onExportWaveDiagnostics: () -> Unit = {},
 )
 
 @Composable
@@ -294,6 +302,7 @@ private enum class SettingsSection(
     Account("Аккаунт Яндекса", Icons.Filled.PersonOutline, listOf(SettingsBlock.YandexAccount)),
     Network("Внешние источники", Icons.Filled.Public, listOf(SettingsBlock.Proxy)),
     MyWave("Моя волна", Icons.Filled.Waves, listOf(SettingsBlock.WaveLoopProtection)),
+    Statistics("Статистика и вкус", Icons.Filled.Insights, listOf(SettingsBlock.TasteStatistics)),
     Addons("Дополнения", Icons.Filled.Extension, emptyList()),
     Diagnostics("Диагностика", Icons.Filled.MonitorHeart, listOf(SettingsBlock.Logs, SettingsBlock.WaveConnection)),
     Support("Поддержать проект", Icons.Filled.FavoriteBorder, listOf(SettingsBlock.Support));
@@ -323,6 +332,9 @@ private enum class SettingsSection(
             if (state.proxySettings.isConfigured) "$sourcesLabel · Прокси" else sourcesLabel
         }
         MyWave -> if (state.waveLoopProtectionEnabled) "Защита от зацикливания включена" else null
+        Statistics -> state.tasteStatistics?.let { s ->
+            "Граф: ${s.graphArtistCount} артистов · дослушиваний: ${s.totalCompletedPlays}"
+        } ?: "Граф вкуса, топ артистов и экспорт"
         Addons -> "Фильтр ИИ-музыки · ${state.aiFilterMode.title}"
         Account, Diagnostics, Support -> null
     }
