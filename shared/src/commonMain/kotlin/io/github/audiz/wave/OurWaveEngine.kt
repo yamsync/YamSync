@@ -821,7 +821,10 @@ class OurWaveEngine internal constructor(
                 usingSoundCloudFallback = false
                 val scMix = collectSoundCloudRelatedCandidates(seedTracks, maxSeeds = 1, maxCandidates = 8)
                 if (scMix.candidates.isNotEmpty()) {
-                    baseRadioResult.copy(candidates = baseRadioResult.candidates + scMix.candidates)
+                    baseRadioResult.copy(
+                        candidates = baseRadioResult.candidates + scMix.candidates,
+                        freshOriginKeys = baseRadioResult.freshOriginKeys + scMix.freshOriginKeys,
+                    )
                 } else {
                     baseRadioResult
                 }
@@ -848,7 +851,7 @@ class OurWaveEngine internal constructor(
                 fallbackReason = radioResult.failureReason ?: "YouTube Music и Deezer не вернули рекомендации",
             )
         }
-        recordRadioSimilarityEdges(seedTracks, radioResult)
+        recordRadioSimilarityEdges(seedTracks, radioResult, likes)
         val calibrationAnchors = if (allowCalibrationAnchor) {
             OurWaveRanker.buildCalibrationAnchors(
                 seedTracks = seedTracks,
@@ -1099,6 +1102,7 @@ class OurWaveEngine internal constructor(
         val candidates: List<Pair<String, FullTrackInfo>>,
         val resolvedVideoIdsBySeedId: Map<String, String>,
         val failureReason: String? = null,
+        val freshOriginKeys: Set<String> = emptySet(),
     )
 
     private suspend fun collectYouTubeRadioCandidates(seedTracks: List<FullTrackInfo>): RadioCollectionResult {
@@ -1169,6 +1173,7 @@ class OurWaveEngine internal constructor(
         }
 
         val candidates = ArrayList<Pair<String, FullTrackInfo>>()
+        val freshOrigins = HashSet<String>()
         var firstErrorReason: String? = rateLimitFailure
 
         // Последовательные запросы с кэшем и ранним выходом: не шлём залп из 5 параллельных POST
@@ -1205,6 +1210,7 @@ class OurWaveEngine internal constructor(
 
             if (tracks.isNotEmpty()) {
                 putCachedRadio(vid, tracks)
+                freshOrigins.add(seedKey)
                 for (t in tracks) candidates.add(seedKey to t)
                 if (candidates.size >= TARGET_RADIO_CANDIDATES) break
             }
@@ -1214,6 +1220,7 @@ class OurWaveEngine internal constructor(
             candidates = candidates,
             resolvedVideoIdsBySeedId = resolvedBySeedId,
             failureReason = if (candidates.isEmpty()) firstErrorReason else null,
+            freshOriginKeys = freshOrigins,
         )
     }
 
@@ -1272,6 +1279,7 @@ class OurWaveEngine internal constructor(
         }
 
         val candidates = ArrayList<Pair<String, FullTrackInfo>>()
+        val freshOrigins = HashSet<String>()
         var networkCalls = 0
         for (artist in uniqueArtists) {
             val cacheKey = artist.lowercase()
@@ -1299,11 +1307,16 @@ class OurWaveEngine internal constructor(
 
             if (tracks.isNotEmpty()) {
                 putCachedDeezerRadio(cacheKey, tracks)
+                freshOrigins.add(seedKey)
                 for (t in tracks) candidates.add(seedKey to t)
                 if (candidates.size >= TARGET_RADIO_CANDIDATES) break
             }
         }
-        return RadioCollectionResult(candidates = candidates, resolvedVideoIdsBySeedId = emptyMap())
+        return RadioCollectionResult(
+            candidates = candidates,
+            resolvedVideoIdsBySeedId = emptyMap(),
+            freshOriginKeys = freshOrigins,
+        )
     }
 
     private fun getCachedDeezerRadio(artistKey: String): List<FullTrackInfo>? {
@@ -1331,6 +1344,7 @@ class OurWaveEngine internal constructor(
             return RadioCollectionResult(emptyList(), emptyMap())
         }
         val candidates = ArrayList<Pair<String, FullTrackInfo>>()
+        val freshOrigins = HashSet<String>()
         var processedSeeds = 0
         for (seed in seedTracks) {
             if (processedSeeds >= maxSeeds || candidates.size >= maxCandidates) break
@@ -1344,7 +1358,12 @@ class OurWaveEngine internal constructor(
                 try {
                     withContext(DispatcherIO) {
                         repository.getSoundCloudRelatedTracks(scId, limit = maxCandidates)
-                    }.also { if (it.isNotEmpty()) putCachedSoundCloudRadio(scId, it) }
+                    }.also {
+                        if (it.isNotEmpty()) {
+                            putCachedSoundCloudRadio(scId, it)
+                            freshOrigins.add(seedKey)
+                        }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -1357,7 +1376,11 @@ class OurWaveEngine internal constructor(
                 candidates.add(seedKey to t)
             }
         }
-        return RadioCollectionResult(candidates = candidates, resolvedVideoIdsBySeedId = emptyMap())
+        return RadioCollectionResult(
+            candidates = candidates,
+            resolvedVideoIdsBySeedId = emptyMap(),
+            freshOriginKeys = freshOrigins,
+        )
     }
 
     private suspend fun resolveSoundCloudSeedId(seed: FullTrackInfo): String? {
@@ -1409,9 +1432,26 @@ class OurWaveEngine internal constructor(
     private fun recordRadioSimilarityEdges(
         seedTracks: List<FullTrackInfo>,
         radioResult: RadioCollectionResult,
+        likes: List<LikedTrackEntry>,
     ) {
         val store = artistSimilarityStore ?: return
-        if (radioResult.candidates.isEmpty()) return
+        if (radioResult.candidates.isEmpty() || radioResult.freshOriginKeys.isEmpty()) return
+
+        // Доминирующая жанровая семья артиста из лайков: ослабляет случайные межжанровые кроссоверы (например, newage <-> pop).
+        val genreCountsByArtist = HashMap<String, MutableMap<String, Int>>()
+        for (like in likes) {
+            val g = like.genre?.let(::normalizeTrackTastePart)?.takeIf { it.isNotEmpty() } ?: continue
+            val family = genreFamily(g)
+            val artist = normalizeGraphArtist(like.artist.substringBefore(","))
+            if (artist.isEmpty()) continue
+            val counts = genreCountsByArtist.getOrPut(artist) { HashMap() }
+            counts[family] = (counts[family] ?: 0) + 1
+        }
+        val dominantFamilyByArtist = HashMap<String, String>(genreCountsByArtist.size)
+        for ((artist, counts) in genreCountsByArtist) {
+            counts.maxByOrNull { it.value }?.key?.let { dominantFamilyByArtist[artist] = it }
+        }
+
         val seedArtistByOriginKey = HashMap<String, String>(seedTracks.size)
         for (seed in seedTracks) {
             val artist = seed.artists.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: continue
@@ -1427,13 +1467,36 @@ class OurWaveEngine internal constructor(
         }
         val candidatesByOrigin = HashMap<String, MutableList<String>>()
         for ((originKey, candidate) in radioResult.candidates) {
+            if (originKey !in radioResult.freshOriginKeys) continue
             val candArtist = candidate.artists.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: continue
             candidatesByOrigin.getOrPut(originKey) { ArrayList() }.add(candArtist)
         }
         for ((originKey, candArtists) in candidatesByOrigin) {
             val seedArtist = seedArtistByOriginKey[originKey] ?: continue
-            store.recordRadioBatch(seedArtist, candArtists)
+            val seedFamily = dominantFamilyByArtist[normalizeGraphArtist(seedArtist)]
+            store.recordRadioBatch(
+                seedArtist = seedArtist,
+                candidateArtists = candArtists,
+                weightScaleForCandidate = if (seedFamily != null) {
+                    { candNorm ->
+                        val candFamily = dominantFamilyByArtist[candNorm]
+                        if (candFamily != null && candFamily != seedFamily) 0.45f else 1f
+                    }
+                } else {
+                    null
+                },
+            )
         }
+    }
+
+    private fun genreFamily(normGenre: String): String = when {
+        "metal" in normGenre -> "metal"
+        "rock" in normGenre || normGenre in setOf("alternative", "indie", "punk", "grunge", "postpunk") -> "rock"
+        normGenre in setOf("newage", "ambient", "chillout", "relax", "classical", "soundtrack", "neoclassical") -> "ambient_newage"
+        normGenre in setOf("electronics", "electronic", "trance", "synthwave", "retrowave", "house", "techno", "dnb", "edm", "dance") -> "electronic"
+        normGenre in setOf("pop", "ruspop", "disco", "estrada", "rnb", "soul") -> "pop"
+        normGenre in setOf("rap", "hiphop", "rusrap") -> "hiphop"
+        else -> normGenre
     }
 
     private data class SeedResolutionOutcome(

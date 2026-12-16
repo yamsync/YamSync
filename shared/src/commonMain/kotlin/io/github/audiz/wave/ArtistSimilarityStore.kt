@@ -300,9 +300,16 @@ internal class ArtistSimilarityStore(
             }
         }
 
+        var migrated = false
         synchronized(lock) {
             loadedFromPath = filePath
             if (parsed != null) {
+                val scale = if (parsed.version < CURRENT_VERSION) {
+                    migrated = true
+                    V1_TO_V2_DEFLATION_SCALE
+                } else {
+                    1f
+                }
                 for ((rawA, neighbors) in parsed.edges) {
                     val a = normalizeGraphArtist(rawA)
                     if (a.isEmpty()) continue
@@ -310,33 +317,80 @@ internal class ArtistSimilarityStore(
                     for ((rawB, w) in neighbors) {
                         val b = normalizeGraphArtist(rawB)
                         if (b.isEmpty() || b == a || !w.isFinite() || w <= 0f) continue
-                        target[b] = maxOf(target[b] ?: 0f, w.coerceIn(0f, 1f))
+                        val adjusted = (w.coerceIn(0f, 1f) * scale).coerceIn(0f, 1f)
+                        if (adjusted >= MIN_EDGE_WEIGHT) {
+                            target[b] = maxOf(target[b] ?: 0f, adjusted)
+                        }
                     }
                 }
                 pruneLocked()
             }
         }
+        if (migrated) scheduleFlush()
         if (!loadedSignal.isCompleted) loadedSignal.complete(Unit)
     }
 
-    fun recordRadioBatch(seedArtist: String, candidateArtists: Collection<String>) {
+    fun recordRadioBatch(
+        seedArtist: String,
+        candidateArtists: Collection<String>,
+        weightScaleForCandidate: ((String) -> Float)? = null,
+    ) {
         val seed = normalizeGraphArtist(seedArtist)
         if (seed.isEmpty() || candidateArtists.isEmpty()) return
-        val uniqueCandidates = candidateArtists
-            .map(::normalizeGraphArtist)
-            .filterTo(LinkedHashSet()) { it.isNotEmpty() && it != seed }
-        if (uniqueCandidates.isEmpty()) return
+        // Сохраняем первую (наиболее близкую) позицию каждого артиста в ответе радио.
+        val firstRankByArtist = LinkedHashMap<String, Int>()
+        var idx = 0
+        for (raw in candidateArtists) {
+            val norm = normalizeGraphArtist(raw)
+            if (norm.isNotEmpty() && norm != seed && norm !in firstRankByArtist) {
+                firstRankByArtist[norm] = idx
+            }
+            idx++
+        }
+        if (firstRankByArtist.isEmpty()) return
 
         var changed = false
         synchronized(lock) {
-            for (cand in uniqueCandidates) {
-                if (addBidirectionalEdgeLocked(seed, cand, RADIO_EDGE_INCREMENT)) {
+            for ((cand, rank) in firstRankByArtist) {
+                val rankIncrement = when {
+                    rank < 3 -> RADIO_EDGE_TOP_INCREMENT
+                    rank < 7 -> RADIO_EDGE_MID_INCREMENT
+                    rank < 12 -> RADIO_EDGE_LOW_INCREMENT
+                    else -> RADIO_EDGE_TAIL_INCREMENT
+                }
+                val scale = weightScaleForCandidate?.invoke(cand)?.coerceIn(0.15f, 1f) ?: 1f
+                if (addBidirectionalEdgeLocked(seed, cand, rankIncrement * scale)) {
                     changed = true
                 }
             }
             if (changed) pruneLocked()
         }
         if (changed) scheduleFlush()
+    }
+
+    fun weakenEdge(anchorArtist: String, skippedArtist: String, factor: Float = SKIP_WEAKEN_FACTOR) {
+        val a = normalizeGraphArtist(anchorArtist)
+        val b = normalizeGraphArtist(skippedArtist)
+        if (a.isEmpty() || b.isEmpty() || a == b) return
+        val clampedFactor = factor.coerceIn(0.1f, 0.95f)
+        var changed = false
+        synchronized(lock) {
+            if (weakenDirectedLocked(a, b, clampedFactor)) changed = true
+            if (weakenDirectedLocked(b, a, clampedFactor)) changed = true
+        }
+        if (changed) scheduleFlush()
+    }
+
+    private fun weakenDirectedLocked(from: String, to: String, factor: Float): Boolean {
+        val map = edges[from] ?: return false
+        val prev = map[to] ?: return false
+        val next = prev * factor
+        if (next < MIN_EDGE_WEIGHT) {
+            map.remove(to)
+        } else {
+            map[to] = next
+        }
+        return prev - next > 0.005f || next < MIN_EDGE_WEIGHT
     }
 
     fun recordStationBatch(artistsInOrder: List<String>) {
@@ -467,7 +521,7 @@ internal class ArtistSimilarityStore(
             for ((k, v) in edges) {
                 if (v.isNotEmpty()) copy[k] = HashMap(v)
             }
-            ArtistSimilaritySnapshot(version = 1, edges = copy)
+            ArtistSimilaritySnapshot(version = CURRENT_VERSION, edges = copy)
         }
         val filePath = storagePath(basePath)
         try {
@@ -481,10 +535,17 @@ internal class ArtistSimilarityStore(
     companion object {
         private const val TAG = "ArtistSimilarityStore"
         private const val FILE_NAME = "artist_similarity.json"
+        private const val CURRENT_VERSION = 2
+        private const val V1_TO_V2_DEFLATION_SCALE = 0.65f
         private const val MAX_ARTISTS = 1_800
         private const val MAX_NEIGHBORS_PER_ARTIST = 24
-        private const val RADIO_EDGE_INCREMENT = 0.35f
-        private const val STATION_EDGE_INCREMENT = 0.16f
+        private const val RADIO_EDGE_TOP_INCREMENT = 0.24f
+        private const val RADIO_EDGE_MID_INCREMENT = 0.14f
+        private const val RADIO_EDGE_LOW_INCREMENT = 0.08f
+        private const val RADIO_EDGE_TAIL_INCREMENT = 0.04f
+        private const val STATION_EDGE_INCREMENT = 0.14f
+        private const val SKIP_WEAKEN_FACTOR = 0.78f
+        private const val MIN_EDGE_WEIGHT = 0.08f
 
         private val compactJson = Json {
             ignoreUnknownKeys = true

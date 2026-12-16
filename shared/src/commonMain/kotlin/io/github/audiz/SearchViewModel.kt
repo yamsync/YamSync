@@ -906,6 +906,11 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getMusicStoragePath = { settingsManager.musicStoragePath },
         ourWaveEngineProvider = { ourWaveEngine },
         onStationArtistsLoaded = { artists -> artistSimilarityStore.recordStationBatch(artists) },
+        onWaveAnchorSkip = { anchorArtists, skippedArtist ->
+            for (anchor in anchorArtists) {
+                artistSimilarityStore.weakenEdge(anchor, skippedArtist)
+            }
+        },
     ).also { manager ->
         manager.attachOurWaveTraceLogger(ourWaveTraceLogger)
     }

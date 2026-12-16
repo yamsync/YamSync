@@ -57,6 +57,7 @@ class WaveManager(
     private val getMusicStoragePath: () -> String = { "" },
     private val ourWaveEngineProvider: (() -> OurWaveEngine)? = null,
     private val onStationArtistsLoaded: ((List<String>) -> Unit)? = null,
+    private val onWaveAnchorSkip: ((anchorArtists: List<String>, skippedArtist: String) -> Unit)? = null,
 ) : WavePlaybackBridge {
     private val ourWaveEngine: OurWaveEngine? by lazy { ourWaveEngineProvider?.invoke() }
     private val ourWaveSessionMood = OurWaveSessionMood()
@@ -996,9 +997,26 @@ class WaveManager(
         durationMs: Long,
         completed: Boolean,
     ): SessionMoodAction {
-        val phaseBefore = ourWaveSessionMood.phase
-        val confBefore = ourWaveSessionMood.moodConfidence
+        val snapBefore = ourWaveSessionMood.snapshot()
+        val phaseBefore = snapBefore.phase
+        val confBefore = snapBefore.moodConfidence
         val verdict = classifyTrackListen(listenedMs = listenedMs, durationMs = durationMs, completed = completed)
+        // Ранний скип в фазе LOCKED ослабляет связь между активными якорями вайба и скипнутым артистом.
+        if (phaseBefore == WaveMoodPhase.LOCKED &&
+            verdict == TrackListenVerdict.SKIP_NOT_IN_MOOD &&
+            listenedMs < 20_000L &&
+            snapBefore.positiveAnchors.isNotEmpty()
+        ) {
+            val skippedArtist = track.artists.firstOrNull()?.name?.trim().orEmpty()
+            if (skippedArtist.isNotEmpty()) {
+                val anchors = snapBefore.positiveAnchors
+                    .mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
+                    .distinct()
+                if (anchors.isNotEmpty()) {
+                    onWaveAnchorSkip?.invoke(anchors, skippedArtist)
+                }
+            }
+        }
         val action = ourWaveSessionMood.onTrackOutcome(
             track = track,
             listenedMs = listenedMs,

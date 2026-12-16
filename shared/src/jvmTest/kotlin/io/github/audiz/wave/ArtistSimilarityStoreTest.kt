@@ -92,8 +92,48 @@ class ArtistSimilarityStoreTest {
             store.loadFromDisk()
             store.recordRadioBatch("Enigma", listOf("Gregorian", "Era"))
             val snap = store.snapshotGraph()
-            assertTrue(snap.similarity("Enigma", "Gregorian") > 0.3f)
-            assertTrue(snap.similarity("Era", "Enigma") > 0.3f)
+            assertTrue(snap.similarity("Enigma", "Gregorian") > 0.2f)
+            assertTrue(snap.similarity("Era", "Enigma") > 0.2f)
+        } finally {
+            store.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun ranksEarlierRadioCandidatesHigherWeakensOnSkipAndDeflatesV1OnMigration() = runBlocking {
+        val storage = HashMap<String, String>()
+        val path = ArtistSimilarityStore.storagePath("/tmp/music")
+        // Старый v1 граф с раздутой кэшем связью 1.0
+        storage[path] = """{"edges":{"enigma":{"madonna":1.0,"gregorian":1.0},"madonna":{"enigma":1.0},"gregorian":{"enigma":1.0}}}"""
+        val scope = CoroutineScope(coroutineContext + Job())
+        val store = ArtistSimilarityStore(
+            scope = scope,
+            getMusicStoragePath = { "/tmp/music" },
+            readStorage = { storage[it] },
+            writeStorage = { p, content ->
+                storage[p] = content
+                true
+            },
+        )
+        try {
+            store.loadFromDisk()
+            val afterMigration = store.snapshotGraph()
+            assertEquals(0.65f, afterMigration.similarity("Enigma", "Madonna"), 0.01f)
+
+            // Ранний скип ослабляет ложную связь
+            store.weakenEdge("Enigma", "Madonna")
+            val afterWeaken = store.snapshotGraph()
+            assertTrue(afterWeaken.similarity("Enigma", "Madonna") < 0.55f)
+
+            // Позиции в начале ответа радио дают больший прирост, чем дальний хвост
+            val batch = (1..15).map { "Artist $it" }
+            store.recordRadioBatch("Timecop1983", batch)
+            val snap = store.snapshotGraph()
+            assertTrue(
+                snap.similarity("Timecop1983", "Artist 1") > snap.similarity("Timecop1983", "Artist 14") * 3f,
+                "Expected top radio candidate to outweigh tail candidate"
+            )
         } finally {
             store.close()
             scope.cancel()
