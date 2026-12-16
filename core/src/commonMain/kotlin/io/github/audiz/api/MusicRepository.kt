@@ -54,6 +54,9 @@ class MusicRepository(
 
     suspend fun searchSoundCloudTracks(query: String, limit: Int = 25): List<TrackInfo> =
         soundCloudClient.searchTracks(query, limit)
+
+    suspend fun getSoundCloudRelatedTracks(scTrackId: String, limit: Int = 20): List<FullTrackInfo> =
+        soundCloudClient.getRelatedTracks(scTrackId, limit = limit).map { it.toFullTrackInfo() }
     fun getAccessToken(): String = context.accessToken
 
     fun getSessionToken(): String = context.accessToken

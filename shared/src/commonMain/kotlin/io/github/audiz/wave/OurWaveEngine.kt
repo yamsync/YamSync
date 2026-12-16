@@ -3,6 +3,7 @@ package io.github.audiz.wave
 import io.github.audiz.DispatcherIO
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.currentTimeMillis
+import io.github.audiz.external.extractSoundCloudTrackId
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
@@ -623,6 +624,7 @@ class OurWaveEngine internal constructor(
     private val artistSimilarityStore: ArtistSimilarityStore? = null,
     private val getLocalPlaylists: () -> List<LocalPlaylist> = { emptyList() },
     private val checkYouTubeAvailable: suspend () -> Boolean = { true },
+    private val isSoundCloudWaveEnabled: () -> Boolean = { false },
     private val traceLogger: OurWaveTraceLogger? = null,
     private val trackPlayStatsStore: TrackPlayStatsStore? = null,
     private val nowMs: () -> Long = ::currentTimeMillis,
@@ -639,6 +641,8 @@ class OurWaveEngine internal constructor(
 
     private val radioCache = LinkedHashMap<String, CachedRadioEntry>()
     private val deezerRadioCache = LinkedHashMap<String, CachedRadioEntry>()
+    private val soundCloudRadioCache = LinkedHashMap<String, CachedRadioEntry>()
+    private val soundCloudSeedCache = LinkedHashMap<String, CachedSeedResolution>()
     private val seedSearchCache = LinkedHashMap<String, CachedSeedResolution>()
     private var rateLimitedUntilMs: Long = 0L
     private var lastRateLimitReason: String? = null
@@ -787,7 +791,7 @@ class OurWaveEngine internal constructor(
             )
         }
         val usingDeezerFallback: Boolean
-        val radioResult: RadioCollectionResult = if (ytRadioResult.candidates.isNotEmpty()) {
+        val baseRadioResult: RadioCollectionResult = if (ytRadioResult.candidates.isNotEmpty()) {
             usingDeezerFallback = false
             ytRadioResult
         } else {
@@ -800,6 +804,28 @@ class OurWaveEngine internal constructor(
                 usingDeezerFallback = false
                 ytRadioResult
             }
+        }
+        val radioResult: RadioCollectionResult = if (isSoundCloudWaveEnabled()) {
+            if (baseRadioResult.candidates.isEmpty()) {
+                val scFallback = collectSoundCloudRelatedCandidates(seedTracks, maxSeeds = 2, maxCandidates = 24)
+                if (scFallback.candidates.isNotEmpty()) {
+                    AppLogger.i(TAG, "Переключились на SoundCloud Related (${scFallback.candidates.size} кандидатов)")
+                    scFallback.copy(failureReason = baseRadioResult.failureReason)
+                } else {
+                    baseRadioResult
+                }
+            } else if (mode == OurWaveMode.PERSONAL || mode == OurWaveMode.DISCOVER) {
+                val scMix = collectSoundCloudRelatedCandidates(seedTracks, maxSeeds = 1, maxCandidates = 8)
+                if (scMix.candidates.isNotEmpty()) {
+                    baseRadioResult.copy(candidates = baseRadioResult.candidates + scMix.candidates)
+                } else {
+                    baseRadioResult
+                }
+            } else {
+                baseRadioResult
+            }
+        } else {
+            baseRadioResult
         }
         if (radioResult.candidates.isEmpty() && downloaded.isNotEmpty()) {
             return generateOfflineBatch(
@@ -1285,6 +1311,90 @@ class OurWaveEngine internal constructor(
         deezerRadioCache[artistKey] = CachedRadioEntry(tracks = tracks, cachedAtMs = nowMs())
     }
 
+    private suspend fun collectSoundCloudRelatedCandidates(
+        seedTracks: List<FullTrackInfo>,
+        maxSeeds: Int,
+        maxCandidates: Int,
+    ): RadioCollectionResult {
+        if (seedTracks.isEmpty() || maxSeeds <= 0 || maxCandidates <= 0) {
+            return RadioCollectionResult(emptyList(), emptyMap())
+        }
+        val candidates = ArrayList<Pair<String, FullTrackInfo>>()
+        var processedSeeds = 0
+        for (seed in seedTracks) {
+            if (processedSeeds >= maxSeeds || candidates.size >= maxCandidates) break
+            val scId = resolveSoundCloudSeedId(seed) ?: continue
+            processedSeeds++
+            val seedKey = "$SOUNDCLOUD_ORIGIN_PREFIX$scId"
+            val cached = getCachedSoundCloudRadio(scId)
+            val tracks = if (cached != null) {
+                cached
+            } else {
+                try {
+                    withContext(DispatcherIO) {
+                        repository.getSoundCloudRelatedTracks(scId, limit = maxCandidates)
+                    }.also { if (it.isNotEmpty()) putCachedSoundCloudRadio(scId, it) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLogger.w(TAG, "Ошибка SoundCloud Related для $scId: ${e.message}")
+                    emptyList()
+                }
+            }
+            for (t in tracks) {
+                if (candidates.size >= maxCandidates) break
+                candidates.add(seedKey to t)
+            }
+        }
+        return RadioCollectionResult(candidates = candidates, resolvedVideoIdsBySeedId = emptyMap())
+    }
+
+    private suspend fun resolveSoundCloudSeedId(seed: FullTrackInfo): String? {
+        extractSoundCloudTrackId(seed.id)?.let { return it }
+        seed.realId?.let(::extractSoundCloudTrackId)?.let { return it }
+        val artist = seed.artists.firstOrNull()?.name?.trim().orEmpty()
+        val query = "$artist ${seed.title}".trim()
+        if (query.isBlank()) return null
+        val key = query.lowercase()
+        val cached = soundCloudSeedCache[key]
+        if (cached != null) {
+            if (nowMs() - cached.cachedAtMs <= SEED_SEARCH_CACHE_TTL_MS) return cached.videoId
+            soundCloudSeedCache.remove(key)
+        }
+        val match = withContext(DispatcherIO) {
+            try {
+                repository.searchSoundCloudTracks(query, limit = 5)
+                    .firstOrNull { !it.title.endsWith("(превью)") && it.durationMs >= 90_000L }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val scId = match?.id?.let(::extractSoundCloudTrackId)
+        if (soundCloudSeedCache.size >= SEED_SEARCH_CACHE_MAX_SIZE && key !in soundCloudSeedCache) {
+            soundCloudSeedCache.keys.firstOrNull()?.let { soundCloudSeedCache.remove(it) }
+        }
+        soundCloudSeedCache[key] = CachedSeedResolution(videoId = scId, cachedAtMs = nowMs())
+        return scId
+    }
+
+    private fun getCachedSoundCloudRadio(scId: String): List<FullTrackInfo>? {
+        val entry = soundCloudRadioCache[scId] ?: return null
+        if (nowMs() - entry.cachedAtMs > RADIO_CACHE_TTL_MS) {
+            soundCloudRadioCache.remove(scId)
+            return null
+        }
+        return entry.tracks
+    }
+
+    private fun putCachedSoundCloudRadio(scId: String, tracks: List<FullTrackInfo>) {
+        if (soundCloudRadioCache.size >= RADIO_CACHE_MAX_SIZE && scId !in soundCloudRadioCache) {
+            soundCloudRadioCache.keys.firstOrNull()?.let { soundCloudRadioCache.remove(it) }
+        }
+        soundCloudRadioCache[scId] = CachedRadioEntry(tracks = tracks, cachedAtMs = nowMs())
+    }
+
     private fun recordRadioSimilarityEdges(
         seedTracks: List<FullTrackInfo>,
         radioResult: RadioCollectionResult,
@@ -1299,6 +1409,10 @@ class OurWaveEngine internal constructor(
                 seedArtistByOriginKey["yt:$vid"] = artist
             }
             seedArtistByOriginKey["$DEEZER_ORIGIN_PREFIX$artist"] = artist
+            val scId = extractSoundCloudTrackId(seed.id) ?: soundCloudSeedCache["$artist ${seed.title}".trim().lowercase()]?.videoId
+            if (scId != null) {
+                seedArtistByOriginKey["$SOUNDCLOUD_ORIGIN_PREFIX$scId"] = artist
+            }
         }
         val candidatesByOrigin = HashMap<String, MutableList<String>>()
         for ((originKey, candidate) in radioResult.candidates) {
@@ -1409,6 +1523,7 @@ class OurWaveEngine internal constructor(
     companion object {
         private const val TAG = "OurWaveEngine"
         private const val DEEZER_ORIGIN_PREFIX = "dz_artist:"
+        private const val SOUNDCLOUD_ORIGIN_PREFIX = "sc_seed:"
         private const val RADIO_CACHE_TTL_MS = 20 * 60_000L
         private const val RADIO_CACHE_MAX_SIZE = 64
         private const val SEED_SEARCH_CACHE_TTL_MS = 30 * 60_000L

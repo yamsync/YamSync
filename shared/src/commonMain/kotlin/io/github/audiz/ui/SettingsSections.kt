@@ -65,6 +65,7 @@ internal enum class SettingsBlock {
     YandexAccount,
     WaveConnection,
     WaveLoopProtection,
+    WaveSoundCloud,
     Storage,
     Support,
     Logs,
@@ -99,6 +100,7 @@ internal enum class SettingsBlock {
             YandexAccount -> YandexAccountSettings(state, actions)
             WaveConnection -> WaveConnectionSettings(state, actions)
             WaveLoopProtection -> WaveLoopProtectionSettings(state, actions)
+            WaveSoundCloud -> WaveSoundCloudSettings(state, actions)
             Storage -> StorageSettings(state, actions)
             Support -> SupportSettings(actions)
             Logs -> LogsSettings(state, actions)
@@ -116,6 +118,35 @@ internal enum class SettingsBlock {
                 onExport = actions.onExportWaveDiagnostics,
             )
         }
+    }
+}
+
+@Composable
+private fun WaveSoundCloudSettings(state: SettingsState, actions: SettingsActions) {
+    val scAvailable = state.isSoundCloudEnabled
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Рекомендации SoundCloud в Нашей Волне", style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = if (scAvailable) {
+                    "Подмешивать похожие треки SoundCloud (без 30-сек превью) в «Нашу Волну» и «Открытия» и использовать как резервный источник."
+                } else {
+                    "Сначала включите SoundCloud в разделе «Внешние источники»."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = scAvailable && state.waveSoundCloudEnabled,
+            enabled = scAvailable,
+            onCheckedChange = actions.onToggleWaveSoundCloud,
+            modifier = Modifier.pointerHoverIcon(if (scAvailable) PointerIcon.Hand else PointerIcon.Default),
+        )
     }
 }
 

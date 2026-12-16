@@ -68,6 +68,7 @@ data class SettingsState(
     val aiBlacklistVersion: Int? = null,
     val waveLoopProtectionEnabled: Boolean = false,
     val waveLoopHistoryLimit: Int = RecentPlaybackHistory.MAX_TRACKS,
+    val waveSoundCloudEnabled: Boolean = false,
     val backgroundPattern: BackgroundPattern = BackgroundPattern.Plain,
     val customWallpaper: ImageBitmap? = null,
     val isWallpaperImporting: Boolean = false,
@@ -120,6 +121,7 @@ data class SettingsActions(
     val onSaveAiFilterMode: (AiFilterMode) -> Unit = {},
     val onToggleWaveLoopProtection: (Boolean) -> Unit = {},
     val onSaveWaveLoopHistoryLimit: (Int) -> Unit = {},
+    val onToggleWaveSoundCloud: (Boolean) -> Unit = {},
     val onSaveBackgroundPattern: (BackgroundPattern) -> Unit = {},
     val onChooseWallpaper: () -> Unit = {},
     val onToggleSpectrumVisualizer: (Boolean) -> Unit = {},
@@ -301,10 +303,14 @@ private enum class SettingsSection(
     ),
     Account("Аккаунт Яндекса", Icons.Filled.PersonOutline, listOf(SettingsBlock.YandexAccount)),
     Network("Внешние источники", Icons.Filled.Public, listOf(SettingsBlock.Proxy)),
-    MyWave("Моя волна", Icons.Filled.Waves, listOf(SettingsBlock.WaveLoopProtection)),
+    MyWave(
+        "Настройки волны",
+        Icons.Filled.Waves,
+        listOf(SettingsBlock.WaveLoopProtection, SettingsBlock.WaveSoundCloud, SettingsBlock.WaveConnection)
+    ),
     Statistics("Статистика и вкус", Icons.Filled.Insights, listOf(SettingsBlock.TasteStatistics)),
     Addons("Дополнения", Icons.Filled.Extension, emptyList()),
-    Diagnostics("Диагностика", Icons.Filled.MonitorHeart, listOf(SettingsBlock.Logs, SettingsBlock.WaveConnection)),
+    Diagnostics("Диагностика", Icons.Filled.MonitorHeart, listOf(SettingsBlock.Logs)),
     Support("Поддержать проект", Icons.Filled.FavoriteBorder, listOf(SettingsBlock.Support));
 
     fun summary(state: SettingsState): String? = when (this) {
@@ -331,7 +337,10 @@ private enum class SettingsSection(
             val sourcesLabel = if (enabledSources.isEmpty()) "Отключены" else enabledSources.joinToString(", ")
             if (state.proxySettings.isConfigured) "$sourcesLabel · Прокси" else sourcesLabel
         }
-        MyWave -> if (state.waveLoopProtectionEnabled) "Защита от зацикливания включена" else null
+        MyWave -> buildList {
+            if (state.waveLoopProtectionEnabled) add("Анти-повтор")
+            if (state.isSoundCloudEnabled && state.waveSoundCloudEnabled) add("SoundCloud")
+        }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "Защита от повторов, источники и сессия"
         Statistics -> state.tasteStatistics?.let { s ->
             "Граф: ${s.graphArtistCount} артистов · дослушиваний: ${s.totalCompletedPlays}"
         } ?: "Граф вкуса, топ артистов и экспорт"

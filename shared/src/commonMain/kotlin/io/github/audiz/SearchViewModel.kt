@@ -697,6 +697,16 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     private val waveLoopSettingLoaded = CompletableDeferred<Unit>()
     private var waveLoopSettingEdited = false
     private var waveLoopLimitEdited = false
+    private var waveSoundCloudEdited = false
+
+    var waveSoundCloudEnabled by mutableStateOf(false)
+        private set
+
+    fun toggleWaveSoundCloud(enabled: Boolean) {
+        waveSoundCloudEdited = true
+        waveSoundCloudEnabled = enabled
+        saveWaveLoopSetting(AppConfigKeys.WAVE_SOUNDCLOUD_ENABLED, enabled.toString())
+    }
 
     fun setWaveLoopProtection(enabled: Boolean) {
         waveLoopSettingEdited = true
@@ -869,6 +879,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             artistSimilarityStore = artistSimilarityStore,
             getLocalPlaylists = { localPlaylists.toList() },
             checkYouTubeAvailable = { youTubeAvailabilityMonitor.checkAvailability() },
+            isSoundCloudWaveEnabled = { settingsManager.isSoundCloudEnabled && waveSoundCloudEnabled },
             traceLogger = ourWaveTraceLogger,
             trackPlayStatsStore = trackPlayStatsStore,
         )
@@ -1330,15 +1341,17 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
         viewModelScope.launch {
             try {
-                val (enabled, savedLimit) = withContext(DispatcherIO) {
+                val (enabled, savedLimit, scWave) = withContext(DispatcherIO) {
                     val enabled = loadAppConfig(AppConfigKeys.WAVE_LOOP_PROTECTION) == "true"
                     val limit = loadAppConfig(AppConfigKeys.WAVE_LOOP_HISTORY_LIMIT)?.toIntOrNull()
-                    enabled to limit
+                    val scWave = loadAppConfig(AppConfigKeys.WAVE_SOUNDCLOUD_ENABLED) == "true"
+                    Triple(enabled, limit, scWave)
                 }
                 if (!waveLoopSettingEdited) waveLoopProtectionEnabled = enabled
                 if (!waveLoopLimitEdited && savedLimit != null) {
                     waveLoopHistoryLimit = savedLimit.coerceIn(RecentPlaybackHistory.MIN_TRACKS, RecentPlaybackHistory.MAX_TRACKS)
                 }
+                if (!waveSoundCloudEdited) waveSoundCloudEnabled = scWave
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -1,6 +1,7 @@
 package io.github.audiz.external.soundcloud
 
 import io.github.audiz.core.CoreLogger
+import io.github.audiz.external.extractSoundCloudTrackId
 import io.github.audiz.external.makeSoundCloudTrackId
 import io.github.audiz.models.DownloadedTrackAudio
 import io.github.audiz.models.FullAlbumInfo
@@ -117,7 +118,48 @@ class SoundCloudClient(
         throw Exception("Не удалось выполнить поиск в SoundCloud")
     }
 
-    fun parseSearchResponse(rawJson: String, limit: Int = 25): List<TrackInfo> {
+    suspend fun getRelatedTracks(
+        scTrackId: String,
+        limit: Int = 20,
+        excludePreviews: Boolean = true,
+        minDurationMs: Long = 90_000L,
+        maxDurationMs: Long = 600_000L,
+    ): List<TrackInfo> {
+        val cleanId = extractSoundCloudTrackId(scTrackId) ?: scTrackId.trim()
+        if (cleanId.isEmpty()) return emptyList()
+
+        for (attempt in 1..2) {
+            val clientId = ensureClientId(forceRefresh = attempt > 1)
+            val response = getHttpClient().get("$API_BASE/tracks/$cleanId/related") {
+                header(HttpHeaders.UserAgent, WEB_USER_AGENT)
+                parameter("client_id", clientId)
+                parameter("limit", limit)
+                parameter("offset", 0)
+            }
+            if ((response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) && attempt == 1) {
+                continue
+            }
+            if (!response.status.isSuccess()) {
+                throw Exception("SoundCloud related вернул HTTP ${response.status.value}")
+            }
+            return parseSearchResponse(
+                rawJson = response.bodyAsText(),
+                limit = limit,
+                excludePreviews = excludePreviews,
+                minDurationMs = minDurationMs,
+                maxDurationMs = maxDurationMs,
+            )
+        }
+        return emptyList()
+    }
+
+    fun parseSearchResponse(
+        rawJson: String,
+        limit: Int = 25,
+        excludePreviews: Boolean = false,
+        minDurationMs: Long = 0L,
+        maxDurationMs: Long = Long.MAX_VALUE,
+    ): List<TrackInfo> {
         val root = json.parseToJsonElement(rawJson).jsonObject
         val collection = root["collection"]?.jsonArray ?: return emptyList()
 
@@ -136,14 +178,17 @@ class SoundCloudClient(
             val policy = obj["policy"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val trackAuth = obj["track_authorization"]?.jsonPrimitive?.contentOrNull
 
+            val isPreview = policy.equals("SNIP", ignoreCase = true) ||
+                (fullDurationMs > durationMs + 5_000L && durationMs <= 35_000L)
+            if (excludePreviews && isPreview) continue
+            if (minDurationMs > 0L && durationMs > 0L && durationMs < minDurationMs) continue
+            if (maxDurationMs < Long.MAX_VALUE && durationMs > maxDurationMs) continue
+
             val transcodings = parseTranscodings(obj["media"]?.jsonObject, trackAuth)
             if (selectPreferredTranscoding(transcodings) == null) continue
 
             if (transcodingsCache.size >= 200) transcodingsCache.clear()
             transcodingsCache[id] = transcodings
-
-            val isPreview = policy.equals("SNIP", ignoreCase = true) ||
-                (fullDurationMs > durationMs + 5_000L && durationMs <= 35_000L)
 
             val artworkUrl = (obj["artwork_url"]?.jsonPrimitive?.contentOrNull
                 ?: obj["user"]?.jsonObject?.get("avatar_url")?.jsonPrimitive?.contentOrNull)
@@ -158,7 +203,7 @@ class SoundCloudClient(
                 durationMs = durationMs,
                 artists = listOf(TrackArtistInfo(id = 0L, name = artistName)),
                 coverUri = artworkUrl,
-                albums = genre?.let { listOf(FullAlbumInfo(id = 0L, title = it)) } ?: emptyList(),
+                albums = genre?.let { listOf(FullAlbumInfo(id = 0L, title = it, genre = it)) } ?: emptyList(),
             )
             if (isPreview) previewTracks.add(track) else fullTracks.add(track)
         }
