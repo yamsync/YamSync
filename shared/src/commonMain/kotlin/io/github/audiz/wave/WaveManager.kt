@@ -1108,6 +1108,18 @@ class WaveManager(
         }
     }
 
+    internal fun shouldPreserveLiveYouTubeTailOnFallback(
+        newBatchIsFallback: Boolean,
+        currentlyOnFallback: Boolean,
+        currentSource: WaveEngineSource?,
+        effectiveSkipStreak: Int,
+        remainingYouTubeTracks: Int,
+    ): Boolean = newBatchIsFallback &&
+        !currentlyOnFallback &&
+        currentSource == WaveEngineSource.OUR_YOUTUBE &&
+        effectiveSkipStreak < 3 &&
+        remainingYouTubeTracks >= 2
+
     private fun applyOurWaveSourceState(
         result: OurWaveBatchResult,
         notifyOnInitialFallback: Boolean = false,
@@ -1305,8 +1317,25 @@ class WaveManager(
                 }
                 recordBatchMoodFeedback(result)
                 if (result.tracks.isNotEmpty()) {
-                    applyOurWaveSourceState(result)
                     val keepCount = (waveCurrentIndex + 1).coerceIn(0, waveTracks.size)
+                    val remainingYouTubeCount = waveTracks.drop(keepCount).count {
+                        io.github.audiz.external.isYouTubeTrackId(it.id)
+                    }
+                    if (shouldPreserveLiveYouTubeTailOnFallback(
+                            newBatchIsFallback = result.isFallback,
+                            currentlyOnFallback = isWaveFallback,
+                            currentSource = effectiveWaveSource,
+                            effectiveSkipStreak = effectiveSkipStreak,
+                            remainingYouTubeTracks = remainingYouTubeCount,
+                        )
+                    ) {
+                        AppLogger.i(
+                            "WaveManager",
+                            "🌊 Наша Волна: сохраняем текущий YouTube-хвост ($remainingYouTubeCount треков) вместо временного fallback на ${result.effectiveSource}"
+                        )
+                        return@launch
+                    }
+                    applyOurWaveSourceState(result)
                     val keptAndPastIds = buildSet {
                         waveTracks.take(keepCount).forEach { add(it.id) }
                         wavePastTracks.forEach { add(it.id) }

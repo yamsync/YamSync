@@ -35,6 +35,7 @@ import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -425,6 +426,24 @@ class YouTubeMusicClient(
         }
 
         if (errors.isNotEmpty()) {
+            val hadSorry403 = errors.any { (_, msg) -> "403" in msg && "sorry" in msg.lowercase() }
+            if (hadSorry403) {
+                delay(RADIO_SORRY_RETRY_DELAY_MS)
+                val retryKind = initialPreferred
+                when (val retryResult = tryRadioEndpoint(retryKind, cleanVideoId, limit)) {
+                    is RadioAttemptResult.Success -> {
+                        preferredRadioClient = retryKind
+                        CoreLogger.i(
+                            "YouTubeMusicClient",
+                            "YouTube Radio (${retryKind.label}) OK после повтора для $cleanVideoId: ${retryResult.tracks.size} треков (${retryResult.bodyLength} байт)",
+                        )
+                        return retryResult.tracks
+                    }
+                    is RadioAttemptResult.Failure -> {
+                        errors.add("${retryKind.label}#retry" to retryResult.message)
+                    }
+                }
+            }
             val summary = errors.joinToString("; ") { "${it.first}: ${it.second}" }
             throw Exception(summary)
         }
@@ -1551,6 +1570,7 @@ class YouTubeMusicClient(
             "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         private const val WEB_CLIENT_NUMBER = "1"
         private const val WEB_CLIENT_VERSION = "2.20260708.00.00"
+        private const val RADIO_SORRY_RETRY_DELAY_MS = 500L
         private val DEFAULT_RADIO_CLIENT_ORDER = listOf(
             RadioClientKind.WEB,
             RadioClientKind.WEB_REMIX,

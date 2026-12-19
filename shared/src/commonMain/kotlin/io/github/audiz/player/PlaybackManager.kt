@@ -278,13 +278,11 @@ class PlaybackManager(
         deezerTrackId: String,
         artist: String,
         title: String,
+        targetDurationMs: Long = 0L,
     ): Pair<String, Long?>? {
         resolvedDeezerIds[deezerTrackId]?.let { return it }
         val query = listOf(artist.trim(), title.trim()).filter { it.isNotEmpty() }.joinToString(" ")
         if (query.isBlank()) return null
-
-        val normArtist = artist.trim().lowercase()
-        val normTitle = title.trim().lowercase()
 
         val resolved: Pair<String, Long?>? = withContext(DispatcherIO) {
             if (repository.getAccessToken().isNotBlank()) {
@@ -295,38 +293,78 @@ class PlaybackManager(
                 } catch (_: Throwable) {
                     emptyList()
                 }
-                val bestYm = ymTracks.firstOrNull { t ->
-                    t.title.trim().lowercase() == normTitle &&
-                        t.artists.any { it.name.trim().lowercase() == normArtist }
-                } ?: ymTracks.firstOrNull()
+                val bestYm = selectBestExternalTrackMatch(
+                    candidates = ymTracks,
+                    targetArtist = artist,
+                    targetTitle = title,
+                    targetDurationMs = targetDurationMs,
+                    titleOf = { it.title },
+                    artistsOf = { t -> t.artists.map { it.name } },
+                    durationOf = { it.durationMs },
+                )
                 if (bestYm != null) {
+                    io.github.audiz.util.AppLogger.d(
+                        "PlaybackManager",
+                        "Deezer [$artist — $title] -> Yandex ${bestYm.id} ('${bestYm.title}', ${bestYm.durationMs / 1000}с)",
+                    )
                     return@withContext bestYm.id to bestYm.albums.firstOrNull()?.id
                 }
             }
 
             if (isSoundCloudEnabled?.invoke() == true) {
-                val scTrack = try {
-                    repository.searchSoundCloudTracks(query, limit = 3).firstOrNull()
+                val scTracks = try {
+                    repository.searchSoundCloudTracks(query, limit = 8)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
-                    null
+                    emptyList()
                 }
-                if (scTrack != null) {
-                    return@withContext scTrack.id to null
+                val bestSc = selectBestExternalTrackMatch(
+                    candidates = scTracks,
+                    targetArtist = artist,
+                    targetTitle = title,
+                    targetDurationMs = targetDurationMs,
+                    titleOf = { it.title },
+                    artistsOf = { t -> t.artists.map { it.name } },
+                    durationOf = { it.durationMs },
+                )
+                if (bestSc != null) {
+                    io.github.audiz.util.AppLogger.d(
+                        "PlaybackManager",
+                        "Deezer [$artist — $title] -> SoundCloud ${bestSc.id} ('${bestSc.title}', ${bestSc.durationMs / 1000}с)",
+                    )
+                    return@withContext bestSc.id to null
+                } else if (scTracks.isNotEmpty()) {
+                    io.github.audiz.util.AppLogger.w(
+                        "PlaybackManager",
+                        "SoundCloud не дал подходящего совпадения для [$artist — $title] (${targetDurationMs / 1000}с), лучший кандидат был '${scTracks.first().title}' (${scTracks.first().durationMs / 1000}с)",
+                    )
                 }
             }
 
             if (checkYouTubeAvailable?.invoke() != false) {
-                val ytTrack = try {
-                    repository.searchYouTubeTracks(query, limit = 3).firstOrNull()
+                val ytTracks = try {
+                    repository.searchYouTubeTracks(query, limit = 8)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
-                    null
+                    emptyList()
                 }
-                if (ytTrack != null) {
-                    return@withContext ytTrack.id to null
+                val bestYt = selectBestExternalTrackMatch(
+                    candidates = ytTracks,
+                    targetArtist = artist,
+                    targetTitle = title,
+                    targetDurationMs = targetDurationMs,
+                    titleOf = { it.title },
+                    artistsOf = { t -> t.artists.map { it.name } },
+                    durationOf = { it.durationMs },
+                )
+                if (bestYt != null) {
+                    io.github.audiz.util.AppLogger.d(
+                        "PlaybackManager",
+                        "Deezer [$artist — $title] -> YouTube ${bestYt.id} ('${bestYt.title}', ${bestYt.durationMs / 1000}с)",
+                    )
+                    return@withContext bestYt.id to null
                 }
             }
             null
@@ -1133,7 +1171,12 @@ class PlaybackManager(
                 var effectiveTrackId = targetTrackId
                 var effectiveAlbumId = resolvedAlbumId
                 if (io.github.audiz.external.deezer.DeezerRecommendationClient.isDeezerTrackId(effectiveTrackId)) {
-                    val resolved = resolveDeezerTrackForPlayback(effectiveTrackId, cleanArtist, cleanTitle)
+                    val resolved = resolveDeezerTrackForPlayback(
+                        deezerTrackId = effectiveTrackId,
+                        artist = cleanArtist,
+                        title = cleanTitle,
+                        targetDurationMs = knownDuration,
+                    )
                     if (resolved == null) {
                         io.github.audiz.util.AppLogger.w("PlaybackManager", "Не удалось найти поток для Deezer-трека: $cleanArtist — $cleanTitle")
                         skipFailedUpNext(targetTrackId)
