@@ -492,5 +492,51 @@ class WaveManagerTest {
         assertTrue(io.github.audiz.player.PlaybackQueueManager.isSameTrack(updated, "12345678"))
         assertTrue(io.github.audiz.player.PlaybackQueueManager.isSameTrack(manager.currentWaveTrack!!, "12345678"))
     }
+
+    @Test
+    fun testPreservesLiveYouTubeTailOnTransientFallbackRebuild() {
+        val manager = WaveManager(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            repository = MusicRepository(),
+            getAccessToken = { "" },
+        )
+
+        assertTrue(
+            manager.shouldPreserveLiveYouTubeTailOnFallback(
+                newBatchIsFallback = true,
+                currentlyOnFallback = false,
+                currentSource = io.github.audiz.wave.WaveEngineSource.OUR_YOUTUBE,
+                effectiveSkipStreak = 0,
+                remainingYouTubeTracks = 5,
+            )
+        )
+        assertFalse(
+            manager.shouldPreserveLiveYouTubeTailOnFallback(
+                newBatchIsFallback = true,
+                currentlyOnFallback = false,
+                currentSource = io.github.audiz.wave.WaveEngineSource.OUR_YOUTUBE,
+                effectiveSkipStreak = 3,
+                remainingYouTubeTracks = 5,
+            )
+        )
+        assertFalse(
+            manager.shouldPreserveLiveYouTubeTailOnFallback(
+                newBatchIsFallback = true,
+                currentlyOnFallback = false,
+                currentSource = io.github.audiz.wave.WaveEngineSource.OUR_YOUTUBE,
+                effectiveSkipStreak = 0,
+                remainingYouTubeTracks = 1,
+            )
+        )
+        assertFalse(
+            manager.shouldPreserveLiveYouTubeTailOnFallback(
+                newBatchIsFallback = false,
+                currentlyOnFallback = true,
+                currentSource = io.github.audiz.wave.WaveEngineSource.OUR_DEEZER,
+                effectiveSkipStreak = 0,
+                remainingYouTubeTracks = 0,
+            )
+        )
+    }
 }
 
