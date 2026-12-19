@@ -1,5 +1,6 @@
 package io.github.audiz.network
 
+import io.github.audiz.core.CoreLogger
 import io.github.audiz.external.youtube.YouTubeMusicClient
 import io.ktor.client.plugins.*
 import io.ktor.client.request.*
@@ -17,6 +18,7 @@ sealed interface ProxyTestResult {
 }
 
 object ProxyConnectionTester {
+    private const val TAG = "ProxyConnectionTester"
     private const val TEST_URL = "https://soundcloud.com/"
     private const val YOUTUBE_RADIO_TEST_VIDEO_ID = "dQw4w9WgXcQ"
 
@@ -26,6 +28,7 @@ object ProxyConnectionTester {
             return ProxyTestResult.Failure("Укажите адрес прокси-сервера")
         }
         val activeProxy = normalized.takeIf { it.isConfigured }
+        val route = formatProxyRoute(activeProxy)
         val client = createPlatformHttpClient(activeProxy) {
             followRedirects = false
             expectSuccess = false
@@ -39,16 +42,25 @@ object ProxyConnectionTester {
             val mark = TimeSource.Monotonic.markNow()
             val response = client.head(TEST_URL)
             val elapsedMs = mark.elapsedNow().inWholeMilliseconds
-            when (response.status.value) {
+            val result = when (response.status.value) {
                 in 200..399 -> ProxyTestResult.Success(latencyMs = elapsedMs, viaProxy = activeProxy != null)
                 HttpStatusCode.ProxyAuthenticationRequired.value ->
                     ProxyTestResult.Failure("Прокси требует авторизацию (407)")
                 else -> ProxyTestResult.Failure("Ответ сервера: HTTP ${response.status.value}")
             }
+            when (result) {
+                is ProxyTestResult.Success ->
+                    CoreLogger.i(TAG, "Проверка SoundCloud ($route): OK HTTP ${response.status.value} (${elapsedMs} мс)")
+                is ProxyTestResult.Failure ->
+                    CoreLogger.w(TAG, "Проверка SoundCloud ($route): FAIL ${result.message} (${elapsedMs} мс)")
+            }
+            result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ProxyTestResult.Failure(formatProxyError(e))
+            val message = formatProxyError(e)
+            CoreLogger.w(TAG, "Проверка SoundCloud ($route): FAIL $message")
+            ProxyTestResult.Failure(message)
         } finally {
             client.close()
         }
@@ -60,6 +72,7 @@ object ProxyConnectionTester {
             return ProxyTestResult.Failure("Укажите адрес прокси-сервера")
         }
         val activeProxy = normalized.takeIf { it.isConfigured }
+        val route = formatProxyRoute(activeProxy)
         val client = createExternalHttpClient(activeProxy)
         val ytClient = YouTubeMusicClient(
             getHttpClient = { client },
@@ -70,22 +83,30 @@ object ProxyConnectionTester {
             val tracks = ytClient.getRadioTracks(YOUTUBE_RADIO_TEST_VIDEO_ID, limit = 10)
             val elapsedMs = mark.elapsedNow().inWholeMilliseconds
             if (tracks.isNotEmpty()) {
+                CoreLogger.i(TAG, "Проверка YouTube Radio ($route): OK ${tracks.size} треков (${elapsedMs} мс)")
                 ProxyTestResult.Success(
                     latencyMs = elapsedMs,
                     viaProxy = activeProxy != null,
                     detail = "${tracks.size} треков",
                 )
             } else {
-                ProxyTestResult.Failure("YouTube Radio вернул пустой список треков")
+                val message = "YouTube Radio вернул пустой список треков"
+                CoreLogger.w(TAG, "Проверка YouTube Radio ($route): FAIL $message (${elapsedMs} мс)")
+                ProxyTestResult.Failure(message)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ProxyTestResult.Failure(formatProxyError(e, maxLength = 220))
+            val message = formatProxyError(e, maxLength = 220)
+            CoreLogger.w(TAG, "Проверка YouTube Radio ($route): FAIL $message")
+            ProxyTestResult.Failure(message)
         } finally {
             client.close()
         }
     }
+
+    private fun formatProxyRoute(proxy: ProxySettings?): String =
+        if (proxy == null) "напрямую" else "${proxy.type.name.lowercase()}://${proxy.host}:${proxy.port}"
 
     private fun formatProxyError(e: Exception, maxLength: Int = 140): String {
         val msg = e.message?.trim().orEmpty()
