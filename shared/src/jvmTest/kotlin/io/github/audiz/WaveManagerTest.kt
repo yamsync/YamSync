@@ -598,5 +598,38 @@ class WaveManagerTest {
         manager.onWaveTrackFinished()
         assertEquals(listOf("yt:cand2" to true, "yt:cand3" to false), positiveCalls)
     }
+
+    @Test
+    fun testPreservesDiverseTailOverDegradedProxyRecovery() {
+        val manager = WaveManager(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            repository = MusicRepository(),
+            getAccessToken = { "" },
+        )
+        val diverseTail = (1..10).map { i ->
+            FullTrackInfo(
+                id = "dz:$i",
+                title = "Song $i",
+                artists = listOf(FullArtistInfo(i.toLong(), "Artist $i")),
+            )
+        }
+        val degradedMonoTail = (1..6).map { i ->
+            FullTrackInfo(
+                id = "yt:$i",
+                title = "Mono $i",
+                artists = listOf(FullArtistInfo(99L, "Same Band")),
+            )
+        }
+        val healthyRecoveryTail = (1..8).map { i ->
+            FullTrackInfo(
+                id = "yt:ok$i",
+                title = "Good $i",
+                artists = listOf(FullArtistInfo(100L + i, "New Artist $i")),
+            )
+        }
+
+        assertTrue(manager.shouldPreserveCurrentTailOverDegradedRecovery(diverseTail, degradedMonoTail))
+        assertFalse(manager.shouldPreserveCurrentTailOverDegradedRecovery(diverseTail, healthyRecoveryTail))
+    }
 }
 
