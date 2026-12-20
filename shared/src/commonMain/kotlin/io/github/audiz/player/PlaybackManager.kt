@@ -199,6 +199,14 @@ class PlaybackManager(
         playNextTrack(prevId, source = TrackPlaySource.PLAY, crossfadeMs = crossfadeMs)
     }
 
+    // UI уже переключён на новый трек, а его поток не получен: без остановки продолжит звучать предыдущий трек.
+    private fun stopStalePlaybackAfterFailedSwitch() {
+        audioPlayer.stop()
+        isPlaying = false
+        isPaused = false
+        systemMediaControls.updatePlaybackState(false, false, positionMs)
+    }
+
     private fun skipFailedUpNext(id: String) {
         if (upNextQueue.state.current?.inserted == true && upNextQueue.state.current?.track?.id == id) {
             upNextQueue.discardFailedCurrent()
@@ -1159,6 +1167,7 @@ class PlaybackManager(
                 // 2. Если трек локальный, но файла нет — не запрашиваем сеть
                 if (targetTrackId.startsWith("local:")) {
                     onError("Локальный файл не найден на диске: ${targetTrackId.removePrefix("local:")}")
+                    stopStalePlaybackAfterFailedSwitch()
                     skipFailedUpNext(targetTrackId)
                     releasePlaybackWakeLock()
                     isNextLoading = false
@@ -1179,6 +1188,8 @@ class PlaybackManager(
                     )
                     if (resolved == null) {
                         io.github.audiz.util.AppLogger.w("PlaybackManager", "Не удалось найти поток для Deezer-трека: $cleanArtist — $cleanTitle")
+                        onError("Не удалось найти источник для «$cleanTitle» — проверьте прокси или VPN")
+                        stopStalePlaybackAfterFailedSwitch()
                         skipFailedUpNext(targetTrackId)
                         releasePlaybackWakeLock()
                         isNextLoading = false
