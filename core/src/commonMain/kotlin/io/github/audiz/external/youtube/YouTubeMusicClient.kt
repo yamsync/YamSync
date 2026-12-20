@@ -626,15 +626,22 @@ class YouTubeMusicClient(
             ?.lastOrNull()
             ?.let(::upscaleThumbnailUrl)
 
+        val normalized = YouTubeTrackMetadataNormalizer.normalize(
+            rawTitle = title,
+            rawArtists = meta.artists.map { it.name },
+            isTrustedArtist = meta.hasTrustedArtistPage,
+            wasTopic = meta.wasTopic,
+            hasAlbum = meta.albumTitle != null,
+        )
+
         return FullTrackInfo(
             id = makeYouTubeTrackId(videoId),
-            title = title,
+            title = normalized.title,
             available = true,
             durationMs = durationMs,
-            artists = meta.artists.mapNotNull { artist ->
-                val cleaned = artist.name.replace(TOPIC_SUFFIX_REGEX, "").trim()
-                if (cleaned.isNotEmpty()) FullArtistInfo(id = artist.id, name = cleaned) else null
-            }.ifEmpty { listOf(FullArtistInfo(id = 0L, name = "YouTube Music")) },
+            artists = normalized.artists
+                .map { FullArtistInfo(id = 0L, name = it) }
+                .ifEmpty { listOf(FullArtistInfo(id = 0L, name = "YouTube Music")) },
             albums = meta.albumTitle?.let { listOf(FullAlbumInfo(id = 0L, title = it)) } ?: emptyList(),
             coverUri = coverUri,
         )
@@ -1290,12 +1297,21 @@ class YouTubeMusicClient(
         val subtitleRuns = card["subtitle"]?.jsonObject?.get("runs")?.jsonArray
         val meta = extractSubtitleMeta(subtitleRuns)
         val coverUri = extractBestThumbnail(card["thumbnail"]?.jsonObject)
+        val normalized = YouTubeTrackMetadataNormalizer.normalize(
+            rawTitle = title,
+            rawArtists = meta.artists.map { it.name },
+            isTrustedArtist = meta.hasTrustedArtistPage,
+            wasTopic = meta.wasTopic,
+            hasAlbum = meta.albumTitle != null,
+        )
 
         return TrackInfo(
             id = makeYouTubeTrackId(videoId),
-            title = title,
+            title = normalized.title,
             durationMs = meta.durationMs,
-            artists = meta.artists.ifEmpty { listOf(TrackArtistInfo(id = 0L, name = "YouTube Music")) },
+            artists = normalized.artists
+                .map { TrackArtistInfo(id = 0L, name = it) }
+                .ifEmpty { listOf(TrackArtistInfo(id = 0L, name = "YouTube Music")) },
             coverUri = coverUri,
             albums = meta.albumTitle?.let { listOf(FullAlbumInfo(id = 0L, title = it)) } ?: emptyList(),
         )
@@ -1350,14 +1366,22 @@ class YouTubeMusicClient(
 
         val durationMs = if (meta.durationMs > 0L) meta.durationMs else fixedDuration
         val coverUri = extractBestThumbnail(item["thumbnail"]?.jsonObject) ?: fallbackCoverUri
-        val resolvedArtists = meta.artists.ifEmpty {
-            listOf(TrackArtistInfo(id = 0L, name = fallbackArtistName ?: "YouTube Music"))
-        }
+        val rawArtistNames = meta.artists.map { it.name }.ifEmpty { listOfNotNull(fallbackArtistName) }
         val resolvedAlbum = meta.albumTitle ?: fallbackAlbumTitle
+        val normalized = YouTubeTrackMetadataNormalizer.normalize(
+            rawTitle = title,
+            rawArtists = rawArtistNames,
+            isTrustedArtist = meta.hasTrustedArtistPage || (meta.artists.isEmpty() && fallbackArtistName != null),
+            wasTopic = meta.wasTopic,
+            hasAlbum = resolvedAlbum != null,
+        )
+        val resolvedArtists = normalized.artists
+            .map { TrackArtistInfo(id = 0L, name = it) }
+            .ifEmpty { listOf(TrackArtistInfo(id = 0L, name = "YouTube Music")) }
 
         return TrackInfo(
             id = makeYouTubeTrackId(videoId),
-            title = title,
+            title = normalized.title,
             durationMs = durationMs,
             artists = resolvedArtists,
             coverUri = coverUri,
@@ -1369,6 +1393,8 @@ class YouTubeMusicClient(
         val artists: List<TrackArtistInfo>,
         val albumTitle: String?,
         val durationMs: Long,
+        val hasTrustedArtistPage: Boolean = false,
+        val wasTopic: Boolean = false,
     )
 
     private fun extractSubtitleMeta(runs: JsonArray?): SubtitleMeta {
@@ -1378,6 +1404,8 @@ class YouTubeMusicClient(
         val fallbackCandidates = mutableListOf<String>()
         var albumTitle: String? = null
         var durationMs = 0L
+        var hasTrustedArtistPage = false
+        var wasTopic = false
 
         for (element in runs) {
             val runObj = element.jsonObject
@@ -1398,9 +1426,13 @@ class YouTubeMusicClient(
             val browseId = browseEndpoint?.get("browseId")?.jsonPrimitive?.contentOrNull.orEmpty()
 
             when {
-                pageType == "MUSIC_PAGE_TYPE_ARTIST" ||
-                    pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" ||
-                    browseId.startsWith("UC") -> {
+                pageType == "MUSIC_PAGE_TYPE_ARTIST" -> {
+                    hasTrustedArtistPage = true
+                    if (TOPIC_SUFFIX_REGEX.containsMatchIn(text)) wasTopic = true
+                    artists.add(TrackArtistInfo(id = 0L, name = text))
+                }
+                pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" || browseId.startsWith("UC") -> {
+                    if (TOPIC_SUFFIX_REGEX.containsMatchIn(text)) wasTopic = true
                     artists.add(TrackArtistInfo(id = 0L, name = text))
                 }
                 pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseId.startsWith("MPREb_") -> {
@@ -1415,7 +1447,9 @@ class YouTubeMusicClient(
         }
 
         if (artists.isEmpty() && fallbackCandidates.isNotEmpty()) {
-            artists.add(TrackArtistInfo(id = 0L, name = fallbackCandidates.first()))
+            val first = fallbackCandidates.first()
+            if (TOPIC_SUFFIX_REGEX.containsMatchIn(first)) wasTopic = true
+            artists.add(TrackArtistInfo(id = 0L, name = first))
             if (albumTitle == null && fallbackCandidates.size >= 2) {
                 albumTitle = fallbackCandidates[1]
             }
@@ -1423,7 +1457,13 @@ class YouTubeMusicClient(
             albumTitle = fallbackCandidates.first()
         }
 
-        return SubtitleMeta(artists = artists, albumTitle = albumTitle, durationMs = durationMs)
+        return SubtitleMeta(
+            artists = artists,
+            albumTitle = albumTitle,
+            durationMs = durationMs,
+            hasTrustedArtistPage = hasTrustedArtistPage,
+            wasTopic = wasTopic,
+        )
     }
 
     private fun isMetadataNoise(text: String): Boolean {
