@@ -128,8 +128,6 @@ object YamSyncDiffEngine {
             var titleTokensB: Set<String>? = null
             for (idx in candidates) {
                 if (idx >= bestIdx) continue
-                // Совпадения по имени уже проверены выше.
-                if (fnB.isNotEmpty() && fileStemsByIdx[idx] == fnB) continue
                 val a = tracks[idx]
                 val tokensA = tokensByIdx[idx]
                 if (matchesByTokens(
@@ -410,8 +408,8 @@ object YamSyncDiffEngine {
 
         val fnA = fileStemOf(a)
         val fnB = fileStemOf(b)
-        if (fnA.isNotBlank() && fnA == fnB) {
-            return canMatchByStem(a, b)
+        if (fnA.isNotBlank() && fnA == fnB && canMatchByStem(a, b)) {
+            return true
         }
 
         val tokensA = computeFullTokens(a, fnA)
@@ -428,6 +426,8 @@ object YamSyncDiffEngine {
         )
     }
 
+    // Одинаковое имя без расширения при конфликтующих тегах — не гарантия совпадения (01.mp3 vs 01.flac),
+    // но и не повод отвергать: такие пары добираются нечётким сравнением по токенам и длительности.
     private fun canMatchByStem(a: YamSyncTrack, b: YamSyncTrack): Boolean {
         if (a.fileName.equals(b.fileName, ignoreCase = true)) return true
         fun YamSyncTrack.hasTags() = title.isNotBlank() && artist.isNotBlank() &&
