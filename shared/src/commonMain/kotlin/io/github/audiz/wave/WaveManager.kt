@@ -83,6 +83,7 @@ class WaveManager(
     private val recentAiTimeline = ArrayDeque<AiTimelineEntry>()
     private var outcomesSinceLastAiRecovery: Int = AI_RECOVERY_MIN_GAP
     private var lastAiRecoveryAtMs: Long = 0L
+    private var lastProxyRecoveryAtMs: Long = 0L
     private var preLockedTrackId: String? = null
     private val sessionReinforcedTrackKeys = LinkedHashSet<String>()
     private var activeTailRebuildHasAiRecovery: Boolean = false
@@ -139,6 +140,7 @@ class WaveManager(
         private const val MAX_SESSION_REINFORCED_KEYS = 256
         private const val AI_RECOVERY_MIN_GAP = 4
         private const val AI_RECOVERY_COOLDOWN_MS = 50_000L
+        private const val PROXY_RECOVERY_DEBOUNCE_MS = 12_000L
         val ALL_STYLE_PRESETS: List<ThematicWavePreset> = listOf(
             ThematicWavePreset("Рок", listOf("genre:rock")),
             ThematicWavePreset("Поп", listOf("genre:pop")),
@@ -544,12 +546,16 @@ class WaveManager(
         val mode = OurWaveSeeds.modeForSeeds(currentWaveSeeds)
         if (mode == OurWaveMode.OFFLINE) return
         if (!isWaveFallback && effectiveWaveSource == WaveEngineSource.OUR_YOUTUBE) return
+        val now = currentTimeMillis()
+        if (lastProxyRecoveryAtMs > 0L && now - lastProxyRecoveryAtMs < PROXY_RECOVERY_DEBOUNCE_MS) return
         val current = currentWaveTrack ?: return
+        lastProxyRecoveryAtMs = now
         AppLogger.i("WaveManager", "🌊 Сеть/прокси обновлены — пробуем восстановить Нашу Волну на YouTube")
         rebuildOurWaveTail(
             triggerTrack = current,
             currentPlayingTrack = current,
             reason = "восстановление YouTube после смены прокси",
+            isProxyRecovery = true,
         )
     }
 
@@ -1025,6 +1031,7 @@ class WaveManager(
         activeTailRebuildPhase = null
         outcomesSinceLastAiRecovery = AI_RECOVERY_MIN_GAP
         lastAiRecoveryAtMs = 0L
+        lastProxyRecoveryAtMs = 0L
         preLockedTrackId = null
         sessionReinforcedTrackKeys.clear()
         ourWaveSessionMood.reset()
@@ -1119,6 +1126,22 @@ class WaveManager(
                 isWaveLoading = false
             }
         }
+    }
+
+    internal fun shouldPreserveCurrentTailOverDegradedRecovery(
+        currentTail: List<FullTrackInfo>,
+        newTail: List<FullTrackInfo>,
+    ): Boolean {
+        val currentUnique = currentTail.mapNotNullTo(HashSet()) { track ->
+            io.github.audiz.likes.normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
+                .takeIf { it.isNotEmpty() }
+        }.size
+        if (currentUnique < 6) return false
+        val newUnique = newTail.mapNotNullTo(HashSet()) { track ->
+            io.github.audiz.likes.normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
+                .takeIf { it.isNotEmpty() }
+        }.size
+        return newUnique < 4 || newUnique * 2 < currentUnique
     }
 
     internal fun shouldPreserveLiveYouTubeTailOnFallback(
@@ -1240,6 +1263,7 @@ class WaveManager(
         currentPlayingTrack: FullTrackInfo,
         reason: String?,
         triggeredSkipStreak: Int = 0,
+        isProxyRecovery: Boolean = false,
     ) {
         val engine = ourWaveEngine ?: return
         val seeds = currentWaveSeeds
@@ -1348,13 +1372,20 @@ class WaveManager(
                         )
                         return@launch
                     }
-                    applyOurWaveSourceState(result)
                     val keptAndPastIds = buildSet {
                         waveTracks.take(keepCount).forEach { add(it.id) }
                         wavePastTracks.forEach { add(it.id) }
                     }
                     val freshTail = result.tracks.filter { it.id !in keptAndPastIds }
+                    if (isProxyRecovery && shouldPreserveCurrentTailOverDegradedRecovery(waveTracks.drop(keepCount), freshTail)) {
+                        AppLogger.i(
+                            "WaveManager",
+                            "🌊 Наша Волна: сохраняем текущий хвост вместо менее разнообразного восстановления (${freshTail.size} треков)"
+                        )
+                        return@launch
+                    }
                     if (freshTail.isNotEmpty()) {
+                        applyOurWaveSourceState(result)
                         while (waveTracks.size > keepCount) {
                             waveTracks.removeAt(waveTracks.lastIndex)
                         }
@@ -1961,6 +1992,7 @@ class WaveManager(
                             else -> moodAction.reason
                         },
                         triggeredSkipStreak = moodAction.triggeredSkipStreak,
+                        isProxyRecovery = shouldRecoverYouTube && !moodAction.shouldRebuildTail && !shouldTriggerAiRecovery,
                     )
                 } else {
                     val remainingAhead = waveTracks.size - (waveCurrentIndex + 1)

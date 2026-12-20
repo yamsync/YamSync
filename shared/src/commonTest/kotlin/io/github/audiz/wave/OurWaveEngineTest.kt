@@ -57,7 +57,7 @@ class OurWaveEngineTest {
             FullTrackInfo(id = "yt:fb1", title = "Fresh Synth 1", artists = listOf(FullArtistInfo(0L, "Favorite Band"))),
             FullTrackInfo(id = "yt:fb2", title = "Fresh Synth 2", artists = listOf(FullArtistInfo(0L, "Favorite Band"))),
             FullTrackInfo(id = "yt:fb3", title = "Fresh Synth 3", artists = listOf(FullArtistInfo(0L, "Favorite Band"))),
-            FullTrackInfo(id = "yt:id1", title = "Moonlight", artists = listOf(FullArtistInfo(0L, "Indie Duo"))),
+            FullTrackInfo(id = "yt:id_liked", title = "Sunlight", artists = listOf(FullArtistInfo(0L, "Indie Duo"))),
             FullTrackInfo(id = "yt:new1", title = "Stranger", artists = listOf(FullArtistInfo(0L, "Newcomer"))),
         )
 
@@ -68,11 +68,11 @@ class OurWaveEngineTest {
             limit = 6,
             random = Random(42),
         )
-        // В режиме «Открытия» уже лайкнутый трек ("101") опускается в конец списка.
-        assertEquals("101", discoverRanked.last().id)
-        // Артист Favorite Band не должен идти 3 раза подряд при наличии других кандидатов.
-        val firstTwoArtists = discoverRanked.take(2).map { it.artists.first().name }
-        assertNotEquals(listOf("Favorite Band", "Favorite Band"), firstTwoArtists)
+        // В режиме «Открытия» жёсткий лимит 1 трек на артиста, а лайкнутый трек ("yt:id_liked") опускается в конец списка.
+        assertEquals(3, discoverRanked.size)
+        assertEquals("yt:id_liked", discoverRanked.last().id)
+        assertEquals(1, discoverRanked.count { it.artists.first().name == "Favorite Band" })
+        assertTrue(discoverRanked.none { it.id == "101" })
     }
 
     @Test
@@ -221,10 +221,16 @@ class OurWaveEngineTest {
         assertEquals(false, s2.shouldRebuildTail)
         assertEquals("yt:seed2", s2.dropOriginSeedId)
 
-        // Серия скипов (3-й при снизившейся уверенности) наконец плавно сбрасывает вайб в EXPLORING
+        // 3-й скип в сильном вайбе делает мягкую коррекцию хвоста, сохраняя LOCKED и якоря.
         val s3 = mood.onTrackOutcome(skip3, listenedMs = 25_000L, durationMs = 210_000L, completed = false)
-        assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
         assertTrue(s3.shouldRebuildTail)
+        assertTrue(mood.snapshot().positiveAnchors.isNotEmpty())
+
+        // 4-й скип подряд окончательно переводит сильный вайб в EXPLORING и очищает якоря.
+        val s4 = mood.onTrackOutcome(skip4, listenedMs = 15_000L, durationMs = 210_000L, completed = false)
+        assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
+        assertTrue(s4.shouldRebuildTail)
         assertTrue(mood.snapshot().positiveAnchors.isEmpty())
 
         // Проверка затухания старых якорей: через 10 новых треков самый первый якорь сам выветривается
@@ -771,5 +777,153 @@ class OurWaveEngineTest {
             pollutedWithEnoughClean.size,
             OurWaveRanker.filterPoisonedRadioTracks(latinSeed, pollutedWithEnoughClean, 0.30f).size,
         )
+    }
+
+    @Test
+    fun hardArtistCapPreventsMonoArtistFloodAndCatchesReuploadPrefixes() {
+        val now = 1_765_000_000_000L
+        val profile = OurWaveRanker.buildTasteProfile(emptyList(), emptyMap(), now)
+        val candidates = buildList {
+            add(sampleTrack("yt:reup", "Dreadlock", "Late Night Alumni / What If I Say Please"))
+            repeat(12) { i -> add(sampleTrack("yt:lna$i", "Late Night Alumni", "Track $i")) }
+            add(sampleTrack("yt:other1", "Above & Beyond", "Sun & Moon"))
+            add(sampleTrack("yt:other2", "Paul Keeley", "Paper Jet"))
+        }
+
+        val exploringRanked = OurWaveRanker.rankAndDiversify(
+            candidates = candidates,
+            profile = profile,
+            mode = OurWaveMode.PERSONAL,
+            limit = 16,
+            sessionMood = OurWaveSessionSnapshot(phase = WaveMoodPhase.EXPLORING),
+            random = Random(3),
+        )
+        val lnaExploring = exploringRanked.count {
+            it.artists.first().name == "Late Night Alumni" || it.title.startsWith("Late Night Alumni /")
+        }
+        assertTrue(lnaExploring <= 2, "В EXPLORING не должно быть >2 треков одного артиста (включая перезаливы): $exploringRanked")
+        for (i in 1 until exploringRanked.size) {
+            val prev = OurWaveRanker.effectiveArtistKey(exploringRanked[i - 1], setOf("late night alumni"))
+            val curr = OurWaveRanker.effectiveArtistKey(exploringRanked[i], setOf("late night alumni"))
+            assertNotEquals(prev, curr, "Два трека одного артиста не должны идти подряд")
+        }
+
+        val lockedRanked = OurWaveRanker.rankAndDiversify(
+            candidates = candidates,
+            profile = profile,
+            mode = OurWaveMode.PERSONAL,
+            limit = 16,
+            sessionMood = OurWaveSessionSnapshot(
+                phase = WaveMoodPhase.LOCKED,
+                moodConfidence = 0.55f,
+                positiveAnchors = listOf(sampleTrack("yt:anchor", "Late Night Alumni", "My Awake")),
+            ),
+            random = Random(3),
+        )
+        val lnaLocked = lockedRanked.count {
+            it.artists.first().name == "Late Night Alumni" || it.title.startsWith("Late Night Alumni /")
+        }
+        assertTrue(lnaLocked <= 3, "В LOCKED жёсткий потолок на артиста <= 3: $lockedRanked")
+        for (i in 1 until lockedRanked.size) {
+            val prev = OurWaveRanker.effectiveArtistKey(lockedRanked[i - 1], setOf("late night alumni"))
+            val curr = OurWaveRanker.effectiveArtistKey(lockedRanked[i], setOf("late night alumni"))
+            assertNotEquals(prev, curr, "В LOCKED один артист также не должен идти подряд")
+        }
+    }
+
+    @Test
+    fun capSameArtistPerSeedLimitsMonoArtistRadioResponses() {
+        val raw = buildList {
+            add(sampleTrack("yt:reup", "Dreadlock", "Late Night Alumni / What If I Say Please"))
+            repeat(10) { i -> add(sampleTrack("yt:lna$i", "Late Night Alumni", "Track $i")) }
+            add(sampleTrack("yt:a1", "ATB", "Ecstasy"))
+            add(sampleTrack("yt:a2", "Schiller", "Ruhe"))
+        }
+        val capped = OurWaveRanker.capSameArtistPerSeed(raw, maxPerArtist = 3)
+        assertEquals(5, capped.size)
+        val lnaCount = capped.count { it.id == "yt:reup" || it.artists.first().name == "Late Night Alumni" }
+        assertEquals(3, lnaCount)
+    }
+
+    @Test
+    fun lockedExtraSeedsBridgeElectronicGenreFamilyAndRejectCrossFamilyGraphNoise() {
+        val schiller = LikedTrackEntry(key = "schiller::1", artist = "Schiller", title = "Ruhe", genre = "electronics", year = 2004)
+        val oceanLab = LikedTrackEntry(key = "oceanlab::1", artist = "OceanLab", title = "Satellite", genre = "trance", year = 2008)
+        val roxette = LikedTrackEntry(key = "roxette::1", artist = "Roxette", title = "Real Sugar", genre = "pop", year = 2001)
+        val noisyGraph = ArtistSimilarityGraph(mapOf("paul van dyk" to mapOf("roxette" to 0.45f)))
+
+        assertTrue(
+            OurWaveRanker.isCompatibleLockedExtraSeed(
+                entry = schiller,
+                anchorArtists = setOf("late night alumni"),
+                anchorGenres = setOf("edmgenre"),
+                anchorYears = setOf(2006),
+                avoidArtists = emptySet(),
+                cooledGenres = emptySet(),
+                similarityGraph = ArtistSimilarityGraph.EMPTY,
+            )
+        )
+        assertTrue(
+            OurWaveRanker.isCompatibleLockedExtraSeed(
+                entry = oceanLab,
+                anchorArtists = setOf("late night alumni"),
+                anchorGenres = setOf("edmgenre"),
+                anchorYears = setOf(2006),
+                avoidArtists = emptySet(),
+                cooledGenres = emptySet(),
+                similarityGraph = ArtistSimilarityGraph.EMPTY,
+            )
+        )
+        assertFalse(
+            OurWaveRanker.isCompatibleLockedExtraSeed(
+                entry = roxette,
+                anchorArtists = setOf("paul van dyk"),
+                anchorGenres = setOf("dance"),
+                anchorYears = setOf(2000),
+                avoidArtists = emptySet(),
+                cooledGenres = emptySet(),
+                similarityGraph = noisyGraph,
+            )
+        )
+        assertFalse(
+            OurWaveRanker.isVibeMatchedLike(
+                entry = roxette,
+                radioArtists = emptySet(),
+                anchorArtists = setOf("paul van dyk"),
+                lockedGenres = setOf("dance"),
+                lockedYears = listOf(2000),
+                similarityGraph = noisyGraph,
+            )
+        )
+    }
+
+    @Test
+    fun shortsFilteredAndSoundCloudSeedMatchingRejectsUnrelatedTracks() {
+        assertTrue(
+            OurWaveRanker.isShortNonMusicClip(
+                FullTrackInfo(id = "yt:short1", title = "A deer turned my harp session", durationMs = 66_000L)
+            )
+        )
+        assertFalse(
+            OurWaveRanker.isShortNonMusicClip(
+                FullTrackInfo(id = "yt:song1", title = "Normal Track", durationMs = 180_000L)
+            )
+        )
+        assertFalse(
+            OurWaveRanker.isShortNonMusicClip(
+                FullTrackInfo(id = "yt:unknown", title = "Unknown Duration", durationMs = 0L)
+            )
+        )
+        assertTrue(
+            OurWaveRanker.isLowQualityUpload(
+                sampleTrack("yt:sh2", "Andrea Vanzo", "Remix this short finding your own melody... #findamelody")
+            )
+        )
+
+        val seed = sampleTrack("yt:darude", "Darude", "Touch Me Feel Me")
+        val matchingCand = sampleTrack("sc:1", "Uploader", "Darude - Touch Me Feel Me (Original Mix)")
+        val unrelatedJungle = sampleTrack("sc:2", "TheJunglistUK", "Ed Rush - Bludclot Artattack (1993)")
+        assertTrue(OurWaveRanker.isSoundCloudSeedMatch(seed, matchingCand))
+        assertFalse(OurWaveRanker.isSoundCloudSeedMatch(seed, unrelatedJungle))
     }
 }

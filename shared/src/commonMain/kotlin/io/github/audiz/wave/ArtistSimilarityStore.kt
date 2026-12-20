@@ -47,11 +47,13 @@ internal fun normalizeGraphArtist(raw: String): String {
 
 internal fun waveGenreFamily(normGenre: String): String = when {
     "metal" in normGenre -> "metal"
-    "rock" in normGenre || normGenre in setOf("alternative", "indie", "punk", "grunge", "postpunk") -> "rock"
-    normGenre in setOf("newage", "ambient", "chillout", "relax", "classical", "soundtrack", "neoclassical") -> "ambient_newage"
-    normGenre in setOf("electronics", "electronic", "trance", "synthwave", "retrowave", "house", "techno", "dnb", "edm", "dance") -> "electronic"
-    normGenre in setOf("pop", "ruspop", "disco", "estrada", "rnb", "soul") -> "pop"
-    normGenre in setOf("rap", "hiphop", "rusrap") -> "hiphop"
+    "rock" in normGenre || normGenre in setOf("alternative", "indie", "punk", "grunge", "postpunk", "shoegaze", "britpop") -> "rock"
+    normGenre in setOf("newage", "ambient", "chillout", "relax", "classical", "soundtrack", "neoclassical", "lounge") -> "ambient_newage"
+    "edm" in normGenre || "trance" in normGenre || "house" in normGenre || "techno" in normGenre ||
+        "synth" in normGenre || "electro" in normGenre || "dance" in normGenre ||
+        normGenre in setOf("retrowave", "darkwave", "dnb", "dubstep", "idm", "downtempo", "triphop", "eurodance") -> "electronic"
+    "pop" in normGenre || normGenre in setOf("disco", "estrada", "rnb", "soul", "funk") -> "pop"
+    "rap" in normGenre || "hiphop" in normGenre -> "hiphop"
     else -> normGenre
 }
 

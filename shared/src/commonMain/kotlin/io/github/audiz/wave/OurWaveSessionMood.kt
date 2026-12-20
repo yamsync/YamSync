@@ -80,6 +80,7 @@ internal class OurWaveSessionMood {
     // Непрерывная серия скипов до первого положительного/нейтрального трека (не сбрасывается на промежуточных rebuild).
     var totalSkipStreak: Int = 0
         private set
+    private var skipStreakStartConfidence: Float = 0f
     var generation: Long = 0L
         private set
     // Меняется только при сбросе, AI-recovery или позитивном/нейтральном отклике — не инвалидирует rebuild на очередном скипе.
@@ -108,6 +109,7 @@ internal class OurWaveSessionMood {
         moodConfidence = 0f
         consecutiveMoodSkips = 0
         totalSkipStreak = 0
+        skipStreakStartConfidence = 0f
         weightedAnchors.clear()
         genreWeights.clear()
         cooledArtistWeights.clear()
@@ -142,6 +144,7 @@ internal class OurWaveSessionMood {
         positiveMoodGeneration++
         consecutiveMoodSkips = 0
         totalSkipStreak = 0
+        skipStreakStartConfidence = 0f
         if (switchCluster) {
             moodConfidence = 0f
             weightedAnchors.clear()
@@ -203,6 +206,7 @@ internal class OurWaveSessionMood {
                 decayAll(NEUTRAL_DECAY)
                 consecutiveMoodSkips = 0
                 totalSkipStreak = 0
+                skipStreakStartConfidence = 0f
                 moodConfidence = (moodConfidence + 0.18f).coerceAtMost(1.0f)
                 recordWeightedTrack(track, targetWeight = 0.52f, genreDelta = 0.45f, yearWeight = 0.50f)
                 val newlyLocked = !wasLocked && phase == WaveMoodPhase.LOCKED
@@ -218,11 +222,14 @@ internal class OurWaveSessionMood {
             TrackListenVerdict.SKIP_NOT_IN_MOOD -> {
                 generation++
                 val wasLocked = phase == WaveMoodPhase.LOCKED
-                // Порог смены настроения зависит от инерции текущего вайба до вычитания штрафа.
-                // В EXPLORING батч уже содержит разные кластеры, поэтому ждём 4 скипа,
-                // чтобы не сносить непрослушанные кластеры каждые 2 секунды.
+                if (consecutiveMoodSkips == 0) {
+                    skipStreakStartConfidence = moodConfidence
+                }
+                // Порог смены настроения фиксируем от уверенности до начала серии скипов,
+                // чтобы первые два штрафа не снижали порог сильного вайба прямо посреди серии.
+                val isStrongVibeStreak = wasLocked && skipStreakStartConfidence >= STRONG_VIBE_CONFIDENCE
                 val requiredSkipsForShift = when {
-                    moodConfidence >= STRONG_VIBE_CONFIDENCE -> 4
+                    isStrongVibeStreak -> 4
                     moodConfidence >= LOCK_CONFIDENCE_THRESHOLD || weightedAnchors.isNotEmpty() -> 3
                     else -> 4
                 }
@@ -230,7 +237,11 @@ internal class OurWaveSessionMood {
                 val originSeed = trackOriginSeeds[normId]
                 val isNewlyLocked = moodConfidence >= LOCK_CONFIDENCE_THRESHOLD &&
                     moodConfidence < STRONG_VIBE_CONFIDENCE
-                val skipPenalty = if (isNewlyLocked) 0.10f else 0.16f
+                val skipPenalty = when {
+                    isStrongVibeStreak -> 0.13f
+                    isNewlyLocked -> 0.10f
+                    else -> 0.16f
+                }
                 val isActiveAnchorSeed = originSeed != null &&
                     wasLocked &&
                     normalizeCanonicalTrackId(originSeed) in weightedAnchors
@@ -278,11 +289,22 @@ internal class OurWaveSessionMood {
                     genreWeights.entries.removeAll { it.value > 0f }
                     moodConfidence = 0f
                     consecutiveMoodSkips = 0
+                    skipStreakStartConfidence = 0f
                     SessionMoodAction(
                         shouldRebuildTail = true,
                         dropOriginSeedId = originSeed,
                         reason = "смена настроения после $skippedCount скипов",
                         triggeredSkipStreak = streakSnapshot,
+                    )
+                } else if (isStrongVibeStreak && consecutiveMoodSkips == 3) {
+                    if (originSeed != null && !isActiveAnchorSeed) {
+                        addRejectedSeed(originSeed)
+                    }
+                    SessionMoodAction(
+                        shouldRebuildTail = true,
+                        dropOriginSeedId = originSeed.takeUnless { isActiveAnchorSeed },
+                        reason = "коррекция вайба после $consecutiveMoodSkips скипов",
+                        triggeredSkipStreak = totalSkipStreak,
                     )
                 } else if (originSeed != null && !isActiveAnchorSeed && seedSkips >= 2) {
                     SessionMoodAction(
@@ -351,6 +373,7 @@ internal class OurWaveSessionMood {
         decayAll(STEP_DECAY)
         consecutiveMoodSkips = 0
         totalSkipStreak = 0
+        skipStreakStartConfidence = 0f
         moodConfidence = (moodConfidence + if (liked) 0.65f else 0.55f).coerceAtMost(1.0f)
         recordWeightedTrack(
             track = track,
