@@ -47,6 +47,7 @@ class YouTubeMusicClient(
     private val getProxySettings: () -> ProxySettings = { ProxySettings() },
     private val getApiHttpClient: () -> HttpClient = getHttpClient,
     private val onRotateApiConnection: () -> Unit = {},
+    private val onRotatePlaybackConnection: () -> Unit = {},
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val poTokenClient = PoTokenClient()
@@ -123,6 +124,20 @@ class YouTubeMusicClient(
         cachedVisitorData = null
         preferredRadioClient = RadioClientKind.WEB
         urlLookup = UrlLookupSnapshot()
+    }
+
+    private suspend fun notifyProxyPoolRotate(httpClient: HttpClient, path: String): Boolean {
+        if (!getProxySettings().isConfigured) return false
+        return try {
+            val resp = withTimeoutOrNull(1_000L) {
+                httpClient.get("http://rotate.proxy-pool.local/$path")
+            }
+            resp?.status?.value == 200
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private suspend fun applyPendingResetIfNeeded() {
@@ -424,7 +439,8 @@ class YouTubeMusicClient(
                 is RadioAttemptResult.Failure -> {
                     errors.add(kind.label to result.message)
                     if ("403" in result.message || "429" in result.message) {
-                        // Drop keep-alive connection so a rotating API proxy assigns a fresh exit IP.
+                        // Signal proxy-pool to put the blocked API node into cooldown and drop keep-alive.
+                        notifyProxyPoolRotate(getApiHttpClient(), "api")
                         onRotateApiConnection()
                     }
                 }
@@ -434,6 +450,7 @@ class YouTubeMusicClient(
         if (errors.isNotEmpty()) {
             val hadSorry403 = errors.any { (_, msg) -> "403" in msg && "sorry" in msg.lowercase() }
             if (hadSorry403) {
+                notifyProxyPoolRotate(getApiHttpClient(), "api")
                 onRotateApiConnection()
                 delay(RADIO_SORRY_RETRY_DELAY_MS)
                 val retryKind = initialPreferred
@@ -1523,7 +1540,30 @@ class YouTubeMusicClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw Exception("Не удалось получить аудиопоток YouTube Music: ${e.message}", e)
+            val msg = e.message.orEmpty()
+            val isBlockError = "LOGIN_REQUIRED" in msg ||
+                "UNPLAYABLE" in msg ||
+                "потоки недоступны" in msg ||
+                "403" in msg ||
+                "бот" in msg.lowercase()
+            if (isBlockError && notifyProxyPoolRotate(getHttpClient(), "play")) {
+                cachedVisitorData = null
+                onRotatePlaybackConnection()
+                CoreLogger.i("YouTubeMusicClient", "Повтор извлечения $videoId после ротации прокси-узла")
+                try {
+                    extractor.resolveBestAudioStream(
+                        videoId = videoId,
+                        excludeClients = excludeProfiles,
+                        minProbeOffset = minProbeOffset,
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (retryErr: Exception) {
+                    throw Exception("Не удалось получить аудиопоток YouTube Music: ${retryErr.message}", retryErr)
+                }
+            } else {
+                throw Exception("Не удалось получить аудиопоток YouTube Music: ${e.message}", e)
+            }
         }
 
         if (stream.protocol == StreamProtocol.HLS) {
