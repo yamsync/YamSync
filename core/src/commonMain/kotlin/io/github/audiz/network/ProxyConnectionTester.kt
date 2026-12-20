@@ -20,7 +20,25 @@ sealed interface ProxyTestResult {
 object ProxyConnectionTester {
     private const val TAG = "ProxyConnectionTester"
     private const val TEST_URL = "https://soundcloud.com/"
-    private const val YOUTUBE_RADIO_TEST_VIDEO_ID = "dQw4w9WgXcQ"
+    // Rotate across varied music tracks so repeated proxy checks don't hammer one videoId.
+    private val YOUTUBE_RADIO_TEST_VIDEO_IDS = listOf(
+        "kJQP7kiw5Fk",
+        "fJ9rUzIMcZQ",
+        "4fndeDfaWCg",
+        "Zi_XLOBDo_Y",
+        "hTWKbfoikeg",
+        "YQHsXMglC9A",
+        "uelHwf8o7_U",
+        "RgKAFK5djSk",
+    )
+    @kotlin.concurrent.Volatile
+    private var nextTestVideoIdx: Int = 0
+
+    private fun pickTestVideoId(): String {
+        val idx = nextTestVideoIdx
+        nextTestVideoIdx = (idx + 1) % YOUTUBE_RADIO_TEST_VIDEO_IDS.size
+        return YOUTUBE_RADIO_TEST_VIDEO_IDS[idx]
+    }
 
     suspend fun test(settings: ProxySettings): ProxyTestResult {
         val normalized = settings.normalized()
@@ -71,16 +89,17 @@ object ProxyConnectionTester {
         if (normalized.enabled && normalized.host.isBlank()) {
             return ProxyTestResult.Failure("Укажите адрес прокси-сервера")
         }
-        val activeProxy = normalized.takeIf { it.isConfigured }
+        val apiSettings = normalized.forYouTubeApi()
+        val activeProxy = apiSettings.takeIf { it.isConfigured }
         val route = formatProxyRoute(activeProxy)
         val client = createExternalHttpClient(activeProxy)
         val ytClient = YouTubeMusicClient(
             getHttpClient = { client },
-            getProxySettings = { normalized },
+            getProxySettings = { apiSettings },
         )
         return try {
             val mark = TimeSource.Monotonic.markNow()
-            val tracks = ytClient.getRadioTracks(YOUTUBE_RADIO_TEST_VIDEO_ID, limit = 10)
+            val tracks = ytClient.getRadioTracks(pickTestVideoId(), limit = 10)
             val elapsedMs = mark.elapsedNow().inWholeMilliseconds
             if (tracks.isNotEmpty()) {
                 CoreLogger.i(TAG, "Проверка YouTube Radio ($route): OK ${tracks.size} треков (${elapsedMs} мс)")

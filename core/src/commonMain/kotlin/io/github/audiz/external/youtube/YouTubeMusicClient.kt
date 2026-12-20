@@ -45,6 +45,8 @@ import kotlin.math.abs
 class YouTubeMusicClient(
     private val getHttpClient: () -> HttpClient,
     private val getProxySettings: () -> ProxySettings = { ProxySettings() },
+    private val getApiHttpClient: () -> HttpClient = getHttpClient,
+    private val onRotateApiConnection: () -> Unit = {},
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val poTokenClient = PoTokenClient()
@@ -249,7 +251,7 @@ class YouTubeMusicClient(
         includeVisitorData: Boolean = true,
     ): String {
         val visitorData = if (includeVisitorData) cachedVisitorData?.takeIf { it.isNotBlank() } else null
-        val response = getHttpClient().post(url) {
+        val response = getApiHttpClient().post(url) {
             contentType(ContentType.Application.Json)
             header(HttpHeaders.Origin, origin)
             if (includeReferer) {
@@ -421,6 +423,10 @@ class YouTubeMusicClient(
                 }
                 is RadioAttemptResult.Failure -> {
                     errors.add(kind.label to result.message)
+                    if ("403" in result.message || "429" in result.message) {
+                        // Drop keep-alive connection so a rotating API proxy assigns a fresh exit IP.
+                        onRotateApiConnection()
+                    }
                 }
             }
         }
@@ -428,6 +434,7 @@ class YouTubeMusicClient(
         if (errors.isNotEmpty()) {
             val hadSorry403 = errors.any { (_, msg) -> "403" in msg && "sorry" in msg.lowercase() }
             if (hadSorry403) {
+                onRotateApiConnection()
                 delay(RADIO_SORRY_RETRY_DELAY_MS)
                 val retryKind = initialPreferred
                 when (val retryResult = tryRadioEndpoint(retryKind, cleanVideoId, limit)) {
@@ -748,7 +755,7 @@ class YouTubeMusicClient(
     suspend fun probeReachable(timeoutMs: Long = 3_000L): Boolean {
         return try {
             val result = withTimeoutOrNull(timeoutMs) {
-                val response = getHttpClient().get("https://music.youtube.com/generate_204") {
+                val response = getApiHttpClient().get("https://music.youtube.com/generate_204") {
                     header(HttpHeaders.UserAgent, WEB_USER_AGENT)
                 }
                 val ok = response.status.value in 200..399
