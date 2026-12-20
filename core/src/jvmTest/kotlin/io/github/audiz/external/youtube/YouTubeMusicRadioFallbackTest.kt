@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
 class YouTubeMusicRadioFallbackTest {
 
     @Test
-    fun radioPrefersWebRemembersWinnerOmitsVisitorDataAndResetsOnProxyChange() = runBlocking {
+    fun radioPrefersWebRemixRemembersWinnerOmitsVisitorDataAndResetsOnProxyChange() = runBlocking {
         val sampleTrackJson = """
             {
               "responseContext": { "visitorData": "stale-visitor-token" },
@@ -33,7 +33,7 @@ class YouTubeMusicRadioFallbackTest {
         val calls = mutableListOf<String>()
         val sawVisitorHeader = mutableListOf<Boolean>()
         val sawVisitorBody = mutableListOf<Boolean>()
-        var failWebWith403 = true
+        var failWebRemixWith403 = true
         var returnEmptyForAll = false
 
         val httpClient = HttpClient(OkHttp) {
@@ -50,7 +50,7 @@ class YouTubeMusicRadioFallbackTest {
 
                         val (code, body) = when {
                             returnEmptyForAll -> 200 to """{"responseContext":{},"contents":{}}"""
-                            clientNum == "1" && failWebWith403 -> 403 to "<title>Sorry...</title>"
+                            clientNum == "67" && failWebRemixWith403 -> 403 to "<title>Sorry...</title>"
                             else -> 200 to sampleTrackJson
                         }
                         val contentType = if (body.startsWith("{")) "application/json" else "text/html"
@@ -70,8 +70,8 @@ class YouTubeMusicRadioFallbackTest {
             val client = YouTubeMusicClient(getHttpClient = { httpClient })
             assertEquals(
                 listOf(
-                    YouTubeMusicClient.RadioClientKind.WEB,
                     YouTubeMusicClient.RadioClientKind.WEB_REMIX,
+                    YouTubeMusicClient.RadioClientKind.WEB,
                     YouTubeMusicClient.RadioClientKind.IOS,
                 ),
                 client.currentRadioClientOrder(),
@@ -79,29 +79,29 @@ class YouTubeMusicRadioFallbackTest {
 
             val first = client.getRadioTracks("seed0000001", limit = 5)
             assertEquals(1, first.size)
-            assertEquals(listOf("1", "67"), calls)
-            assertEquals(YouTubeMusicClient.RadioClientKind.WEB_REMIX, client.currentRadioClientOrder().first())
+            assertEquals(listOf("67", "1"), calls)
+            assertEquals(YouTubeMusicClient.RadioClientKind.WEB, client.currentRadioClientOrder().first())
 
             calls.clear()
             val second = client.getRadioTracks("seed0000002", limit = 5)
             assertEquals(1, second.size)
-            assertEquals(listOf("67"), calls)
+            assertEquals(listOf("1"), calls)
             assertTrue(sawVisitorHeader.none { it })
             assertTrue(sawVisitorBody.none { it })
 
             client.onProxyChanged()
-            assertEquals(YouTubeMusicClient.RadioClientKind.WEB, client.currentRadioClientOrder().first())
+            assertEquals(YouTubeMusicClient.RadioClientKind.WEB_REMIX, client.currentRadioClientOrder().first())
 
             calls.clear()
-            failWebWith403 = false
+            failWebRemixWith403 = false
             returnEmptyForAll = true
             val error = assertFailsWith<Exception> {
                 client.getRadioTracks("seed0000003", limit = 5)
             }
             val msg = error.message.orEmpty()
-            assertEquals(listOf("1", "67", "5"), calls)
-            assertTrue("WEB: HTTP 200 (0 треков" in msg, "Expected WEB empty-200 detail in: $msg")
+            assertEquals(listOf("67", "1", "5"), calls)
             assertTrue("WEB_REMIX: HTTP 200 (0 треков" in msg, "Expected WEB_REMIX empty-200 detail in: $msg")
+            assertTrue("WEB: HTTP 200 (0 треков" in msg, "Expected WEB empty-200 detail in: $msg")
             assertTrue("IOS: HTTP 200 (0 треков" in msg, "Expected IOS empty-200 detail in: $msg")
         } finally {
             httpClient.close()
