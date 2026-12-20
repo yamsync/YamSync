@@ -92,10 +92,14 @@ object ProxyConnectionTester {
         val apiSettings = normalized.forYouTubeApi()
         val activeProxy = apiSettings.takeIf { it.isConfigured }
         val route = formatProxyRoute(activeProxy)
-        val client = createExternalHttpClient(activeProxy)
+        var client = createExternalHttpClient(activeProxy)
         val ytClient = YouTubeMusicClient(
             getHttpClient = { client },
             getProxySettings = { apiSettings },
+            onRotateApiConnection = {
+                client.close()
+                client = createExternalHttpClient(activeProxy)
+            },
         )
         return try {
             val mark = TimeSource.Monotonic.markNow()
