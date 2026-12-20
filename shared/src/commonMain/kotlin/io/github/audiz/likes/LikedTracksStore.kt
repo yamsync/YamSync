@@ -34,6 +34,7 @@ internal class LikedTracksStore(
 
     private var loadedFromPath: String? = null
     private var writerStarted = false
+    private var mutationVersion = 0L
 
     var revision by mutableStateOf(0L)
         private set
@@ -95,6 +96,7 @@ internal class LikedTracksStore(
             entriesByKey.clear()
             keyBySourceRef.clear()
             keyByLookupTaste.clear()
+            mutationVersion++
             loadedFromPath = basePath
 
             parsed?.entries?.forEach { entry ->
@@ -283,6 +285,13 @@ internal class LikedTracksStore(
         }
     }
 
+    val currentMutationVersion: Long
+        get() = synchronized(lock) { mutationVersion }
+
+    fun allEntriesUnorderedSnapshot(): Pair<Long, List<LikedTrackEntry>> = synchronized(lock) {
+        mutationVersion to entriesByKey.values.toList()
+    }
+
     fun allProviderIds(provider: String): List<String> = synchronized(lock) {
         entriesByKey.values.mapNotNull { it.sourceIds[provider] }
     }
@@ -370,6 +379,7 @@ internal class LikedTracksStore(
         }
         val normalized = if (entry.key == safeKey) entry else entry.copy(key = safeKey)
         entriesByKey[normalized.key] = normalized
+        mutationVersion++
         for ((provider, id) in normalized.sourceIds) {
             if (id.isNotBlank()) {
                 keyBySourceRef["$provider:$id"] = normalized.key
@@ -387,6 +397,7 @@ internal class LikedTracksStore(
 
     private fun removeEntryLocked(entry: LikedTrackEntry) {
         entriesByKey.remove(entry.key)
+        mutationVersion++
         for ((provider, id) in entry.sourceIds) {
             val ref = "$provider:$id"
             if (keyBySourceRef[ref] == entry.key) {

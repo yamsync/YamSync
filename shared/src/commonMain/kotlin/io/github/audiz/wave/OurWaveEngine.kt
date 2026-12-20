@@ -739,12 +739,15 @@ internal object OurWaveRanker {
         }
         if (primaryArtist.isNotEmpty()) {
             var bestPositiveSim = 0f
+            var bestDirectPositiveSim = 0f
             if (!similarityGraph.isEmpty()) {
                 for (anchor in sessionMood.positiveAnchors) {
                     val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
                     if (anchorArtist.isEmpty() || anchorArtist == primaryArtist) continue
                     val sim = similarityGraph.similarity(anchorArtist, primaryArtist)
                     if (sim > bestPositiveSim) bestPositiveSim = sim
+                    val directSim = similarityGraph.directSimilarity(anchorArtist, primaryArtist)
+                    if (directSim > bestDirectPositiveSim) bestDirectPositiveSim = directSim
                 }
                 if (bestPositiveSim > 0f) {
                     val lockedMult = if (isOffline) 2.6f else 1.8f
@@ -764,10 +767,10 @@ internal object OurWaveRanker {
             }
             if (primaryArtist in sessionMood.cooledArtists) {
                 moodOther -= if (isOffline) 2.2f else 2.6f
-            } else if (!similarityGraph.isEmpty() && bestPositiveSim < 0.2f && sessionMood.cooledArtists.isNotEmpty()) {
+            } else if (!similarityGraph.isEmpty() && bestDirectPositiveSim < 0.2f && sessionMood.cooledArtists.isNotEmpty()) {
                 var maxCooledSim = 0f
                 for (cooled in sessionMood.cooledArtists) {
-                    val sim = similarityGraph.similarity(cooled, primaryArtist)
+                    val sim = similarityGraph.directSimilarity(cooled, primaryArtist)
                     if (sim > maxCooledSim) maxCooledSim = sim
                 }
                 if (maxCooledSim > 0.35f) {

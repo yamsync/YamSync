@@ -33,6 +33,7 @@ import io.github.audiz.saveAppConfig
 import io.github.audiz.saveWaveCatalogCache
 import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.currentTimeMillis
+import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.util.AppLogger
 import io.github.audiz.wave.ai.AiDailyWaveCard
 import io.github.audiz.wave.ai.AiRecoveryStrategy
@@ -83,6 +84,7 @@ class WaveManager(
     private var outcomesSinceLastAiRecovery: Int = AI_RECOVERY_MIN_GAP
     private var lastAiRecoveryAtMs: Long = 0L
     private var preLockedTrackId: String? = null
+    private val sessionReinforcedTrackKeys = LinkedHashSet<String>()
     private var activeTailRebuildHasAiRecovery: Boolean = false
     private var activeTailRebuildPhase: WaveMoodPhase? = null
     private var tailRebuildToken: Long = 0L
@@ -134,6 +136,7 @@ class WaveManager(
     companion object {
         private const val MAX_WAVE_PAST_TRACKS = 20
         private const val MAX_AI_TIMELINE_ENTRIES = 12
+        private const val MAX_SESSION_REINFORCED_KEYS = 256
         private const val AI_RECOVERY_MIN_GAP = 4
         private const val AI_RECOVERY_COOLDOWN_MS = 50_000L
         val ALL_STYLE_PRESETS: List<ThematicWavePreset> = listOf(
@@ -590,7 +593,16 @@ class WaveManager(
         } else null
     }
 
-    internal fun installInitialTracks(tracks: List<FullTrackInfo>, restoredTrack: FullTrackInfo? = null) {
+    internal fun installInitialTracks(
+        tracks: List<FullTrackInfo>,
+        restoredTrack: FullTrackInfo? = null,
+        seeds: List<String> = emptyList(),
+    ) {
+        if (seeds.isNotEmpty()) {
+            currentWaveSeeds = seeds
+            sessionReinforcedTrackKeys.clear()
+            ourWaveSessionMood.reset()
+        }
         val selected = restoredTrack?.let { saved ->
             tracks.firstOrNull { it.id == saved.id && it.durationMs > 0L }
                 ?: currentWaveTrack?.takeIf { it.id == saved.id && it.durationMs > 0L }
@@ -1014,6 +1026,7 @@ class WaveManager(
         outcomesSinceLastAiRecovery = AI_RECOVERY_MIN_GAP
         lastAiRecoveryAtMs = 0L
         preLockedTrackId = null
+        sessionReinforcedTrackKeys.clear()
         ourWaveSessionMood.reset()
         ourWaveTraceLogger?.recordSessionStart(
             mode = OurWaveSeeds.modeForSeeds(seeds),
@@ -1404,8 +1417,10 @@ class WaveManager(
         val snapBefore = ourWaveSessionMood.snapshot()
         val phaseBefore = snapBefore.phase
         val confBefore = snapBefore.moodConfidence
-        if (phaseBefore == WaveMoodPhase.LOCKED && snapBefore.positiveAnchors.isNotEmpty()) {
-            onWaveAnchorPositive?.invoke(snapBefore.positiveAnchors, track, true)
+        if (phaseBefore == WaveMoodPhase.LOCKED) {
+            maybeReinforceLockedVibe(snapBefore, track, liked = true)
+        } else {
+            markTrackReinforcedOnceInSession(track)
         }
         val action = ourWaveSessionMood.onTrackLiked(track)
         recordOurWaveOutcomeTrace(
@@ -1423,6 +1438,38 @@ class WaveManager(
             val current = currentWaveTrack ?: track
             rebuildOurWaveTail(track, current, action.reason)
         }
+    }
+
+    private fun maybeReinforceLockedVibe(
+        snapBefore: OurWaveSessionSnapshot,
+        targetTrack: FullTrackInfo,
+        liked: Boolean,
+    ) {
+        if (snapBefore.phase != WaveMoodPhase.LOCKED || snapBefore.positiveAnchors.isEmpty()) return
+        val targetArtistNorm = normalizeGraphArtist(targetTrack.artists.firstOrNull()?.name.orEmpty())
+        if (targetArtistNorm.isEmpty()) return
+        val hasDistinctAnchor = snapBefore.positiveAnchors.any { anchor ->
+            val anchorNorm = normalizeGraphArtist(anchor.artists.firstOrNull()?.name.orEmpty())
+            anchorNorm.isNotEmpty() && anchorNorm != targetArtistNorm
+        }
+        if (!hasDistinctAnchor || !markTrackReinforcedOnceInSession(targetTrack)) return
+        onWaveAnchorPositive?.invoke(snapBefore.positiveAnchors, targetTrack, liked)
+    }
+
+    private fun markTrackReinforcedOnceInSession(track: FullTrackInfo): Boolean {
+        val normId = normalizeCanonicalTrackId(track.id)
+        val key = normId.ifBlank {
+            "${track.artists.firstOrNull()?.name.orEmpty().trim().lowercase()}|${track.title.trim().lowercase()}"
+        }
+        if (key.isBlank() || !sessionReinforcedTrackKeys.add(key)) return false
+        if (sessionReinforcedTrackKeys.size > MAX_SESSION_REINFORCED_KEYS) {
+            val it = sessionReinforcedTrackKeys.iterator()
+            if (it.hasNext()) {
+                it.next()
+                it.remove()
+            }
+        }
+        return true
     }
 
     private fun evaluateOurWaveOutcome(
@@ -1457,7 +1504,7 @@ class WaveManager(
                     }
                 }
             } else if (verdict == TrackListenVerdict.POSITIVE_VIBE) {
-                onWaveAnchorPositive?.invoke(snapBefore.positiveAnchors, track, false)
+                maybeReinforceLockedVibe(snapBefore, track, liked = false)
             }
         }
         val action = ourWaveSessionMood.onTrackOutcome(
@@ -2447,6 +2494,7 @@ class WaveManager(
         activeTailRebuildHasAiRecovery = false
         activeTailRebuildPhase = null
         pendingWaveFeedbacks.clear()
+        sessionReinforcedTrackKeys.clear()
         trackStartTimestamps.clear()
         trackPlayIds.clear()
     }
