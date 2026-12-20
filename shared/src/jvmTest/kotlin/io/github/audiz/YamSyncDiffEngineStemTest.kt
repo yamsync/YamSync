@@ -72,4 +72,29 @@ class YamSyncDiffEngineStemTest {
             resolution = YamSyncResolution.MERGE_ALL)))
         assertEquals(2, merged[0].tracks.size)
     }
+
+    @Test
+    fun sameStemDifferentExt_shortConflictingTagsDoNotFalseMatch() {
+        val a = t("01.mp3", "X", "A")
+        val b = t("01.flac", "Y", "B")
+        assertFalse(YamSyncDiffEngine.areTracksMatching(a, b))
+        val missing = YamSyncDiffEngine.findMissingFiles(listOf(pl("m", b)), listOf(a), listOf(b))
+        assertEquals(listOf("01.flac"), missing.map { it.fileName })
+    }
+
+    @Test
+    fun sameLongStemDifferentExt_conflictingTagsDoNotFalseMatch() {
+        val a = t("greatest_hits_2024_disc1_bonus_01.mp3", "Muse", "Time")
+        val b = t("greatest_hits_2024_disc1_bonus_01.flac", "Queen", "Love")
+        assertFalse(YamSyncDiffEngine.areTracksMatching(a, b))
+        val missing = YamSyncDiffEngine.findMissingFiles(listOf(pl("m", b)), listOf(a), listOf(b))
+        assertEquals(listOf("greatest_hits_2024_disc1_bonus_01.flac"), missing.map { it.fileName })
+    }
+
+    @Test
+    fun sameStemDifferentExt_sameLongArtistDifferentTitlesDoNotFalseMatch() {
+        val a = t("01.mp3", "King Gizzard Wizard Lizard Band", "Rattlesnake")
+        val b = t("01.flac", "King Gizzard Wizard Lizard Band", "Nuclear")
+        assertFalse(YamSyncDiffEngine.areTracksMatching(a, b))
+    }
 }

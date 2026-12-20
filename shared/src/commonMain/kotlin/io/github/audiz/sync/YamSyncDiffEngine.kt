@@ -128,6 +128,7 @@ object YamSyncDiffEngine {
             var titleTokensB: Set<String>? = null
             for (idx in candidates) {
                 if (idx >= bestIdx) continue
+                if (fnB.isNotEmpty() && fileStemsByIdx[idx] == fnB) continue
                 val a = tracks[idx]
                 val tokensA = tokensByIdx[idx]
                 if (matchesByTokens(
@@ -408,8 +409,8 @@ object YamSyncDiffEngine {
 
         val fnA = fileStemOf(a)
         val fnB = fileStemOf(b)
-        if (fnA.isNotBlank() && fnA == fnB && canMatchByStem(a, b)) {
-            return true
+        if (fnA.isNotBlank() && fnA == fnB) {
+            return canMatchByStem(a, b)
         }
 
         val tokensA = computeFullTokens(a, fnA)
@@ -426,14 +427,33 @@ object YamSyncDiffEngine {
         )
     }
 
-    // Одинаковое имя без расширения при конфликтующих тегах — не гарантия совпадения (01.mp3 vs 01.flac),
-    // но и не повод отвергать: такие пары добираются нечётким сравнением по токенам и длительности.
+    // При совпадении имени без расширения и наличии тегов у обоих файлов сравниваем только теги,
+    // исключая stem, чтобы общие слова в имени файла не давали ложных совпадений.
     private fun canMatchByStem(a: YamSyncTrack, b: YamSyncTrack): Boolean {
         if (a.fileName.equals(b.fileName, ignoreCase = true)) return true
         fun YamSyncTrack.hasTags() = title.isNotBlank() && artist.isNotBlank() &&
             !artist.equals("Unknown", true) && !artist.equals("Unknown Artist", true)
-        return !a.hasTags() || !b.hasTags() ||
-            (normalizeTitle(a.artist) == normalizeTitle(b.artist) && normalizeTitle(a.title) == normalizeTitle(b.title))
+        if (!a.hasTags() || !b.hasTags()) return true
+        if (normalizeTitle(a.artist) == normalizeTitle(b.artist) &&
+            normalizeTitle(a.title) == normalizeTitle(b.title)
+        ) {
+            return true
+        }
+        val titleTokensA = normalizeTokens(a.title)
+        val titleTokensB = normalizeTokens(b.title)
+        if (titleTokensA.isEmpty() || titleTokensB.isEmpty() || titleTokensA.none { it in titleTokensB }) {
+            return false
+        }
+        return matchesByTokens(
+            a = a,
+            b = b,
+            fnA = "",
+            fnB = "",
+            tokensA = normalizeTokens("${a.artist} ${a.title}"),
+            tokensB = normalizeTokens("${b.artist} ${b.title}"),
+            getTitleTokensA = { titleTokensA },
+            getTitleTokensB = { titleTokensB },
+        )
     }
 
     private fun fileStemOf(track: YamSyncTrack): String =
@@ -492,7 +512,7 @@ object YamSyncDiffEngine {
                     return true
                 }
             }
-            if (fnA.contains(fnB) || fnB.contains(fnA)) {
+            if (fnA.isNotEmpty() && fnB.isNotEmpty() && (fnA.contains(fnB) || fnB.contains(fnA))) {
                 return true
             }
         }
