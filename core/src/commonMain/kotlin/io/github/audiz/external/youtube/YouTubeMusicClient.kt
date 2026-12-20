@@ -104,7 +104,7 @@ class YouTubeMusicClient(
     @kotlin.concurrent.Volatile
     private var cachedVisitorData: String? = null
     @kotlin.concurrent.Volatile
-    private var preferredRadioClient: RadioClientKind = RadioClientKind.WEB
+    private var preferredRadioClient: RadioClientKind = RadioClientKind.WEB_REMIX
     private val stateMutex = Mutex()
     private val refreshMutex = Mutex()
     private val urlUserAgents = LinkedHashMap<String, String>()
@@ -122,7 +122,7 @@ class YouTubeMusicClient(
     fun onProxyChanged() {
         pendingResetGeneration++
         cachedVisitorData = null
-        preferredRadioClient = RadioClientKind.WEB
+        preferredRadioClient = RadioClientKind.WEB_REMIX
         urlLookup = UrlLookupSnapshot()
     }
 
@@ -1659,8 +1659,8 @@ class YouTubeMusicClient(
         private const val WEB_CLIENT_VERSION = "2.20260708.00.00"
         private const val RADIO_SORRY_RETRY_DELAY_MS = 500L
         private val DEFAULT_RADIO_CLIENT_ORDER = listOf(
-            RadioClientKind.WEB,
             RadioClientKind.WEB_REMIX,
+            RadioClientKind.WEB,
             RadioClientKind.IOS,
         )
         private val TOPIC_SUFFIX_REGEX = Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE)
