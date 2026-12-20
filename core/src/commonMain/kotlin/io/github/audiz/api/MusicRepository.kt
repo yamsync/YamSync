@@ -14,6 +14,8 @@ class MusicRepository(
     val youTubeMusicClient: YouTubeMusicClient = YouTubeMusicClient(
         getHttpClient = { externalHttpClientHolder.client },
         getProxySettings = { externalHttpClientHolder.currentProxy },
+        getApiHttpClient = { externalHttpClientHolder.youtubeApiClient },
+        onRotateApiConnection = { externalHttpClientHolder.resetYouTubeApiClient() },
     ),
     val soundCloudClient: SoundCloudClient = SoundCloudClient { externalHttpClientHolder.client },
     val deezerRecommendationClient: DeezerRecommendationClient = DeezerRecommendationClient { externalHttpClientHolder.client },

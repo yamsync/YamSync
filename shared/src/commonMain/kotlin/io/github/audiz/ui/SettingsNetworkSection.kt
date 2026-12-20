@@ -40,6 +40,9 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
     var scope by remember(saved) { mutableStateOf(saved.scope) }
     var host by remember(saved) { mutableStateOf(saved.host) }
     var portText by remember(saved) { mutableStateOf(saved.port.toString()) }
+    var youtubeApiPortText by remember(saved) {
+        mutableStateOf(if (saved.youtubeApiPort in 1..65535) saved.youtubeApiPort.toString() else "")
+    }
     var username by remember(saved) { mutableStateOf(saved.username) }
     var password by remember(saved) { mutableStateOf(saved.password) }
     var poTokenUrl by remember(saved) { mutableStateOf(saved.poTokenProviderUrl) }
@@ -49,6 +52,8 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
 
     val parsedPort = portText.trim().toIntOrNull()
     val isPortValid = parsedPort != null && parsedPort in 1..65535
+    val parsedApiPort = youtubeApiPortText.trim().toIntOrNull()
+    val isApiPortValid = youtubeApiPortText.isBlank() || (parsedApiPort != null && parsedApiPort in 1..65535)
     val isHostValid = !enabled || host.isNotBlank()
 
     fun buildDraft(): ProxySettings = ProxySettings(
@@ -59,6 +64,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
             ProxyType.HTTP -> ProxySettings.DEFAULT_HTTP_PORT
             ProxyType.SOCKS5 -> ProxySettings.DEFAULT_SOCKS_PORT
         },
+        youtubeApiPort = if (youtubeApiPortText.isBlank()) 0 else (parsedApiPort?.coerceIn(1, 65535) ?: 0),
         username = username.trim(),
         password = password,
         scope = scope,
@@ -67,7 +73,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
     )
 
     val hasChanges = buildDraft().normalized() != saved.normalized() ||
-        (enabled && !isPortValid)
+        (enabled && (!isPortValid || !isApiPortValid))
 
     ExternalSourceToggleRow(
         title = "YouTube Music",
@@ -249,6 +255,18 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                 }
             }
         }
+
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = youtubeApiPortText,
+            onValueChange = { value -> youtubeApiPortText = value.filter { it.isDigit() }.take(5) },
+            label = { Text("Порт YouTube API (поиск и радио, опционально)") },
+            placeholder = { Text("20812 — если пусто, используется основной порт", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            singleLine = true,
+            isError = !isApiPortValid,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
 
         Spacer(Modifier.height(8.dp))
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -438,7 +456,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
             if (enabled || hasChanges) {
                 Button(
                     onClick = { actions.onSaveProxySettings(buildDraft()) },
-                    enabled = hasChanges && isHostValid && (!enabled || isPortValid),
+                    enabled = hasChanges && isHostValid && (!enabled || (isPortValid && isApiPortValid)),
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 ) {
                     Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -449,7 +467,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
             if (state.isYouTubeEnabled) {
                 OutlinedButton(
                     onClick = { actions.onTestYouTubeRadio(buildDraft()) },
-                    enabled = !state.isTestingYouTubeRadio && (!enabled || (isHostValid && isPortValid)),
+                    enabled = !state.isTestingYouTubeRadio && (!enabled || (isHostValid && isPortValid && isApiPortValid)),
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 ) {
                     if (state.isTestingYouTubeRadio) {
