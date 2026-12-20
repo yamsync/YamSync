@@ -786,19 +786,37 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         viewModelScope.launch { store.loadFromDisk() }
     }
 
+    private data class CachedArtistGenreFamilies(
+        val likesMutationVersion: Long,
+        val familyByArtist: Map<String, String>,
+    )
+
+    @Volatile
+    private var cachedArtistGenreFamilies: CachedArtistGenreFamilies? = null
+
+    private fun resolveDominantGenreFamiliesCached(): Map<String, String> {
+        val likesStore = playlistManager.likedTracksStore
+        val currentVersion = likesStore.currentMutationVersion
+        val cached = cachedArtistGenreFamilies
+        if (cached != null && cached.likesMutationVersion == currentVersion) {
+            return cached.familyByArtist
+        }
+        val (snapVersion, likes) = likesStore.allEntriesUnorderedSnapshot()
+        val built = io.github.audiz.wave.buildDominantGenreFamilyByArtist(likes)
+        cachedArtistGenreFamilies = CachedArtistGenreFamilies(snapVersion, built)
+        return built
+    }
+
     private fun collectCoreTasteArtists(): Set<String> {
-        val likes = playlistManager.likedTracksStore.allEntriesSortedNewestFirst()
-        val softLiked = trackPlayStatsStore.snapshot().softLikedEntries(minCompletions = 2)
-        if (likes.isEmpty() && softLiked.isEmpty()) return emptySet()
-        val core = HashSet<String>(likes.size + softLiked.size)
+        val (_, likes) = playlistManager.likedTracksStore.allEntriesUnorderedSnapshot()
+        val softLikedArtists = trackPlayStatsStore.snapshot().softLikedPrimaryArtists(minCompletions = 2)
+        if (likes.isEmpty() && softLikedArtists.isEmpty()) return emptySet()
+        val core = HashSet<String>(likes.size + softLikedArtists.size)
         for (like in likes) {
             val primary = like.artist.substringBefore(",").trim()
             if (primary.isNotEmpty()) core.add(primary)
         }
-        for (entry in softLiked) {
-            val primary = entry.artist.substringBefore(",").trim()
-            if (primary.isNotEmpty()) core.add(primary)
-        }
+        core.addAll(softLikedArtists)
         return core
     }
 
@@ -814,11 +832,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             .distinct()
         if (anchorArtists.isEmpty()) return
 
-        val familyByArtist = HashMap<String, String>(
-            io.github.audiz.wave.buildDominantGenreFamilyByArtist(
-                playlistManager.likedTracksStore.allEntriesSortedNewestFirst()
-            )
-        )
+        val baseFamilies = resolveDominantGenreFamiliesCached()
+        val familyByArtist = HashMap<String, String>(baseFamilies.size + anchorTracks.size + 1)
+        familyByArtist.putAll(baseFamilies)
         for (track in anchorTracks + targetTrack) {
             val artistNorm = io.github.audiz.wave.normalizeGraphArtist(track.artists.firstOrNull()?.name.orEmpty())
             val rawGenre = track.albums.firstOrNull()?.genre
@@ -1023,12 +1039,20 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         onError = { playbackErrorEvents.trySend(it) },
         getMusicStoragePath = { settingsManager.musicStoragePath },
         ourWaveEngineProvider = { ourWaveEngine },
-        onStationArtistsLoaded = { artists -> artistSimilarityStore.recordStationBatch(artists) },
+        onStationArtistsLoaded = { artists ->
+            viewModelScope.launch(DispatcherIO) {
+                artistSimilarityStore.recordStationBatch(artists)
+            }
+        },
         onWaveAnchorSkip = { anchorArtists, skippedArtist ->
-            artistSimilarityStore.weakenAnchorEdges(anchorArtists, skippedArtist)
+            viewModelScope.launch(DispatcherIO) {
+                artistSimilarityStore.weakenAnchorEdges(anchorArtists, skippedArtist)
+            }
         },
         onWaveAnchorPositive = { anchorTracks, targetTrack, liked ->
-            reinforceWaveVibeInGraph(anchorTracks, targetTrack, liked)
+            viewModelScope.launch(DispatcherIO) {
+                reinforceWaveVibeInGraph(anchorTracks, targetTrack, liked)
+            }
         },
         onResetYouTubeAvailability = { youTubeAvailabilityMonitor.invalidate() },
         canReprobeYouTubeNow = { youTubeAvailabilityMonitor.canReprobeNow() },

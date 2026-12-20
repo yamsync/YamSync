@@ -95,6 +95,16 @@ class ArtistSimilarityGraph private constructor(
         neighborWeights = payload.neighborWeights,
     )
 
+    fun directSimilarity(artistA: String, artistB: String): Float {
+        val a = normalizeGraphArtist(artistA)
+        val b = normalizeGraphArtist(artistB)
+        if (a.isEmpty() || b.isEmpty()) return 0f
+        if (a == b) return 1f
+        val idA = artistToId[a] ?: return 0f
+        val idB = artistToId[b] ?: return 0f
+        return maxOf(findDirectWeight(idA, idB), findDirectWeight(idB, idA))
+    }
+
     fun similarity(artistA: String, artistB: String): Float {
         val a = normalizeGraphArtist(artistA)
         val b = normalizeGraphArtist(artistB)
@@ -554,6 +564,7 @@ internal class ArtistSimilarityStore(
                 }
                 trimAllNeighborsLocked()
                 pruneArtistsLocked(protectedCore, maxArtists = MAX_ARTISTS)
+                rebuildCanonicalPoolLocked()
                 cachedSnapshot = null
             }
         }
@@ -737,6 +748,7 @@ internal class ArtistSimilarityStore(
                 nodes.remove(from)
                 removeCanonicalIfOrphanedLocked(from)
             }
+            removeCanonicalIfOrphanedLocked(to)
             return true
         }
         node.neighbors[to] = next
@@ -836,14 +848,15 @@ internal class ArtistSimilarityStore(
             for ((rawA, neighbors) in remoteEdges) {
                 val normA = normalizeGraphArtist(rawA)
                 if (normA.isEmpty()) continue
-                val a = internLocked(normA)
+                var canonA: String? = null
                 var nodeA: ArtistNode? = null
                 for ((rawB, w) in neighbors) {
                     if (!w.isFinite() || w <= 0f) continue
                     val normB = normalizeGraphArtist(rawB)
-                    if (normB.isEmpty() || normB == a) continue
+                    if (normB.isEmpty() || normB == normA) continue
                     val clamped = roundWeight(w.coerceIn(0f, 1f))
                     if (clamped < MIN_EDGE_WEIGHT) continue
+                    val a = canonA ?: internLocked(normA).also { canonA = it }
                     val b = internLocked(normB)
                     val target = nodeA ?: nodes.getOrPut(a) { ArtistNode() }.also { nodeA = it }
                     val prev = target.neighbors[b] ?: 0f
@@ -873,30 +886,25 @@ internal class ArtistSimilarityStore(
         touched: MutableSet<String>,
     ): Boolean {
         if (increment <= 0f) return false
-        val a = internLocked(normA)
-        val b = internLocked(normB)
-        val updatedA = updateDirectedLocked(a, b, increment, gen, touched)
-        val updatedB = updateDirectedLocked(b, a, increment, gen, touched)
-        if (!updatedA && !updatedB) {
-            removeCanonicalIfOrphanedLocked(a)
-            removeCanonicalIfOrphanedLocked(b)
-        }
+        val updatedA = updateDirectedLocked(normA, normB, increment, gen, touched)
+        val updatedB = updateDirectedLocked(normB, normA, increment, gen, touched)
         return updatedA || updatedB
     }
 
     private fun updateDirectedLocked(
-        from: String,
-        to: String,
+        rawFrom: String,
+        rawTo: String,
         increment: Float,
         gen: Long,
         touched: MutableSet<String>,
     ): Boolean {
-        val existingNode = nodes[from]
-        val prev = existingNode?.neighbors?.get(to) ?: 0f
+        val existingNode = nodes[rawFrom]
+        val prev = existingNode?.neighbors?.get(rawTo) ?: 0f
         val next = roundWeight(prev + (1f - prev) * increment)
-        // Не создаём узлы-однодневки для слабых хвостов радио (< MIN_EDGE_WEIGHT), которые раньше забивали
-        // лимит артистов в памяти, хотя всё равно отбрасывались бы при следующей загрузке с диска.
+        // Не создаём узлы-однодневки и не интернируем строки для слабых хвостов радио (< MIN_EDGE_WEIGHT).
         if (next < MIN_EDGE_WEIGHT) return false
+        val from = internLocked(rawFrom)
+        val to = internLocked(rawTo)
         val node = existingNode ?: ArtistNode().also { nodes[from] = it }
         val changed = next - prev > 0.005f
         node.neighbors[to] = next
@@ -919,7 +927,8 @@ internal class ArtistSimilarityStore(
     private fun resolveNormalizedCoreArtists(): Set<String> {
         val raw = try {
             coreArtistsProvider()
-        } catch (_: Throwable) {
+        } catch (e: Exception) {
+            AppLogger.w(TAG, "Не удалось получить список артистов ядра вкуса: ${e.message}")
             emptySet()
         }
         if (raw.isEmpty()) return emptySet()
@@ -931,36 +940,49 @@ internal class ArtistSimilarityStore(
         return result
     }
 
+    // Пошаговая чистка с учётом каскадного опустошения листьев: останавливаемся сразу при достижении maxArtists,
+    // чтобы каскад одиночных соседей не просаживал размер графа заметно ниже целевого порога.
     private fun pruneArtistsLocked(protectedCore: Set<String>, maxArtists: Int) {
         val emptyKeys = nodes.entries.filter { it.value.neighbors.isEmpty() }.map { it.key }
         for (k in emptyKeys) {
             nodes.remove(k)
         }
         if (nodes.size <= maxArtists) return
-        val toDropCount = nodes.size - maxArtists
+
+        val incomingByArtist = HashMap<String, MutableSet<String>>(nodes.size * 4 / 3 + 1)
+        for ((from, node) in nodes) {
+            for (to in node.neighbors.keys) {
+                incomingByArtist.getOrPut(to) { HashSet() }.add(from)
+            }
+        }
+
         val currentGen = touchGeneration
-        val weakestKeys = nodes.entries
+        val rankedCandidates = nodes.entries
             .map { (artist, node) ->
                 artist to retentionScoreLocked(artist, node, currentGen, protectedCore)
             }
             .sortedBy { it.second }
-            .take(toDropCount)
-            .mapTo(HashSet(toDropCount * 4 / 3 + 1)) { it.first }
 
-        for (dropped in weakestKeys) {
-            nodes.remove(dropped)
-        }
-        val becameEmpty = ArrayList<String>()
-        for ((artist, node) in nodes) {
-            for (dropped in weakestKeys) {
-                node.neighbors.remove(dropped)
+        val orphanCascade = ArrayDeque<String>()
+        for ((candidate, _) in rankedCandidates) {
+            if (nodes.size <= maxArtists) break
+            if (candidate !in nodes) continue
+            orphanCascade.addLast(candidate)
+            while (orphanCascade.isNotEmpty()) {
+                val dropping = orphanCascade.removeFirst()
+                val removed = nodes.remove(dropping) ?: continue
+                for (outNbr in removed.neighbors.keys) {
+                    incomingByArtist[outNbr]?.remove(dropping)
+                }
+                val incoming = incomingByArtist.remove(dropping) ?: continue
+                for (inNbr in incoming) {
+                    val inNode = nodes[inNbr] ?: continue
+                    inNode.neighbors.remove(dropping)
+                    if (inNode.neighbors.isEmpty()) {
+                        orphanCascade.addLast(inNbr)
+                    }
+                }
             }
-            if (node.neighbors.isEmpty()) {
-                becameEmpty.add(artist)
-            }
-        }
-        for (orphan in becameEmpty) {
-            nodes.remove(orphan)
         }
         rebuildCanonicalPoolLocked()
     }
@@ -1008,15 +1030,21 @@ internal class ArtistSimilarityStore(
         if (neighbors.size <= MAX_NEIGHBORS_PER_ARTIST) return
         // Материализуем пары до clear(): в Kotlin/Native Map.Entry ссылается на backing map
         // и после clear() падает с ConcurrentModificationException.
-        val top = neighbors.entries
+        val sorted = neighbors.entries
             .map { it.key to it.value }
             .sortedByDescending { it.second }
-            .take(MAX_NEIGHBORS_PER_ARTIST)
+        val top = sorted.take(MAX_NEIGHBORS_PER_ARTIST)
+        val dropped = sorted.drop(MAX_NEIGHBORS_PER_ARTIST)
         neighbors.clear()
         for ((k, v) in top) {
             neighbors[k] = v
         }
+        for ((droppedKey, _) in dropped) {
+            removeCanonicalIfOrphanedLocked(droppedKey)
+        }
     }
+
+    internal fun canonicalPoolSizeForTest(): Int = synchronized(lock) { canonicalStrings.size }
 
     private fun internLocked(norm: String): String = canonicalStrings.getOrPut(norm) { norm }
 

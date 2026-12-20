@@ -139,6 +139,17 @@ internal class TrackPlayStatsView(
         return result
     }
 
+    fun softLikedPrimaryArtists(minCompletions: Int = 2): Set<String> {
+        if (byKey.isEmpty()) return emptySet()
+        val result = HashSet<String>()
+        for (entry in byKey.values) {
+            if (!entry.isSoftLiked(minCompletions)) continue
+            val primary = entry.artist.substringBefore(",").trim()
+            if (primary.isNotEmpty()) result.add(primary)
+        }
+        return result
+    }
+
     fun fatiguedKeys(nowMs: Long): Set<String> {
         if (byKey.isEmpty()) return emptySet()
         val result = HashSet<String>()

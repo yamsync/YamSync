@@ -538,5 +538,65 @@ class WaveManagerTest {
             )
         )
     }
+
+    @Test
+    fun ourWaveReinforcesPositiveVibeAtMostOncePerTrackInSession() {
+        val positiveCalls = mutableListOf<Pair<String, Boolean>>()
+        val manager = WaveManager(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            repository = MusicRepository(),
+            getAccessToken = { "" },
+            onWaveAnchorPositive = { _, targetTrack, liked ->
+                positiveCalls.add(targetTrack.id to liked)
+            },
+        )
+        val anchorTrack = FullTrackInfo(
+            id = "yt:anchor1",
+            title = "Sadeness",
+            durationMs = 240_000L,
+            artists = listOf(FullArtistInfo(1, "Enigma")),
+        )
+        val likedAndCompletedTrack = FullTrackInfo(
+            id = "yt:cand2",
+            title = "So Sad",
+            durationMs = 220_000L,
+            artists = listOf(FullArtistInfo(2, "Gregorian")),
+        )
+        val completedOnlyTrack = FullTrackInfo(
+            id = "yt:cand3",
+            title = "Ameno",
+            durationMs = 210_000L,
+            artists = listOf(FullArtistInfo(3, "Era")),
+        )
+        val fillerTrack = FullTrackInfo(
+            id = "yt:cand4",
+            title = "Silence",
+            durationMs = 230_000L,
+            artists = listOf(FullArtistInfo(4, "Delerium")),
+        )
+        manager.installInitialTracks(
+            tracks = listOf(anchorTrack, likedAndCompletedTrack, completedOnlyTrack, fillerTrack),
+            seeds = listOf(io.github.audiz.wave.OurWaveSeeds.PERSONAL),
+        )
+        manager.playWaveTrack(0)
+
+        // Первый лайк в фазе EXPLORING переводит сессию в LOCKED и фиксирует якорь, ещё не усиливая связи.
+        manager.onOurWaveTrackLiked(anchorTrack)
+        assertTrue(positiveCalls.isEmpty())
+
+        manager.onWaveTrackFinished()
+        assertEquals("yt:cand2", manager.currentWaveTrack?.id)
+
+        // В фазе LOCKED лайк усиливает связь один раз; повторный лайк/анлайк и последующее доигрывание игнорируются.
+        manager.onOurWaveTrackLiked(likedAndCompletedTrack)
+        manager.onOurWaveTrackLiked(likedAndCompletedTrack)
+        manager.onWaveTrackFinished()
+        assertEquals(listOf("yt:cand2" to true), positiveCalls)
+
+        // Следующий новый трек при дослушивании штатно получает однократное усиление.
+        assertEquals("yt:cand3", manager.currentWaveTrack?.id)
+        manager.onWaveTrackFinished()
+        assertEquals(listOf("yt:cand2" to true, "yt:cand3" to false), positiveCalls)
+    }
 }
 

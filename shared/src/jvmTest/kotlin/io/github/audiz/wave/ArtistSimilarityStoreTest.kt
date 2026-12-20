@@ -353,10 +353,16 @@ class ArtistSimilarityStoreTest {
             }
             assertEquals(ArtistSimilarityStore.PRUNE_TRIGGER_ARTISTS, store.artistCount())
 
-            // Добавление новичка перешагивает порог 3360 -> запускает prune до 3200, но новичок и ядро обязаны выжить.
+            // Добавление новичка перешагивает порог 3360 -> запускает prune до 3200, но новичок и ядро обязаны выжить,
+            // а каскад одиночных соседей не должен просаживать размер заметно ниже MAX_ARTISTS.
             store.recordRadioBatch("Hub Anchor", listOf("Fresh Discovery Artist"))
 
-            assertTrue(store.artistCount() <= ArtistSimilarityStore.MAX_ARTISTS)
+            val finalCount = store.artistCount()
+            assertTrue(
+                finalCount in (ArtistSimilarityStore.MAX_ARTISTS - 1)..ArtistSimilarityStore.MAX_ARTISTS,
+                "Expected exact pruning near ${ArtistSimilarityStore.MAX_ARTISTS}, got $finalCount"
+            )
+            assertEquals(finalCount, store.canonicalPoolSizeForTest())
             val graph = store.snapshotGraph()
             assertTrue(
                 graph.similarity("Protected Core Artist", "Hub Anchor") >= 0.13f,
@@ -385,7 +391,73 @@ class ArtistSimilarityStoreTest {
         )
         val twoHopStrong = graph.similarity("Enigma", "Era")
         assertTrue(twoHopStrong in 0.15f..0.24f, "Expected bounded 2-hop similarity, got $twoHopStrong")
+        assertEquals(0f, graph.directSimilarity("Enigma", "Era"))
         assertEquals(twoHopStrong, graph.similarity("Era", "Enigma"), 0.0001f)
         assertEquals(0f, graph.similarity("Enigma", "RandomPop"), "Weak radio edges (< 0.35) must not form 2-hop bridges")
+    }
+
+    @Test
+    fun twoHopSimilarityDoesNotDisableCooledArtistPenaltyAndTrimCleansCanonicalPool() = runBlocking {
+        val anchor = localTrack("/m/anchor.m4a", "Enigma", "Mea Culpa")
+        val penalizedViaCooled = localTrack("/m/cand1.m4a", "CooledClone", "Track 1")
+        val cleanSecondCircle = localTrack("/m/cand2.m4a", "CleanOrbit", "Track 2")
+
+        // Оба кандидата имеют одинаковый 2-hop к якорю Enigma через Gregorian (0.24),
+        // но CooledClone напрямую сильно связан со скипнутым Rammstein (0.90) — штраф обязан сработать.
+        val graph = ArtistSimilarityGraph(
+            mapOf(
+                "enigma" to mapOf("gregorian" to 0.90f),
+                "gregorian" to mapOf("enigma" to 0.90f, "cooledclone" to 0.90f, "cleanorbit" to 0.90f),
+                "cooledclone" to mapOf("gregorian" to 0.90f, "rammstein" to 0.90f),
+                "cleanorbit" to mapOf("gregorian" to 0.90f),
+                "rammstein" to mapOf("cooledclone" to 0.90f),
+            )
+        )
+        val mood = OurWaveSessionSnapshot(
+            phase = WaveMoodPhase.LOCKED,
+            moodConfidence = 0.8f,
+            positiveAnchors = listOf(anchor),
+            cooledArtists = setOf("rammstein"),
+        )
+        val detailed = OurWaveRanker.rankAndDiversifyDetailed(
+            candidates = listOf(penalizedViaCooled, cleanSecondCircle),
+            profile = OurWaveTasteProfile(emptyMap(), emptyMap(), emptySet()),
+            mode = OurWaveMode.OFFLINE,
+            limit = 2,
+            sessionMood = mood,
+            similarityGraph = graph,
+            random = Random(1),
+        )
+        assertEquals("CleanOrbit", detailed.tracks.first().artists.first().name)
+        val cooledTrace = detailed.traceItems.first { it.artist == "CooledClone" }
+        assertTrue(cooledTrace.graphCool < -0.5f, "2-hop must not suppress cooled artist penalty, got ${cooledTrace.graphCool}")
+
+        // Проверяем очистку canonicalStrings при урезании > MAX_NEIGHBORS_PER_ARTIST односторонних соседей
+        // и при отсеве слабых хвостов радио (< MIN_EDGE_WEIGHT).
+        val scope = CoroutineScope(coroutineContext + Job())
+        val store = ArtistSimilarityStore(
+            scope = scope,
+            getMusicStoragePath = { "/tmp/music" },
+            readStorage = { null },
+            writeStorage = { _, _ -> true },
+            writeDebounceMs = 0L,
+        )
+        try {
+            store.loadFromDisk()
+            val unilateralNeighbors = (1..36).associate { idx -> "Neighbor $idx" to (0.10f + idx * 0.02f).coerceAtMost(0.95f) }
+            store.mergeEdges(mapOf("Central Hub" to unilateralNeighbors))
+            store.recordRadioBatch("Central Hub", (1..20).map { "Tail Candidate $it" })
+            // В пуле строк должны остаться только активные узлы и их фактические top-30 соседи, без отброшенных сирот.
+            val activeUniqueStrings = buildSet {
+                for ((a, nbrs) in store.exportEdges()) {
+                    add(a)
+                    addAll(nbrs.keys)
+                }
+            }
+            assertEquals(activeUniqueStrings.size, store.canonicalPoolSizeForTest())
+        } finally {
+            store.close()
+            scope.cancel()
+        }
     }
 }
