@@ -75,6 +75,7 @@ data class SettingsState(
     val aiBlacklistVersion: Int? = null,
     val waveLoopProtectionEnabled: Boolean = false,
     val waveLoopHistoryLimit: Int = RecentPlaybackHistory.MAX_TRACKS,
+    val waveFallbacksEnabled: Boolean = false,
     val waveSoundCloudEnabled: Boolean = false,
     val backgroundPattern: BackgroundPattern = BackgroundPattern.Plain,
     val customWallpaper: ImageBitmap? = null,
@@ -136,6 +137,7 @@ data class SettingsActions(
     val onSaveAiFilterMode: (AiFilterMode) -> Unit = {},
     val onToggleWaveLoopProtection: (Boolean) -> Unit = {},
     val onSaveWaveLoopHistoryLimit: (Int) -> Unit = {},
+    val onToggleWaveFallbacks: (Boolean) -> Unit = {},
     val onToggleWaveSoundCloud: (Boolean) -> Unit = {},
     val onSaveBackgroundPattern: (BackgroundPattern) -> Unit = {},
     val onChooseWallpaper: () -> Unit = {},
@@ -338,7 +340,7 @@ private enum class SettingsSection(
     MyWave(
         "Настройки волны",
         Icons.Filled.Waves,
-        listOf(SettingsBlock.WaveAi, SettingsBlock.WaveLoopProtection, SettingsBlock.WaveSoundCloud, SettingsBlock.WaveConnection)
+        listOf(SettingsBlock.WaveAi, SettingsBlock.WaveLoopProtection, SettingsBlock.WaveFallbacks, SettingsBlock.WaveSoundCloud, SettingsBlock.WaveConnection)
     ),
     Statistics("Статистика и вкус", Icons.Filled.Insights, listOf(SettingsBlock.TasteStatistics)),
     Addons("Дополнения", Icons.Filled.Extension, emptyList()),
@@ -378,7 +380,8 @@ private enum class SettingsSection(
         MyWave -> buildList {
             if (state.aiWaveSettings.isReady) add("ИИ-волна")
             if (state.waveLoopProtectionEnabled) add("Анти-повтор")
-            if (state.isSoundCloudEnabled && state.waveSoundCloudEnabled) add("SoundCloud")
+            if (state.waveFallbacksEnabled) add("Резерв")
+            if (state.waveFallbacksEnabled && state.isSoundCloudEnabled && state.waveSoundCloudEnabled) add("SoundCloud")
         }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "ИИ-волна, защита от повторов и источники"
         Statistics -> state.tasteStatistics?.let { s ->
             "Граф: ${s.graphArtistCount} артистов · дослушиваний: ${s.totalCompletedPlays}"

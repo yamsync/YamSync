@@ -926,4 +926,22 @@ class OurWaveEngineTest {
         assertTrue(OurWaveRanker.isSoundCloudSeedMatch(seed, matchingCand))
         assertFalse(OurWaveRanker.isSoundCloudSeedMatch(seed, unrelatedJungle))
     }
+
+    @Test
+    fun topSimilarArtistsReturnsSortedNeighborsAboveThreshold() {
+        val graph = ArtistSimilarityGraph(
+            mapOf(
+                "late night alumni" to mapOf(
+                    "above & beyond" to 0.26f,
+                    "delline bass" to 0.50f,
+                    "paul keeley" to 0.24f,
+                    "weak noise" to 0.10f,
+                )
+            )
+        )
+        assertEquals(
+            listOf("delline bass", "above & beyond", "paul keeley"),
+            graph.topSimilarArtists("Late Night Alumni", limit = 5, minWeight = 0.22f),
+        )
+    }
 }

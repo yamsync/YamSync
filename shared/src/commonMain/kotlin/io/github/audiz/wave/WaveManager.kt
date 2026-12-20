@@ -1064,7 +1064,9 @@ class WaveManager(
                     val msg = if (mode == OurWaveMode.OFFLINE) {
                         "Для офлайн-волны нет подходящих треков на диске"
                     } else {
-                        "Не удалось подобрать треки для Нашей Волны"
+                        result.fallbackReason?.takeIf { it.isNotBlank() }?.let {
+                            "Не удалось подобрать треки для Нашей Волны: $it"
+                        } ?: "Не удалось подобрать треки для Нашей Волны"
                     }
                     onError?.invoke(msg)
                     if (autoPlay || pendingAutoAdvanceSource != null) {
@@ -1675,12 +1677,15 @@ class WaveManager(
                     isWaveMode = true
                 } else {
                     AppLogger.w("WaveManager", "Наша Волна вернула пустую пачку — сохраняем режим волны без сброса")
+                    val reason = result.fallbackReason?.takeIf { it.isNotBlank() }
+                        ?: "YouTube Music не вернул рекомендации для Нашей Волны"
+                    onError?.invoke(reason)
                 }
                 playbackManager?.onQueueUpdated()
                 val pending = consumePendingAdvance()
                 val effSource = pending?.first ?: source
                 val effCrossfade = pending?.second ?: crossfadeMs
-                if (waveTracks.isNotEmpty()) {
+                if (batch.isNotEmpty() && waveTracks.isNotEmpty()) {
                     playFirstRecommendation(source = effSource, crossfadeMs = effCrossfade)
                 } else {
                     playbackManager?.resetLoadingFlags()
