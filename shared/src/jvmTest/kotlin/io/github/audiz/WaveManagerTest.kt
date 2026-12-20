@@ -631,5 +631,55 @@ class WaveManagerTest {
         assertTrue(manager.shouldPreserveCurrentTailOverDegradedRecovery(diverseTail, degradedMonoTail))
         assertFalse(manager.shouldPreserveCurrentTailOverDegradedRecovery(diverseTail, healthyRecoveryTail))
     }
+
+    @Test
+    fun testOurWaveWithFallbacksDisabledDoesNotFallbackToDeezerSoundCloudOrOffline() {
+        kotlinx.coroutines.runBlocking {
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val likesStore = io.github.audiz.likes.LikedTracksStore(
+                scope = scope,
+                getMusicStoragePath = { "" },
+                readStorage = { null },
+                writeStorage = { _, _ -> true },
+            )
+            likesStore.loadFromDisk()
+            val history = io.github.audiz.player.RecentPlaybackHistory(
+                scope = scope,
+                read = { null },
+                write = {},
+            )
+            try {
+                val engine = io.github.audiz.wave.OurWaveEngine(
+                    repository = MusicRepository(),
+                    likedTracksStore = likesStore,
+                    recentPlaybackHistory = history,
+                    getDownloadedTracks = {
+                        listOf(
+                            FullTrackInfo(
+                                id = "local:/music/offline.m4a",
+                                title = "Offline Song",
+                                artists = listOf(FullArtistInfo(1L, "Offline Band")),
+                            )
+                        )
+                    },
+                    isTrackDisliked = { false },
+                    shouldSkipTrack = { false },
+                    isRecentRepeat = { false },
+                    checkYouTubeAvailable = { false },
+                    isFallbackSourcesEnabled = { false },
+                    isSoundCloudWaveEnabled = { true },
+                )
+
+                val result = engine.generateBatchWithMeta(seeds = listOf(io.github.audiz.wave.OurWaveSeeds.PERSONAL))
+                assertTrue(result.tracks.isEmpty())
+                assertFalse(result.isFallback)
+                assertEquals(io.github.audiz.wave.WaveEngineSource.OUR_YOUTUBE, result.effectiveSource)
+                assertNotNull(result.fallbackReason)
+            } finally {
+                likesStore.close()
+                history.close()
+            }
+        }
+    }
 }
 

@@ -724,10 +724,20 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     private val waveLoopSettingLoaded = CompletableDeferred<Unit>()
     private var waveLoopSettingEdited = false
     private var waveLoopLimitEdited = false
+    private var waveFallbacksEdited = false
     private var waveSoundCloudEdited = false
+
+    var waveFallbacksEnabled by mutableStateOf(false)
+        private set
 
     var waveSoundCloudEnabled by mutableStateOf(false)
         private set
+
+    fun toggleWaveFallbacks(enabled: Boolean) {
+        waveFallbacksEdited = true
+        waveFallbacksEnabled = enabled
+        saveWaveLoopSetting(AppConfigKeys.WAVE_FALLBACKS_ENABLED, enabled.toString())
+    }
 
     fun toggleWaveSoundCloud(enabled: Boolean) {
         waveSoundCloudEdited = true
@@ -1012,7 +1022,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             artistSimilarityStore = artistSimilarityStore,
             getLocalPlaylists = { localPlaylists.toList() },
             checkYouTubeAvailable = { youTubeAvailabilityMonitor.checkAvailability() },
-            isSoundCloudWaveEnabled = { settingsManager.isSoundCloudEnabled && waveSoundCloudEnabled },
+            isFallbackSourcesEnabled = { waveFallbacksEnabled },
+            isSoundCloudWaveEnabled = { waveFallbacksEnabled && settingsManager.isSoundCloudEnabled && waveSoundCloudEnabled },
             traceLogger = ourWaveTraceLogger,
             trackPlayStatsStore = trackPlayStatsStore,
             aiWaveCoordinator = aiWaveCoordinator,
@@ -1505,16 +1516,21 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
         viewModelScope.launch {
             try {
-                val (enabled, savedLimit, scWave) = withContext(DispatcherIO) {
-                    val enabled = loadAppConfig(AppConfigKeys.WAVE_LOOP_PROTECTION) == "true"
-                    val limit = loadAppConfig(AppConfigKeys.WAVE_LOOP_HISTORY_LIMIT)?.toIntOrNull()
-                    val scWave = loadAppConfig(AppConfigKeys.WAVE_SOUNDCLOUD_ENABLED) == "true"
-                    Triple(enabled, limit, scWave)
+                var enabled = false
+                var savedLimit: Int? = null
+                var fallbacksWave = false
+                var scWave = false
+                withContext(DispatcherIO) {
+                    enabled = loadAppConfig(AppConfigKeys.WAVE_LOOP_PROTECTION) == "true"
+                    savedLimit = loadAppConfig(AppConfigKeys.WAVE_LOOP_HISTORY_LIMIT)?.toIntOrNull()
+                    fallbacksWave = loadAppConfig(AppConfigKeys.WAVE_FALLBACKS_ENABLED) == "true"
+                    scWave = loadAppConfig(AppConfigKeys.WAVE_SOUNDCLOUD_ENABLED) == "true"
                 }
                 if (!waveLoopSettingEdited) waveLoopProtectionEnabled = enabled
                 if (!waveLoopLimitEdited && savedLimit != null) {
-                    waveLoopHistoryLimit = savedLimit.coerceIn(RecentPlaybackHistory.MIN_TRACKS, RecentPlaybackHistory.MAX_TRACKS)
+                    waveLoopHistoryLimit = savedLimit!!.coerceIn(RecentPlaybackHistory.MIN_TRACKS, RecentPlaybackHistory.MAX_TRACKS)
                 }
+                if (!waveFallbacksEdited) waveFallbacksEnabled = fallbacksWave
                 if (!waveSoundCloudEdited) waveSoundCloudEnabled = scWave
             } catch (e: CancellationException) {
                 throw e

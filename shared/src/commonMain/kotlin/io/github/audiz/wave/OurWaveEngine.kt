@@ -1081,6 +1081,7 @@ class OurWaveEngine internal constructor(
     private val artistSimilarityStore: ArtistSimilarityStore? = null,
     private val getLocalPlaylists: () -> List<LocalPlaylist> = { emptyList() },
     private val checkYouTubeAvailable: suspend () -> Boolean = { true },
+    private val isFallbackSourcesEnabled: () -> Boolean = { false },
     private val isSoundCloudWaveEnabled: () -> Boolean = { false },
     private val traceLogger: OurWaveTraceLogger? = null,
     private val trackPlayStatsStore: TrackPlayStatsStore? = null,
@@ -1345,6 +1346,7 @@ class OurWaveEngine internal constructor(
             }
         }
 
+        val fallbacksEnabled = isFallbackSourcesEnabled()
         val ytRadioResult = if (checkYouTubeAvailable()) {
             collectYouTubeRadioCandidates(
                 seedTracks = seedTracks,
@@ -1355,7 +1357,14 @@ class OurWaveEngine internal constructor(
                 maxPerArtistPerSeed = if (mode == OurWaveMode.AI_PROMPT) Int.MAX_VALUE else MAX_TRACKS_PER_ARTIST_PER_SEED,
             )
         } else {
-            AppLogger.w(TAG, "YouTube недоступен — пропускаем YouTube Radio и пробуем Deezer")
+            AppLogger.w(
+                TAG,
+                if (fallbacksEnabled) {
+                    "YouTube недоступен — пропускаем YouTube Radio и пробуем резервные источники"
+                } else {
+                    "YouTube недоступен — резервные источники отключены в настройках"
+                },
+            )
             RadioCollectionResult(
                 candidates = emptyList(),
                 resolvedVideoIdsBySeedId = emptyMap(),
@@ -1366,13 +1375,14 @@ class OurWaveEngine internal constructor(
         val baseRadioResult: RadioCollectionResult = if (ytRadioResult.candidates.isNotEmpty()) {
             usingDeezerFallback = false
             val ytOrigins = ytRadioResult.candidates.mapTo(HashSet()) { it.first }
-            val ytUniqueArtists = ytRadioResult.candidates.mapNotNullTo(HashSet()) { (_, track) ->
+            val ytUniqueArtistSet = ytRadioResult.candidates.mapNotNullTo(HashSet()) { (_, track) ->
                 normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty()).takeIf { it.isNotEmpty() }
-            }.size
-            val needsDeezerSupplement = mode != OurWaveMode.AI_PROMPT &&
+            }
+            val ytUniqueArtists = ytUniqueArtistSet.size
+            val needsDiversitySupplement = mode != OurWaveMode.AI_PROMPT &&
                 (ytUniqueArtists < MIN_HEALTHY_YT_UNIQUE_ARTISTS ||
                     (isExploringRotation && seedTracks.size >= 2 && ytOrigins.size < 2))
-            if (needsDeezerSupplement) {
+            if (needsDiversitySupplement && fallbacksEnabled) {
                 val failedYtSeeds = seedTracks.filter { seed ->
                     val vid = ytRadioResult.resolvedVideoIdsBySeedId[seed.id] ?: extractYouTubeVideoId(seed.id)
                     vid == null || "yt:$vid" !in ytOrigins
@@ -1395,10 +1405,25 @@ class OurWaveEngine internal constructor(
                 } else {
                     ytRadioResult
                 }
+            } else if (needsDiversitySupplement) {
+                val ytSupplement = supplementYouTubeDiversity(
+                    seedTracks = seedTracks,
+                    existingArtists = ytUniqueArtistSet,
+                    cooledArtists = effectiveSessionMood.cooledArtists,
+                )
+                if (ytSupplement.isNotEmpty()) {
+                    AppLogger.i(
+                        TAG,
+                        "Дополнили YouTube-пул ($ytUniqueArtists уник. артистов) похожими артистами YouTube (+${ytSupplement.size} кандидатов)",
+                    )
+                    ytRadioResult.copy(candidates = ytRadioResult.candidates + ytSupplement)
+                } else {
+                    ytRadioResult
+                }
             } else {
                 ytRadioResult
             }
-        } else {
+        } else if (fallbacksEnabled) {
             val deezerResult = collectDeezerRadioCandidates(seedTracks)
             if (deezerResult.candidates.isNotEmpty()) {
                 usingDeezerFallback = true
@@ -1408,9 +1433,12 @@ class OurWaveEngine internal constructor(
                 usingDeezerFallback = false
                 ytRadioResult
             }
+        } else {
+            usingDeezerFallback = false
+            ytRadioResult
         }
         val usingSoundCloudFallback: Boolean
-        val radioResult: RadioCollectionResult = if (isSoundCloudWaveEnabled() && baseRadioResult.candidates.isEmpty()) {
+        val radioResult: RadioCollectionResult = if (fallbacksEnabled && isSoundCloudWaveEnabled() && baseRadioResult.candidates.isEmpty()) {
             val scFallback = collectSoundCloudRelatedCandidates(seedTracks, maxSeeds = 2, maxCandidates = 24)
             if (scFallback.candidates.isNotEmpty()) {
                 usingSoundCloudFallback = true
@@ -1424,7 +1452,7 @@ class OurWaveEngine internal constructor(
             usingSoundCloudFallback = false
             baseRadioResult
         }
-        if (radioResult.candidates.isEmpty() && downloaded.isNotEmpty()) {
+        if (radioResult.candidates.isEmpty() && fallbacksEnabled && downloaded.isNotEmpty()) {
             return generateOfflineBatch(
                 downloaded = downloaded,
                 likes = likes,
@@ -1437,6 +1465,33 @@ class OurWaveEngine internal constructor(
                 now = now,
                 isFallback = true,
                 fallbackReason = radioResult.failureReason ?: "YouTube Music и Deezer не вернули рекомендации",
+            )
+        }
+        if (radioResult.candidates.isEmpty() && !fallbacksEnabled && mode != OurWaveMode.AI_PROMPT) {
+            val reason = radioResult.failureReason ?: "YouTube Music не вернул рекомендации"
+            traceLogger?.recordBatch(
+                WaveBatchTrace(
+                    ts = now,
+                    mode = mode.name,
+                    source = WaveEngineSource.OUR_YOUTUBE.name,
+                    isFallback = false,
+                    fallbackReason = reason,
+                    phase = sessionMood.phase.name,
+                    moodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f,
+                    seedTracks = seedTracks.map { formatTraceTrack(it) },
+                    positiveAnchors = sessionMood.positiveAnchors.map { formatTraceTrack(it) },
+                    cooledArtists = sessionMood.cooledArtists.toList(),
+                    lockedGenres = sessionMood.lockedGenres.toList(),
+                    cooledGenres = sessionMood.cooledGenres.toList(),
+                    poolSize = 0,
+                    picked = emptyList(),
+                )
+            )
+            return OurWaveBatchResult(
+                tracks = emptyList(),
+                effectiveSource = WaveEngineSource.OUR_YOUTUBE,
+                isFallback = false,
+                fallbackReason = reason,
             )
         }
         recordRadioSimilarityEdges(seedTracks, radioResult, likes)
@@ -1620,8 +1675,8 @@ class OurWaveEngine internal constructor(
             }
         }
 
-        // Если сеть недоступна — мягко откатываемся на офлайн-треки с диска.
-        if (combinedPool.isEmpty() && downloaded.isNotEmpty()) {
+        // Если сеть недоступна — откатываемся на офлайн-треки с диска только при включённых резервных источниках.
+        if (fallbacksEnabled && combinedPool.isEmpty() && downloaded.isNotEmpty()) {
             for (track in downloaded) {
                 addCandidate(track)
             }
@@ -2104,6 +2159,52 @@ class OurWaveEngine internal constructor(
             raw.isNotEmpty() -> raw
             else -> "YouTube Music недоступен (проверьте сеть или прокси)"
         }
+    }
+
+    private suspend fun supplementYouTubeDiversity(
+        seedTracks: List<FullTrackInfo>,
+        existingArtists: Set<String>,
+        cooledArtists: Set<String>,
+    ): List<Pair<String, FullTrackInfo>> {
+        if (nowMs() < rateLimitedUntilMs) return emptyList()
+        val graph = artistSimilarityStore?.snapshotGraph() ?: return emptyList()
+        if (graph.isEmpty()) return emptyList()
+        val chosenArtists = LinkedHashSet<String>()
+        for (seed in seedTracks) {
+            val seedArtist = seed.artists.firstOrNull()?.name?.trim().orEmpty()
+            if (seedArtist.isEmpty()) continue
+            for (nbr in graph.topSimilarArtists(seedArtist, limit = 6, minWeight = 0.22f)) {
+                val norm = normalizeTrackTastePart(nbr)
+                if (norm.isNotEmpty() && norm !in existingArtists && norm !in cooledArtists) {
+                    chosenArtists.add(nbr)
+                    if (chosenArtists.size >= 3) break
+                }
+            }
+            if (chosenArtists.size >= 3) break
+        }
+        if (chosenArtists.isEmpty()) return emptyList()
+
+        val result = ArrayList<Pair<String, FullTrackInfo>>()
+        var calls = 0
+        for (artist in chosenArtists) {
+            if (calls > 0) delay(INTER_REQUEST_DELAY_MS)
+            calls++
+            val found = try {
+                withContext(DispatcherIO) {
+                    repository.searchYouTubeTracks(artist, limit = 4).map { it.toFullTrackInfo() }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (isRateLimitError(e)) break
+                emptyList()
+            }
+            val originKey = "yt_sim:$artist"
+            for (track in OurWaveRanker.capSameArtistPerSeed(found, maxPerArtist = 2).take(3)) {
+                result.add(originKey to track)
+            }
+        }
+        return result
     }
 
     private suspend fun collectDeezerRadioCandidates(seedTracks: List<FullTrackInfo>): RadioCollectionResult {

@@ -65,6 +65,7 @@ internal enum class SettingsBlock {
     YandexAccount,
     WaveConnection,
     WaveLoopProtection,
+    WaveFallbacks,
     WaveSoundCloud,
     WaveAi,
     Storage,
@@ -101,6 +102,7 @@ internal enum class SettingsBlock {
             YandexAccount -> YandexAccountSettings(state, actions)
             WaveConnection -> WaveConnectionSettings(state, actions)
             WaveLoopProtection -> WaveLoopProtectionSettings(state, actions)
+            WaveFallbacks -> WaveFallbacksSettings(state, actions)
             WaveSoundCloud -> WaveSoundCloudSettings(state, actions)
             WaveAi -> WaveAiSettings(state, actions)
             Storage -> StorageSettings(state, actions)
@@ -126,8 +128,35 @@ internal enum class SettingsBlock {
 }
 
 @Composable
+private fun WaveFallbacksSettings(state: SettingsState, actions: SettingsActions) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Резервные источники (Deezer и фоллбэки)", style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = if (state.waveFallbacksEnabled) {
+                    "При сбое YouTube или слабом ответе радио Наша Волна может добирать треки через Deezer и переключаться на резервные источники."
+                } else {
+                    "Выключено: Наша Волна работает строго через YouTube без добора Deezer и без автоматических фоллбэков."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = state.waveFallbacksEnabled,
+            onCheckedChange = actions.onToggleWaveFallbacks,
+            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+        )
+    }
+}
+
+@Composable
 private fun WaveSoundCloudSettings(state: SettingsState, actions: SettingsActions) {
-    val scAvailable = state.isSoundCloudEnabled
+    val scAvailable = state.waveFallbacksEnabled && state.isSoundCloudEnabled
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -136,10 +165,13 @@ private fun WaveSoundCloudSettings(state: SettingsState, actions: SettingsAction
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("Рекомендации SoundCloud в Нашей Волне", style = MaterialTheme.typography.labelLarge)
             Text(
-                text = if (scAvailable) {
-                    "Подмешивать похожие треки SoundCloud (без 30-сек превью) в «Нашу Волну» и «Открытия» и использовать как резервный источник."
-                } else {
-                    "Сначала включите SoundCloud в разделе «Внешние источники»."
+                text = when {
+                    !state.waveFallbacksEnabled ->
+                        "Доступно только при включённых резервных источниках волны."
+                    !state.isSoundCloudEnabled ->
+                        "Сначала включите SoundCloud в разделе «Внешние источники»."
+                    else ->
+                        "Использовать похожие треки SoundCloud (без 30-сек превью) как резервный источник для «Нашей Волны»."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

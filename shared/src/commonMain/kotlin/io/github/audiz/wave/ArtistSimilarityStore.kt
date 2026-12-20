@@ -121,6 +121,25 @@ class ArtistSimilarityGraph private constructor(
 
     fun isEmpty(): Boolean = artistToId.isEmpty()
 
+    fun topSimilarArtists(artist: String, limit: Int = 5, minWeight: Float = 0.22f): List<String> {
+        if (limit <= 0) return emptyList()
+        val norm = normalizeGraphArtist(artist)
+        if (norm.isEmpty()) return emptyList()
+        val id = artistToId[norm] ?: return emptyList()
+        val ids = neighborIds[id]
+        val weights = neighborWeights[id]
+        val result = ArrayList<String>(minOf(limit, ids.size))
+        for (i in ids.indices) {
+            if (weights[i] < minWeight) break
+            val nbr = idToArtist[ids[i]]
+            if (nbr.isNotEmpty() && nbr != norm) {
+                result.add(nbr)
+                if (result.size >= limit) break
+            }
+        }
+        return result
+    }
+
     fun mergedWith(extraEdges: Map<String, Map<String, Float>>): ArtistSimilarityGraph {
         if (extraEdges.isEmpty()) return this
         val merged = HashMap<String, MutableMap<String, Float>>(idToArtist.size + extraEdges.size)
