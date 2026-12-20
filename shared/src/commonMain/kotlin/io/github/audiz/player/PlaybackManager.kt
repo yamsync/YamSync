@@ -199,12 +199,32 @@ class PlaybackManager(
         playNextTrack(prevId, source = TrackPlaySource.PLAY, crossfadeMs = crossfadeMs)
     }
 
-    // UI уже переключён на новый трек, а его поток не получен: без остановки продолжит звучать предыдущий трек.
-    private fun stopStalePlaybackAfterFailedSwitch() {
+    private fun stopActiveAudioForTrackSwitch() {
+        progressJob?.cancel()
         audioPlayer.stop()
         isPlaying = false
         isPaused = false
-        systemMediaControls.updatePlaybackState(false, false, positionMs)
+        positionMs = 0L
+        currentPlayingFilePath = null
+        currentPlayingSizeBytes = null
+        bitrate = null
+        isCurrentTrackHQ = false
+        systemMediaControls.updatePlaybackState(false, false, 0L)
+    }
+
+    // UI уже переключён на новый трек, а его поток не получен: останавливаем предыдущий и синхронизируем MPRIS.
+    private fun stopStalePlaybackAfterFailedSwitch() {
+        stopActiveAudioForTrackSwitch()
+        systemMediaControls.updateMetadata(
+            title = trackTitle,
+            artist = artistName,
+            album = "",
+            durationMs = durationMs,
+            trackId = trackId,
+            coverUri = coverUri,
+            isLiked = isTrackLiked?.invoke(trackId) == true,
+        )
+        systemMediaControls.updatePlaybackState(false, false, 0L)
     }
 
     private fun skipFailedUpNext(id: String) {
@@ -289,90 +309,105 @@ class PlaybackManager(
         targetDurationMs: Long = 0L,
     ): Pair<String, Long?>? {
         resolvedDeezerIds[deezerTrackId]?.let { return it }
-        val query = listOf(artist.trim(), title.trim()).filter { it.isNotEmpty() }.joinToString(" ")
-        if (query.isBlank()) return null
+        val cleanArtist = artist.trim()
+        val cleanTitle = title.trim()
+        val fullQuery = listOf(cleanArtist, cleanTitle).filter { it.isNotEmpty() }.joinToString(" ")
+        if (fullQuery.isBlank()) return null
+        // В Deezer длинные ремарки в скобках ("(Acoustic; Live at ..., 1999 Remaster)") часто дают 0 результатов в поиске.
+        val simplifiedTitle = stripTrackTitleParentheticals(cleanTitle)
+        val simplifiedQuery = listOf(cleanArtist, simplifiedTitle)
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+            .takeIf { it.isNotBlank() && !it.equals(fullQuery, ignoreCase = true) }
+        val queries = listOfNotNull(fullQuery, simplifiedQuery)
 
         val resolved: Pair<String, Long?>? = withContext(DispatcherIO) {
             if (repository.getAccessToken().isNotBlank()) {
-                val ymTracks = try {
-                    repository.searchInstant(query).items.mapNotNull { it.track }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    emptyList()
-                }
-                val bestYm = selectBestExternalTrackMatch(
-                    candidates = ymTracks,
-                    targetArtist = artist,
-                    targetTitle = title,
-                    targetDurationMs = targetDurationMs,
-                    titleOf = { it.title },
-                    artistsOf = { t -> t.artists.map { it.name } },
-                    durationOf = { it.durationMs },
-                )
-                if (bestYm != null) {
-                    io.github.audiz.util.AppLogger.d(
-                        "PlaybackManager",
-                        "Deezer [$artist — $title] -> Yandex ${bestYm.id} ('${bestYm.title}', ${bestYm.durationMs / 1000}с)",
+                for (query in queries) {
+                    val ymTracks = try {
+                        repository.searchInstant(query).items.mapNotNull { it.track }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                    val bestYm = selectBestExternalTrackMatch(
+                        candidates = ymTracks,
+                        targetArtist = artist,
+                        targetTitle = title,
+                        targetDurationMs = targetDurationMs,
+                        titleOf = { it.title },
+                        artistsOf = { t -> t.artists.map { it.name } },
+                        durationOf = { it.durationMs },
                     )
-                    return@withContext bestYm.id to bestYm.albums.firstOrNull()?.id
+                    if (bestYm != null) {
+                        io.github.audiz.util.AppLogger.d(
+                            "PlaybackManager",
+                            "Deezer [$artist — $title] -> Yandex ${bestYm.id} ('${bestYm.title}', ${bestYm.durationMs / 1000}с)",
+                        )
+                        return@withContext bestYm.id to bestYm.albums.firstOrNull()?.id
+                    }
                 }
             }
 
             if (isSoundCloudEnabled?.invoke() == true) {
-                val scTracks = try {
-                    repository.searchSoundCloudTracks(query, limit = 8)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    emptyList()
-                }
-                val bestSc = selectBestExternalTrackMatch(
-                    candidates = scTracks,
-                    targetArtist = artist,
-                    targetTitle = title,
-                    targetDurationMs = targetDurationMs,
-                    titleOf = { it.title },
-                    artistsOf = { t -> t.artists.map { it.name } },
-                    durationOf = { it.durationMs },
-                )
-                if (bestSc != null) {
-                    io.github.audiz.util.AppLogger.d(
-                        "PlaybackManager",
-                        "Deezer [$artist — $title] -> SoundCloud ${bestSc.id} ('${bestSc.title}', ${bestSc.durationMs / 1000}с)",
+                for (query in queries) {
+                    val scTracks = try {
+                        repository.searchSoundCloudTracks(query, limit = 8)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                    val bestSc = selectBestExternalTrackMatch(
+                        candidates = scTracks,
+                        targetArtist = artist,
+                        targetTitle = title,
+                        targetDurationMs = targetDurationMs,
+                        titleOf = { it.title },
+                        artistsOf = { t -> t.artists.map { it.name } },
+                        durationOf = { it.durationMs },
                     )
-                    return@withContext bestSc.id to null
-                } else if (scTracks.isNotEmpty()) {
-                    io.github.audiz.util.AppLogger.w(
-                        "PlaybackManager",
-                        "SoundCloud не дал подходящего совпадения для [$artist — $title] (${targetDurationMs / 1000}с), лучший кандидат был '${scTracks.first().title}' (${scTracks.first().durationMs / 1000}с)",
-                    )
+                    if (bestSc != null) {
+                        io.github.audiz.util.AppLogger.d(
+                            "PlaybackManager",
+                            "Deezer [$artist — $title] -> SoundCloud ${bestSc.id} ('${bestSc.title}', ${bestSc.durationMs / 1000}с)",
+                        )
+                        return@withContext bestSc.id to null
+                    } else if (scTracks.isNotEmpty()) {
+                        io.github.audiz.util.AppLogger.w(
+                            "PlaybackManager",
+                            "SoundCloud не дал подходящего совпадения для [$artist — $title] (${targetDurationMs / 1000}с), лучший кандидат был '${scTracks.first().title}' (${scTracks.first().durationMs / 1000}с)",
+                        )
+                    }
                 }
             }
 
             if (checkYouTubeAvailable?.invoke() != false) {
-                val ytTracks = try {
-                    repository.searchYouTubeTracks(query, limit = 8)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    emptyList()
-                }
-                val bestYt = selectBestExternalTrackMatch(
-                    candidates = ytTracks,
-                    targetArtist = artist,
-                    targetTitle = title,
-                    targetDurationMs = targetDurationMs,
-                    titleOf = { it.title },
-                    artistsOf = { t -> t.artists.map { it.name } },
-                    durationOf = { it.durationMs },
-                )
-                if (bestYt != null) {
-                    io.github.audiz.util.AppLogger.d(
-                        "PlaybackManager",
-                        "Deezer [$artist — $title] -> YouTube ${bestYt.id} ('${bestYt.title}', ${bestYt.durationMs / 1000}с)",
+                for (query in queries) {
+                    val ytTracks = try {
+                        repository.searchYouTubeTracks(query, limit = 8)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                    val bestYt = selectBestExternalTrackMatch(
+                        candidates = ytTracks,
+                        targetArtist = artist,
+                        targetTitle = title,
+                        targetDurationMs = targetDurationMs,
+                        titleOf = { it.title },
+                        artistsOf = { t -> t.artists.map { it.name } },
+                        durationOf = { it.durationMs },
                     )
-                    return@withContext bestYt.id to null
+                    if (bestYt != null) {
+                        io.github.audiz.util.AppLogger.d(
+                            "PlaybackManager",
+                            "Deezer [$artist — $title] -> YouTube ${bestYt.id} ('${bestYt.title}', ${bestYt.durationMs / 1000}с)",
+                        )
+                        return@withContext bestYt.id to null
+                    }
                 }
             }
             null
@@ -1094,12 +1129,16 @@ class PlaybackManager(
         io.github.audiz.dsp.AudioVisualizer.resetTrackAudibility()
         preloader.keepOnlyFor(targetTrackId)
         setLoadingFor(source)
+        if (effectiveCrossfade <= 0L && (isPlaying || isPaused)) {
+            stopActiveAudioForTrackSwitch()
+        }
 
         var thisJob: Job? = null
         thisJob = scope.launch {
             val musicStoragePath = localTrackResolver.getMusicStoragePath()
             val selectedQuality = getSelectedQuality()
             var isStreamingStarted = false
+            var playerStarted = false
             try {
                 val preloaded = preloadedAudio
                 val existingFilePath = withContext(DispatcherIO) {
@@ -1125,6 +1164,7 @@ class PlaybackManager(
                     durationMs = knownDuration
                     if (knownDuration > 0L) authoritativeDurationMs = knownDuration
                     startPlayerWithNormalization(targetTrackId, effectiveCrossfade) {
+                        playerStarted = true
                         audioPlayer.playFromFile(existingFilePath, effectiveCrossfade)
                     }
                     if (durationMs <= 0L) {
@@ -1188,7 +1228,14 @@ class PlaybackManager(
                     )
                     if (resolved == null) {
                         io.github.audiz.util.AppLogger.w("PlaybackManager", "Не удалось найти поток для Deezer-трека: $cleanArtist — $cleanTitle")
-                        onError("Не удалось найти источник для «$cleanTitle» — проверьте прокси или VPN")
+                        val ytUnavailable = checkYouTubeAvailable?.invoke() == false
+                        onError(
+                            if (ytUnavailable) {
+                                "Не удалось найти источник для «$cleanTitle» — YouTube недоступен, проверьте прокси или VPN"
+                            } else {
+                                "Не удалось найти источник для «$cleanTitle»"
+                            }
+                        )
                         stopStalePlaybackAfterFailedSwitch()
                         skipFailedUpNext(targetTrackId)
                         releasePlaybackWakeLock()
@@ -1216,15 +1263,13 @@ class PlaybackManager(
                             "PlaybackManager",
                             "Остановка воспроизведения [$effectiveTrackId]: YouTube недоступен по результатам проверки"
                         )
-                        audioPlayer.stop()
-                        isPlaying = false
-                        isPaused = false
+                        stopStalePlaybackAfterFailedSwitch()
                         isNextLoading = false
                         isPrevLoading = false
                         isPlayLoading = false
                         releasePlaybackWakeLock()
-                        systemMediaControls.updatePlaybackState(false, false, positionMs)
                         onError("YouTube недоступен — проверьте прокси или VPN в настройках")
+                        skipFailedUpNext(targetTrackId)
                         return@launch
                     }
                 }
@@ -1257,6 +1302,7 @@ class PlaybackManager(
                     println("⚡ [Стриминг] Мгновенный запуск потока через LocalStreamProxy: $streamUrl")
                     isStreamingStarted = true
                     startPlayerWithNormalization(effectiveTrackId, effectiveCrossfade) {
+                        playerStarted = true
                         audioPlayer.playFromUrl(streamUrl, effectiveCrossfade)
                     }
 
@@ -1319,12 +1365,14 @@ class PlaybackManager(
                         r128 = findTrackInfo(effectiveTrackId)?.r128,
                     )
                     startPlayerWithNormalization(effectiveTrackId, effectiveCrossfade, audioData.loudnessDb) {
+                        playerStarted = true
                         audioPlayer.playFromFile(resolvedFile, effectiveCrossfade)
                     }
                 } else {
                     println("💾 Record to disk выключен: воспроизводим трек без сохранения в библиотеку")
                     currentPlayingFilePath = null
                     startPlayerWithNormalization(effectiveTrackId, effectiveCrossfade, audioData.loudnessDb) {
+                        playerStarted = true
                         audioPlayer.playFromBytes(audioData.result, effectiveCrossfade)
                     }
                 }
@@ -1352,6 +1400,9 @@ class PlaybackManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!playerStarted) {
+                    stopStalePlaybackAfterFailedSwitch()
+                }
                 releasePlaybackWakeLock()
                 isNextLoading = false
                 isPrevLoading = false
@@ -1390,6 +1441,7 @@ class PlaybackManager(
             val cleanArtist = targetArtistName.trim()
             val cleanTitle = targetTrackTitle.trim()
             val musicStoragePath = localTrackResolver.getMusicStoragePath()
+            var playerStarted = false
             try {
                 val existingFilePath = localTrackResolver.findLocalTrackFile(
                     trackId = targetTrackId,
@@ -1414,6 +1466,7 @@ class PlaybackManager(
                     currentPlayingSizeBytes = getFileSize(existingFilePath).takeIf { it > 0 }
                     bitrate = DownloadedAudioWriter.bitrateFromSize(currentPlayingSizeBytes, durationMs) ?: 192
                     startPlayerWithNormalization(targetTrackId, 0L) {
+                        playerStarted = true
                         audioPlayer.playFromFile(existingFilePath)
                     }
                     isPlaying = true
@@ -1447,6 +1500,7 @@ class PlaybackManager(
                     )
                     println("⚡ [Стриминг LQ] Запуск потока через LocalStreamProxy: $streamUrl")
                     startPlayerWithNormalization(targetTrackId, 0L) {
+                        playerStarted = true
                         audioPlayer.playFromUrl(streamUrl)
                     }
 
@@ -1503,11 +1557,13 @@ class PlaybackManager(
                         r128 = findTrackInfo(targetTrackId)?.r128,
                     )
                     startPlayerWithNormalization(targetTrackId, 0L, audioData.loudnessDb) {
+                        playerStarted = true
                         audioPlayer.playFromFile(resolvedFile)
                     }
                 } else {
                     currentPlayingFilePath = null
                     startPlayerWithNormalization(targetTrackId, 0L, audioData.loudnessDb) {
+                        playerStarted = true
                         audioPlayer.playFromBytes(audioData.result)
                     }
                 }
@@ -1524,6 +1580,9 @@ class PlaybackManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!playerStarted) {
+                    stopStalePlaybackAfterFailedSwitch()
+                }
                 releasePlaybackWakeLock()
                 isNextLoading = false
                 isPrevLoading = false

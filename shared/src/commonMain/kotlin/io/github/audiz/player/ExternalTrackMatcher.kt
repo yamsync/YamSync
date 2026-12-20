@@ -4,6 +4,10 @@ import kotlin.math.abs
 
 private val MATCH_BRACKETS_REGEX = Regex("""[\(\[\{][^)\]\}]*[\)\]\}]""")
 private val MATCH_NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
+private val MATCH_WS_REGEX = Regex("""\s+""")
+
+internal fun stripTrackTitleParentheticals(title: String): String =
+    title.replace(MATCH_BRACKETS_REGEX, " ").replace(MATCH_WS_REGEX, " ").trim()
 private val MATCH_STOP_WORDS = setOf(
     "the", "a", "an", "and", "of", "in", "on", "to", "for", "with", "feat", "ft", "by",
     "official", "audio", "video", "lyrics", "lyric", "hd", "hq", "4k", "music", "mv",
