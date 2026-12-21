@@ -209,7 +209,8 @@ class PlaybackManager(
         currentPlayingSizeBytes = null
         bitrate = null
         isCurrentTrackHQ = false
-        systemMediaControls.updatePlaybackState(false, false, 0L)
+        // Оставляем состояние PAUSED на время переключения, чтобы не гасить Android foreground service между треками.
+        systemMediaControls.updatePlaybackState(false, true, 0L)
     }
 
     // UI уже переключён на новый трек, а его поток не получен: останавливаем предыдущий и синхронизируем MPRIS.

@@ -203,7 +203,12 @@ actual class AudioPlayer actual constructor() {
         try {
             val context = AppContextHolder.appContext
             val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-            context.registerReceiver(becomingNoisyReceiver, filter)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(becomingNoisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(becomingNoisyReceiver, filter)
+            }
             isNoisyReceiverRegistered = true
         } catch (e: Exception) {
             AppLogger.e("AudioPlayer", "Ошибка регистрации becomingNoisyReceiver: ${e.message}", e)
@@ -864,12 +869,13 @@ actual class AudioPlayer actual constructor() {
 
     private fun setupEqualizer(audioSessionId: Int) {
         releaseEqualizer()
+        if (!EqualizerEngine.state.value.isEnabled) return
         if (audioSessionId <= 0 || audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
 
         try {
             val eq = AndroidEqualizer(0, audioSessionId)
             equalizer = eq
-            applyEqualizerState(EqualizerEngine.state.value)
+            applyEqualizerState(eq, EqualizerEngine.state.value)
             AppLogger.i("AudioPlayer", "Equalizer успешно запущен (session=$audioSessionId, bands=${eq.numberOfBands})")
         } catch (e: Throwable) {
             AppLogger.e("AudioPlayer", "Не удалось запустить Equalizer: ${e.message}", e)
@@ -878,7 +884,19 @@ actual class AudioPlayer actual constructor() {
     }
 
     private fun applyEqualizerState(state: EqualizerEngine.State) {
-        equalizer?.let { applyEqualizerState(it, state) }
+        if (!state.isEnabled) {
+            releaseEqualizer()
+            releaseFadingEqualizer()
+            return
+        }
+        if (equalizer == null) {
+            val sessionId = activePlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+            if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+                setupEqualizer(sessionId)
+            }
+        } else {
+            equalizer?.let { applyEqualizerState(it, state) }
+        }
         fadingEqualizer?.let { applyEqualizerState(it, state) }
     }
 

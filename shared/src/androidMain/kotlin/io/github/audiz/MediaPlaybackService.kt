@@ -84,7 +84,7 @@ class MediaPlaybackService : Service() {
             }
             ACTION_DISLIKE -> MediaPlaybackBridge.onDislike?.invoke()
             ACTION_STOP -> {
-                closeApplication()
+                stopForegroundServiceOnly()
                 return START_NOT_STICKY
             }
         }
@@ -93,13 +93,7 @@ class MediaPlaybackService : Service() {
         return START_STICKY
     }
 
-    private fun closeApplication() {
-        try {
-            MediaPlaybackBridge.onPause?.invoke()
-        } catch (_: Throwable) {}
-        try {
-            MediaPlaybackBridge.closeAppHandler?.invoke()
-        } catch (_: Throwable) {}
+    private fun stopForegroundServiceOnly() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -109,6 +103,16 @@ class MediaPlaybackService : Service() {
             }
             stopSelf()
         } catch (_: Throwable) {}
+    }
+
+    private fun closeApplication() {
+        try {
+            MediaPlaybackBridge.onPause?.invoke()
+        } catch (_: Throwable) {}
+        try {
+            MediaPlaybackBridge.closeAppHandler?.invoke()
+        } catch (_: Throwable) {}
+        stopForegroundServiceOnly()
         try {
             android.os.Process.killProcess(android.os.Process.myPid())
             kotlin.system.exitProcess(0)
@@ -324,11 +328,8 @@ object MediaPlaybackServiceManager {
     }
 
     fun stop(context: Context) {
-        val intent = Intent(context, MediaPlaybackService::class.java).apply {
-            action = MediaPlaybackService.ACTION_STOP
-        }
         try {
-            context.startService(intent)
+            context.stopService(Intent(context, MediaPlaybackService::class.java))
         } catch (e: Exception) {
             AppLogger.e("MediaPlaybackService", "MediaPlaybackServiceManager: Ошибка остановки foreground service: ${e.message}", e)
         }
