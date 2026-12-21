@@ -24,3 +24,7 @@ actual fun saveMusicStoragePath(path: String) {
 actual fun loadMusicStoragePath(): String? {
     return prefs.get(STORAGE_PATH_KEY, null)
 }
+
+internal actual fun shouldUseNonMediaMirror(file: File): Boolean = false
+
+internal actual fun mirrorNonMediaFile(file: File): File? = null

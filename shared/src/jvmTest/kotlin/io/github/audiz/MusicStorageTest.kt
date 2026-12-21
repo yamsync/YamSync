@@ -1,6 +1,7 @@
 package io.github.audiz
 
 import kotlin.test.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.assertEquals
 import java.io.File
@@ -565,6 +566,62 @@ class MusicStorageTest {
                     java.util.prefs.Preferences.userRoot().node("MusicDownloader").flush()
                 } catch (_: Throwable) {}
             }
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testNonMediaMirrorWriteReadListAndDelete() {
+        val tempDir = File.createTempFile("music_mirror_test", "").apply {
+            delete()
+            mkdirs()
+        }
+        try {
+            val publicDir = File(tempDir, "public/playlists")
+            val mirrorRoot = File(tempDir, "mirror")
+            val mirrorFor: (File) -> File = { f ->
+                val rel = f.relativeTo(tempDir).path
+                File(mirrorRoot, rel)
+            }
+
+            // 1. Existing file in public dir is readable even when preferMirror=true
+            val legacyFile = File(publicDir, "liked_tracks.json")
+            publicDir.mkdirs()
+            legacyFile.writeText("""{"legacy":true}""")
+            val resolvedLegacy = resolveReadableNonMediaFile(legacyFile, mirrorFor) { true }
+            assertEquals(legacyFile, resolvedLegacy)
+
+            // 2. Writing when preferMirror=true writes only to mirror, leaving public file untouched
+            val okMirror = writeTextFileAtomicWithMirror(legacyFile.absolutePath, """{"mirrored":true}""", mirrorFor) { true }
+            assertTrue(okMirror)
+            val mirrorFile = mirrorFor(legacyFile)
+            assertTrue(mirrorFile.isFile)
+            assertEquals("""{"mirrored":true}""", mirrorFile.readText())
+            assertEquals("""{"legacy":true}""", legacyFile.readText())
+            assertEquals(mirrorFile, resolveReadableNonMediaFile(legacyFile, mirrorFor) { true })
+
+            // 3. When permission is later granted (preferMirror=false), newer mirror is still read,
+            //    and next write lands in target and cleans up stale mirror
+            mirrorFile.setLastModified(legacyFile.lastModified() + 5_000L)
+            assertEquals(mirrorFile, resolveReadableNonMediaFile(legacyFile, mirrorFor) { false })
+
+            val okDirect = writeTextFileAtomicWithMirror(legacyFile.absolutePath, """{"direct":true}""", mirrorFor) { false }
+            assertTrue(okDirect)
+            assertEquals("""{"direct":true}""", legacyFile.readText())
+            assertFalse(mirrorFile.exists(), "Stale mirror file must be removed after direct write succeeds")
+
+            // 4. listFileNamesWithMirror merges both directories without duplicates
+            val mirrorOnly = File(publicDir, "track_play_stats.json")
+            assertTrue(writeTextFileAtomicWithMirror(mirrorOnly.absolutePath, "{}", mirrorFor) { true })
+            val names = listFileNamesWithMirror(publicDir.absolutePath, mirrorFor).sorted()
+            assertEquals(listOf("liked_tracks.json", "track_play_stats.json"), names)
+
+            // 5. deleteRegularFileWithMirror removes files in mirror and/or target
+            assertTrue(deleteRegularFileWithMirror(mirrorOnly.absolutePath, mirrorFor))
+            assertFalse(mirrorFor(mirrorOnly).exists())
+            assertTrue(deleteRegularFileWithMirror(legacyFile.absolutePath, mirrorFor))
+            assertFalse(legacyFile.exists())
+        } finally {
             tempDir.deleteRecursively()
         }
     }
