@@ -14,34 +14,113 @@ import io.github.audiz.util.AppLogger
 import java.io.File
 import java.io.RandomAccessFile
 
-internal actual fun writeTextFileAtomic(path: String, text: String): Boolean {
-    val target = File(path)
+internal expect fun shouldUseNonMediaMirror(file: File): Boolean
+
+internal expect fun mirrorNonMediaFile(file: File): File?
+
+private fun writeAtomicToFile(target: File, text: String): Boolean {
     target.parentFile?.mkdirs()
     val tmp = File(target.parentFile, ".${target.name}.tmp")
     return try {
         tmp.writeText(text)
         // renameTo атомарен в пределах одного раздела; на Windows он не перезаписывает существующий файл
         tmp.renameTo(target) || (target.delete() && tmp.renameTo(target))
-    } catch (e: Exception) {
-        AppLogger.e("MusicStorage", "Ошибка записи файла $path: ${e.message}", e)
-        false
     } finally {
         if (tmp.exists()) tmp.delete()
     }
 }
 
+internal fun writeTextFileAtomicWithMirror(
+    path: String,
+    text: String,
+    mirrorFor: (File) -> File?,
+    preferMirror: (File) -> Boolean,
+): Boolean {
+    val target = File(path)
+    val mirror = mirrorFor(target)
+    if (mirror != null && preferMirror(target)) {
+        return try {
+            writeAtomicToFile(mirror, text)
+        } catch (e: Exception) {
+            AppLogger.e("MusicStorage", "Ошибка записи файла $path: ${e.message}", e)
+            false
+        }
+    }
+    return try {
+        val ok = writeAtomicToFile(target, text)
+        if (ok && mirror != null && mirror.isFile) {
+            runCatching { mirror.delete() }
+        }
+        ok
+    } catch (e: Exception) {
+        if (mirror != null) {
+            try {
+                if (writeAtomicToFile(mirror, text)) {
+                    return true
+                }
+            } catch (_: Exception) {
+            }
+        }
+        AppLogger.e("MusicStorage", "Ошибка записи файла $path: ${e.message}", e)
+        false
+    }
+}
+
+internal fun resolveReadableNonMediaFile(
+    target: File,
+    mirrorFor: (File) -> File?,
+    preferMirror: (File) -> Boolean,
+): File? {
+    val mirror = mirrorFor(target)
+    val mirrorExists = mirror != null && mirror.isFile
+    val targetExists = target.isFile
+    return when {
+        mirrorExists && targetExists -> {
+            if (preferMirror(target) || mirror.lastModified() >= target.lastModified()) mirror else target
+        }
+        mirrorExists -> mirror
+        targetExists -> target
+        else -> null
+    }
+}
+
+internal fun listFileNamesWithMirror(
+    dirPath: String,
+    mirrorFor: (File) -> File?,
+): List<String> {
+    val dir = File(dirPath)
+    val direct = runCatching { dir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty() }.getOrDefault(emptyList())
+    val mirrorDir = mirrorFor(dir) ?: return direct
+    val mirrored = runCatching { mirrorDir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty() }.getOrDefault(emptyList())
+    if (mirrored.isEmpty()) return direct
+    if (direct.isEmpty()) return mirrored
+    return (mirrored + direct).distinct()
+}
+
+internal fun deleteRegularFileWithMirror(
+    path: String,
+    mirrorFor: (File) -> File?,
+): Boolean {
+    val target = File(path)
+    val mirror = mirrorFor(target)
+    val deletedMirror = mirror != null && mirror.isFile && runCatching { mirror.delete() }.getOrDefault(false)
+    val deletedTarget = target.isFile && runCatching { target.delete() }.getOrDefault(false)
+    return deletedMirror || deletedTarget
+}
+
+internal actual fun writeTextFileAtomic(path: String, text: String): Boolean =
+    writeTextFileAtomicWithMirror(path, text, ::mirrorNonMediaFile, ::shouldUseNonMediaMirror)
+
 internal actual fun fileLastModifiedMs(path: String): Long? {
-    val file = File(path)
-    return if (file.isFile) file.lastModified() else null
+    val file = resolveReadableNonMediaFile(File(path), ::mirrorNonMediaFile, ::shouldUseNonMediaMirror)
+    return file?.lastModified()
 }
 
 internal actual fun listFileNames(dirPath: String): List<String> =
-    File(dirPath).listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
+    listFileNamesWithMirror(dirPath, ::mirrorNonMediaFile)
 
-internal actual fun deleteRegularFile(path: String): Boolean {
-    val file = File(path)
-    return file.isFile && file.delete()
-}
+internal actual fun deleteRegularFile(path: String): Boolean =
+    deleteRegularFileWithMirror(path, ::mirrorNonMediaFile)
 
 internal actual fun localPlaylistsFallbackDir(): String? = null
 
@@ -286,8 +365,8 @@ actual fun isDirectory(path: String): Boolean {
 actual fun readTextFile(path: String): String? {
     if (path.isBlank()) return null
     return try {
-        val f = File(path)
-        if (f.exists() && f.isFile) f.readText() else null
+        val f = resolveReadableNonMediaFile(File(path), ::mirrorNonMediaFile, ::shouldUseNonMediaMirror)
+        f?.readText()
     } catch (e: Exception) {
         println("MusicStorage: Ошибка чтения файла $path: ${e.message}")
         null
@@ -414,27 +493,38 @@ private fun extractAudioDuration(file: File): Long {
 
 actual fun exportPlaylistToM3u8(basePath: String, playlist: LocalPlaylist, tracks: List<FullTrackInfo>): String {
     if (basePath.isBlank()) return ""
-    try {
-        val dir = File(basePath, "playlists")
-        if (!dir.exists()) dir.mkdirs()
-        val safeName = sanitizePlaylistFileName(playlist.title.ifBlank { "Playlist" })
-        val file = File(dir, "$safeName.m3u8")
-        val sb = StringBuilder()
-        sb.append("#EXTM3U\n")
-        sb.append("#PLAYLIST:${playlist.title}\n\n")
+    val safeName = sanitizePlaylistFileName(playlist.title.ifBlank { "Playlist" })
+    val content = buildString {
+        append("#EXTM3U\n")
+        append("#PLAYLIST:${playlist.title}\n\n")
         for (track in tracks) {
             val durationSec = (track.durationMs / 1000L).coerceAtLeast(0L)
             val artist = track.artists.firstOrNull()?.name ?: "Unknown Artist"
-            sb.append("#EXTINF:$durationSec,$artist - ${track.title}\n")
+            append("#EXTINF:$durationSec,$artist - ${track.title}\n")
             val path = track.realId?.ifBlank { track.id.removePrefix("local:") } ?: track.id.removePrefix("local:")
-            sb.append("$path\n")
+            append("$path\n")
         }
-        file.writeText(sb.toString())
-        println("MusicStorage: Экспортирован плейлист M3U8: ${file.absolutePath}")
-        return file.absolutePath
+    }
+    val primary = File(File(basePath, "playlists"), "$safeName.m3u8")
+    return try {
+        primary.parentFile?.mkdirs()
+        primary.writeText(content)
+        println("MusicStorage: Экспортирован плейлист M3U8: ${primary.absolutePath}")
+        primary.absolutePath
     } catch (e: Exception) {
+        val fallbackBase = getDefaultMusicDir()
+        if (fallbackBase.isNotBlank() && fallbackBase != basePath) {
+            try {
+                val fallback = File(File(fallbackBase, "playlists"), "$safeName.m3u8")
+                fallback.parentFile?.mkdirs()
+                fallback.writeText(content)
+                println("MusicStorage: Экспортирован плейлист M3U8 (fallback): ${fallback.absolutePath}")
+                return fallback.absolutePath
+            } catch (_: Exception) {
+            }
+        }
         println("MusicStorage: Ошибка экспорта M3U8: ${e.message}")
-        return ""
+        ""
     }
 }
 
