@@ -547,16 +547,19 @@ class PlaybackManager(
 
         // 📻 Нативный аппаратный тайм-обсервер (надежно срабатывает в фоне / при выключенном экране на iOS)
         audioPlayer.setOnNearEndListener {
-            val totalDur = if (durationMs > 0) durationMs else audioPlayer.getDurationMs()
-            val effectiveCrossfadeMs = effectiveCrossfadeMs(totalDur)
+            // Колбэк приходит с фонового аудиопотока — переводим переход трека и обновление Волны в основной scope.
+            scope.launch {
+                val totalDur = if (durationMs > 0) durationMs else audioPlayer.getDurationMs()
+                val effectiveCrossfadeMs = effectiveCrossfadeMs(totalDur)
 
-            if (!hasTriggeredAutoAdvance && !isSeeking && isPlaying && !isPaused && totalDur > 6000L) {
-                hasTriggeredAutoAdvance = true
-                if (effectiveCrossfadeMs > 0L) {
-                    transitionLead.onTransitionRequested(isNextTrackLocal(), isNextTrackPreloaded())
+                if (!hasTriggeredAutoAdvance && !isSeeking && isPlaying && !isPaused && totalDur > 6000L) {
+                    hasTriggeredAutoAdvance = true
+                    if (effectiveCrossfadeMs > 0L) {
+                        transitionLead.onTransitionRequested(isNextTrackLocal(), isNextTrackPreloaded())
+                    }
+                    println("PlaybackManager: 📻 Аппаратный TimeObserver: автопереход к следующему треку (кроссфейд: ${effectiveCrossfadeMs}мс)")
+                    advanceAfterTrackEnd(crossfadeMs = effectiveCrossfadeMs)
                 }
-                println("PlaybackManager: 📻 Аппаратный TimeObserver: автопереход к следующему треку (кроссфейд: ${effectiveCrossfadeMs}мс)")
-                advanceAfterTrackEnd(crossfadeMs = effectiveCrossfadeMs)
             }
         }
 
