@@ -216,12 +216,47 @@ internal object OurWaveRanker {
         return (cyrillic / total) to (other / total)
     }
 
+    private val KIDS_DEFAULT_RADIO_ARTISTS = listOf(
+        "cocomelon",
+        "pinkfong",
+        "super simple songs",
+        "el payaso plim plim",
+        "little baby bum",
+        "babybus",
+        "chuchu tv",
+        "nunu tv",
+        "liachacha",
+        "blippi",
+        "dave and ava",
+        "nursery rhymes",
+        "baby shark",
+        "синий трактор",
+        "малышарики",
+        "фиксики",
+        "барбоскины",
+        "три кота",
+    )
+
+    internal fun isKidsDefaultRadioTrack(track: FullTrackInfo): Boolean {
+        val haystack = normalizeTrackTastePart(
+            track.artists.joinToString(" ") { it.name } + " " + track.title
+        )
+        return KIDS_DEFAULT_RADIO_ARTISTS.any { it in haystack }
+    }
+
     internal fun filterPoisonedRadioTracks(
         seed: FullTrackInfo?,
         tracks: List<FullTrackInfo>,
         userLikesCyrillicRatio: Float,
     ): List<FullTrackInfo> {
-        if (tracks.isEmpty() || userLikesCyrillicRatio >= 0.20f) return tracks
+        if (tracks.isEmpty()) return tracks
+        // When WEB_REMIX lacks radio data for a videoId, it returns a cold global default mix
+        // containing kids channels (CoComelon, El Payaso Plim Plim, Pinkfong) alongside random spam.
+        val seedIsKids = seed != null && isKidsDefaultRadioTrack(seed)
+        if (!seedIsKids && tracks.any(::isKidsDefaultRadioTrack)) {
+            return emptyList()
+        }
+        if (userLikesCyrillicRatio >= 0.20f) return tracks
         if (seed != null && hasCyrillicText(seed)) return tracks
         var cyrillicCount = 0
         for (t in tracks) {
@@ -758,6 +793,7 @@ internal object OurWaveRanker {
             var bestStrictScore = Float.NEGATIVE_INFINITY
             var bestFallbackIdx = -1
             var bestFallbackScore = Float.NEGATIVE_INFINITY
+            var bestFallbackRawBase = Float.NEGATIVE_INFINITY
             var bestAdjacentFallbackIdx = -1
             var bestAdjacentFallbackScore = Float.NEGATIVE_INFINITY
 
@@ -804,11 +840,18 @@ internal object OurWaveRanker {
                     }
                 } else if (fallbackScore > bestFallbackScore) {
                     bestFallbackScore = fallbackScore
+                    bestFallbackRawBase = effectiveBase
                     bestFallbackIdx = i
                 }
             }
 
+            // Avoid letting weak off-vibe tracks jump ahead of much stronger non-adjacent candidates.
+            val preferStrongFallback = bestStrictIdx >= 0 &&
+                bestFallbackIdx >= 0 &&
+                bestStrictScore < 1.25f &&
+                bestFallbackRawBase >= bestStrictScore + 2.0f
             val chosenIdx = when {
+                preferStrongFallback -> bestFallbackIdx
                 bestStrictIdx >= 0 -> bestStrictIdx
                 bestFallbackIdx >= 0 -> bestFallbackIdx
                 selected.isEmpty() && bestAdjacentFallbackIdx >= 0 -> bestAdjacentFallbackIdx
@@ -967,7 +1010,8 @@ internal object OurWaveRanker {
         val titleNorm = foldFancyLatin(track.title)
         val artistNorm = foldFancyLatin(track.artists.joinToString(" ") { it.name })
         return LOW_QUALITY_TITLE_REGEX.containsMatchIn(titleNorm) ||
-            LOW_QUALITY_ARTIST_REGEX.containsMatchIn(artistNorm)
+            LOW_QUALITY_ARTIST_REGEX.containsMatchIn(artistNorm) ||
+            isKidsDefaultRadioTrack(track)
     }
 
     internal fun isShortNonMusicClip(track: FullTrackInfo): Boolean =

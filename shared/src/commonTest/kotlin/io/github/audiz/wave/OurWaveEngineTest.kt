@@ -944,4 +944,30 @@ class OurWaveEngineTest {
             graph.topSimilarArtists("Late Night Alumni", limit = 5, minWeight = 0.22f),
         )
     }
+
+    @Test
+    fun coldDefaultWebRemixRadioContainingKidsChannelsIsDiscardedEntirely() {
+        val seed = sampleTrack("yt:lifehouse", "Lifehouse", "Smoke & Mirrors")
+        val coldJunkBatch = listOf(
+            sampleTrack("yt:1", "Babyshiesty42", "Psa"),
+            sampleTrack("yt:2", "CoComelon", "The Sneezing Song"),
+            sampleTrack("yt:3", "El Payaso Plim Plim", "Un Arcoíris de Colores"),
+            sampleTrack("yt:4", "YoungBoy Never Broke Again", "Exit"),
+        )
+        assertTrue(
+            OurWaveRanker.filterPoisonedRadioTracks(
+                seed = seed,
+                tracks = coldJunkBatch,
+                userLikesCyrillicRatio = 0.05f,
+            ).isEmpty()
+        )
+        assertTrue(
+            OurWaveRanker.filterPoisonedRadioTracks(
+                seed = seed,
+                tracks = coldJunkBatch,
+                userLikesCyrillicRatio = 0.50f,
+            ).isEmpty()
+        )
+        assertTrue(OurWaveRanker.isLowQualityUpload(sampleTrack("yt:2", "CoComelon", "The Sneezing Song")))
+    }
 }
