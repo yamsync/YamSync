@@ -328,6 +328,51 @@ internal class RecentPlaybackHistory(
         return scores
     }
 
+    fun artistRecentSkipRatios(
+        currentNowMs: Long = nowMs(),
+        fatiguedTrackKeys: Set<String> = emptySet(),
+        windowDays: Long = 14L,
+        minSamples: Int = 4,
+        minSkipRatio: Float = 0.75f,
+    ): Map<String, Float> {
+        val snapshot = synchronized(lock) { plays.toList() }
+        if (snapshot.isEmpty()) return emptyMap()
+        val windowMs = windowDays * 86_400_000L
+        val totals = HashMap<String, Int>()
+        val skips = HashMap<String, Int>()
+        for (entry in snapshot) {
+            if (entry.artist.isBlank()) continue
+            if (entry.playedAt > 0L && currentNowMs > 0L && currentNowMs - entry.playedAt > windowMs) continue
+            val isPositive = entry.completed || (entry.durationMs > 0L && entry.listenedMs >= entry.durationMs * 0.65)
+            val skipCutoffMs = minOf(65_000L, (entry.durationMs * 0.40).toLong().coerceAtLeast(15_000L))
+            val isSkip = !entry.completed &&
+                entry.durationMs > 45_000L &&
+                (
+                    entry.listenedMs in 1L until skipCutoffMs ||
+                        (entry.listenedMs == 0L && entry.playedAt > 0L && currentNowMs - entry.playedAt >= DUPLICATE_WINDOW_MS)
+                    )
+            if (!isPositive && !isSkip) continue
+            if (isSkip && entry.key.isNotBlank() && entry.key in fatiguedTrackKeys) continue
+            val primary = normalizeTrackTastePart(entry.artist.substringBefore(","))
+            if (primary.isBlank()) continue
+            totals[primary] = (totals[primary] ?: 0) + 1
+            if (isSkip) {
+                skips[primary] = (skips[primary] ?: 0) + 1
+            }
+        }
+        if (totals.isEmpty()) return emptyMap()
+        val result = HashMap<String, Float>()
+        for ((artist, total) in totals) {
+            if (total < minSamples) continue
+            val skipCount = skips[artist] ?: 0
+            val ratio = skipCount.toFloat() / total.toFloat()
+            if (ratio >= minSkipRatio) {
+                result[artist] = ratio
+            }
+        }
+        return result
+    }
+
     fun coListenedArtistPairs(maxGapMs: Long = 20 * 60_000L): List<Pair<String, String>> {
         val snapshot = synchronized(lock) { plays.toList() }
         if (snapshot.size < 2) return emptyList()

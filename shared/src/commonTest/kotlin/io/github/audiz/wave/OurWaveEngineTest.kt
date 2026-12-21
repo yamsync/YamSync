@@ -970,4 +970,142 @@ class OurWaveEngineTest {
         )
         assertTrue(OurWaveRanker.isLowQualityUpload(sampleTrack("yt:2", "CoComelon", "The Sneezing Song")))
     }
+
+    @Test
+    fun selectDiverseSeedsAvoidsGraphNeighborsOfCooledArtists() {
+        val now = 1_800_000_000_000L
+        val likes = listOf(
+            LikedTrackEntry(key = "neon::1", artist = "Neon Nox", title = "Turbulence", genre = "disco", year = 2020, likedAt = now),
+            LikedTrackEntry(key = "timecop::1", artist = "Timecop1983", title = "On the Run", genre = "electronics", year = 2018, likedAt = now),
+            LikedTrackEntry(key = "cran::1", artist = "The Cranberries", title = "Dreams", genre = "rock", year = 1993, likedAt = now - 86_400_000L),
+            LikedTrackEntry(key = "dolores::1", artist = "Dolores O'Riordan", title = "Ordinary Day", genre = "rock", year = 2007, likedAt = now - 86_400_000L),
+            LikedTrackEntry(key = "garbage::1", artist = "Garbage", title = "Stupid Girl", genre = "alternative", year = 1995, likedAt = now - 86_400_000L),
+        )
+        val graph = ArtistSimilarityGraph(
+            mapOf(
+                "marvel83'" to mapOf("neon nox" to 0.95f, "timecop1983" to 0.98f),
+                "neon nox" to mapOf("marvel83'" to 0.95f),
+                "timecop1983" to mapOf("marvel83'" to 0.98f),
+            )
+        )
+        val picked = OurWaveRanker.selectDiverseSeeds(
+            likes = likes,
+            historyFallback = emptyList(),
+            maxSeeds = 2,
+            nowMs = now,
+            avoidArtists = setOf("marvel83'"),
+            cooledArtists = setOf("marvel83'"),
+            similarityGraph = graph,
+            preferDistinctGenres = true,
+            random = Random(7),
+        )
+        val pickedArtists = picked.map { it.artists.first().name }.toSet()
+        assertFalse("Neon Nox" in pickedArtists)
+        assertFalse("Timecop1983" in pickedArtists)
+        assertEquals(2, picked.size)
+    }
+
+    @Test
+    fun buildTasteProfileDampensLikedArtistWithHighRecentSkipRate() {
+        val now = 1_800_000_000_000L
+        val likes = (1..6).map { idx ->
+            LikedTrackEntry(key = "marvel::$idx", artist = "Marvel83'", title = "Synth $idx", genre = "electronics", year = 2021, likedAt = now)
+        } + LikedTrackEntry(key = "rox::1", artist = "Roxette", title = "Joyride", genre = "pop", year = 1991, likedAt = now)
+
+        val profile = OurWaveRanker.buildTasteProfile(
+            likes = likes,
+            implicitArtistScores = mapOf("marvel83'" to -2.0f),
+            nowMs = now,
+            recentHighSkipArtists = mapOf("marvel83'" to 0.91f),
+        )
+        val marvelWeight = profile.artistWeights["marvel83'"] ?: 0f
+        val roxetteWeight = profile.artistWeights["roxette"] ?: 0f
+        assertTrue(marvelWeight <= 0.30f, "Expected dampened weight for high-skip liked artist, got $marvelWeight")
+        assertTrue(roxetteWeight > marvelWeight)
+        assertTrue("marvel83'" in profile.highSkipArtists)
+    }
+
+    @Test
+    fun isCompatibleLockedSoftAnchorRejectsUnrelatedSynthwaveForMetalAnchor() {
+        val graph = ArtistSimilarityGraph(
+            mapOf(
+                "nemesea" to mapOf("elysion" to 0.65f),
+                "elysion" to mapOf("nemesea" to 0.65f),
+                "timecop1983" to mapOf("marvel83'" to 0.99f),
+            )
+        )
+        val synthSoft = sampleTrack("yt:tc", "Timecop1983", "The Chase", genre = "electronics", year = 2018)
+        val metalSoft = sampleTrack("yt:el", "Elysion", "Killing My Dreams", genre = "gothicmetal", year = 2014)
+
+        assertFalse(
+            OurWaveRanker.isCompatibleLockedSoftAnchor(
+                candidate = synthSoft,
+                anchorArtists = setOf("nemesea"),
+                anchorGenres = setOf("alternativemetal"),
+                anchorYears = setOf(2013),
+                cooledArtists = emptySet(),
+                cooledGenres = emptySet(),
+                similarityGraph = graph,
+            )
+        )
+        assertTrue(
+            OurWaveRanker.isCompatibleLockedSoftAnchor(
+                candidate = metalSoft,
+                anchorArtists = setOf("nemesea"),
+                anchorGenres = setOf("alternativemetal"),
+                anchorYears = setOf(2013),
+                cooledArtists = emptySet(),
+                cooledGenres = emptySet(),
+                similarityGraph = graph,
+            )
+        )
+    }
+
+    @Test
+    fun rankAndDiversifyHardFiltersCooledArtistsAndSuppressesGraphCooledNeighbors() {
+        val profile = OurWaveTasteProfile(
+            artistWeights = mapOf(
+                "marvel83'" to 10.0f,
+                "timecop1983" to 10.0f,
+                "the cranberries" to 1.5f,
+                "dolores o'riordan" to 1.2f,
+            ),
+            genreWeights = emptyMap(),
+            likedKeys = emptySet(),
+        )
+        val graph = ArtistSimilarityGraph(
+            mapOf(
+                "marvel83'" to mapOf("timecop1983" to 0.98f),
+                "timecop1983" to mapOf("marvel83'" to 0.98f),
+            )
+        )
+        val candidates = listOf(
+            sampleTrack("yt:m1", "Marvel83'", "So This Is For You"),
+            sampleTrack("yt:t1", "Timecop1983", "Cruise"),
+            sampleTrack("yt:c1", "The Cranberries", "Zombie"),
+            sampleTrack("yt:d1", "Dolores O'Riordan", "Ordinary Day"),
+            sampleTrack("yt:g1", "Garbage", "Only Happy When It Rains"),
+            sampleTrack("yt:p1", "Placebo", "Every You Every Me"),
+        )
+        val mood = OurWaveSessionSnapshot(
+            phase = WaveMoodPhase.EXPLORING,
+            cooledArtists = setOf("marvel83'"),
+        )
+        val ranked = OurWaveRanker.rankAndDiversify(
+            candidates = candidates,
+            profile = profile,
+            mode = OurWaveMode.PERSONAL,
+            limit = 5,
+            sessionMood = mood,
+            similarityGraph = graph,
+            random = Random(1),
+        )
+        val artists = ranked.map { it.artists.first().name }
+        assertFalse("Marvel83'" in artists, "Cooled artist must be filtered out when enough alternatives exist")
+        val timecopIdx = artists.indexOf("Timecop1983")
+        val cranberriesIdx = artists.indexOf("The Cranberries")
+        val doloresIdx = artists.indexOf("Dolores O'Riordan")
+        assertTrue(cranberriesIdx in 0 until timecopIdx, "Rock track should rank ahead of graph-cooled synthwave")
+        assertTrue(doloresIdx in 0 until timecopIdx, "Dolores O'Riordan should rank ahead of graph-cooled synthwave")
+    }
 }
