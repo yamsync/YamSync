@@ -45,6 +45,7 @@ import io.github.audiz.wave.ai.PersistedAiWaveContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -1188,37 +1189,49 @@ class WaveManager(
         if (replenishmentJob?.isActive == true) return
         val seeds = currentWaveSeeds
         replenishmentJob = scope.launch {
-            try {
-                val excluded = buildSet {
-                    addAll(waveTracks.map { it.id })
-                    addAll(wavePastTracks.map { it.id })
-                    finishedTrack?.let { add(it.id) }
-                    add(currentPlayingTrack.id)
+            val retryDelaysMs = longArrayOf(5_000L, 15_000L)
+            for (attempt in 0..retryDelaysMs.size) {
+                try {
+                    val excluded = buildSet {
+                        addAll(waveTracks.map { it.id })
+                        addAll(wavePastTracks.map { it.id })
+                        finishedTrack?.let { add(it.id) }
+                        add(currentPlayingTrack.id)
+                    }
+                    val result = engine.generateBatchWithMeta(
+                        seeds = seeds,
+                        anchorTrack = ourWaveAnchorTrack ?: currentPlayingTrack,
+                        excludedIds = excluded,
+                        recentPastTracks = wavePastTracks.toList() + listOfNotNull(finishedTrack, currentPlayingTrack),
+                        sessionMood = ourWaveSessionMood.snapshot(),
+                        batchSize = 14,
+                        aiContext = activeAiWaveContext,
+                        recentOutcomeTimeline = recentAiTimeline.toList(),
+                    )
+                    val batch = result.tracks
+                    if (!isWaveMode || currentWaveSeeds != seeds) return@launch
+                    recordBatchMoodFeedback(result)
+                    if (batch.isNotEmpty()) {
+                        applyOurWaveSourceState(result)
+                        val existing = waveTracks.mapTo(HashSet()) { it.id }
+                        val unique = batch.filter { it.id !in existing }
+                        waveTracks.addAll(unique)
+                        playbackManager?.onQueueUpdated()
+                        return@launch
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLogger.w("WaveManager", "Ошибка фонового пополнения Нашей Волны: ${e.message}")
                 }
-                val result = engine.generateBatchWithMeta(
-                    seeds = seeds,
-                    anchorTrack = ourWaveAnchorTrack ?: currentPlayingTrack,
-                    excludedIds = excluded,
-                    recentPastTracks = wavePastTracks.toList() + listOfNotNull(finishedTrack, currentPlayingTrack),
-                    sessionMood = ourWaveSessionMood.snapshot(),
-                    batchSize = 14,
-                    aiContext = activeAiWaveContext,
-                    recentOutcomeTimeline = recentAiTimeline.toList(),
-                )
-                val batch = result.tracks
+                val remainingAhead = waveTracks.size - (waveCurrentIndex + 1)
+                if (!isWaveMode || currentWaveSeeds != seeds || remainingAhead > 2 || attempt >= retryDelaysMs.size) {
+                    return@launch
+                }
+                val delayMs = retryDelaysMs[attempt]
+                AppLogger.d("WaveManager", "🌊 Волна: повторная попытка фонового пополнения через ${delayMs / 1000}с (осталось треков: $remainingAhead)")
+                delay(delayMs)
                 if (!isWaveMode || currentWaveSeeds != seeds) return@launch
-                recordBatchMoodFeedback(result)
-                if (batch.isNotEmpty()) {
-                    applyOurWaveSourceState(result)
-                    val existing = waveTracks.mapTo(HashSet()) { it.id }
-                    val unique = batch.filter { it.id !in existing }
-                    waveTracks.addAll(unique)
-                    playbackManager?.onQueueUpdated()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                AppLogger.w("WaveManager", "Ошибка фонового пополнения Нашей Волны: ${e.message}")
             }
         }
     }
@@ -1736,6 +1749,15 @@ class WaveManager(
     }
 
     override fun playWaveTrack(index: Int, source: TrackPlaySource, crossfadeMs: Long) {
+        playWaveTrackInternal(index, source, crossfadeMs, triggerReplenish = true)
+    }
+
+    private fun playWaveTrackInternal(
+        index: Int,
+        source: TrackPlaySource,
+        crossfadeMs: Long,
+        triggerReplenish: Boolean,
+    ) {
         if (index < 0 || index >= waveTracks.size) {
             playbackManager?.resetLoadingFlags()
             return
@@ -1749,10 +1771,11 @@ class WaveManager(
         onTrackPlaybackStarted(track)
         AppLogger.d("WaveManager", "🌊 Волна: Воспроизведение трека [$index/${waveTracks.size}]: ${track.title}")
 
-        // 🌊 Превентивная дозагрузка: если впереди осталось <= 4 треков, сразу пополняем очередь в фоне
-        val remainingAhead = waveTracks.size - (index + 1)
-        if (remainingAhead <= 4 && replenishmentJob?.isActive != true) {
-            replenishWaveAhead(null, track)
+        if (triggerReplenish) {
+            val remainingAhead = waveTracks.size - (index + 1)
+            if (remainingAhead <= 4 && replenishmentJob?.isActive != true) {
+                replenishWaveAhead(null, track)
+            }
         }
 
         playbackManager?.playTrack(
@@ -1958,7 +1981,7 @@ class WaveManager(
             }
             waveFutureTracks.clear()
 
-            playWaveTrack(nextIndex, source, crossfadeMs)
+            playWaveTrackInternal(nextIndex, source, crossfadeMs, triggerReplenish = false)
             val nextTrack = waveTracks[waveCurrentIndex]
 
             if (isOurWaveActive) {
@@ -2230,7 +2253,7 @@ class WaveManager(
         val nextIndex = recommendedIndex(waveCurrentIndex + 1, current?.id)
         if (nextIndex != null) {
             AppLogger.d("WaveManager", "🌊 Волна: трек доиграл. Переходим к следующему треку пачки ($nextIndex/${waveTracks.size})")
-            playWaveTrack(nextIndex, TrackPlaySource.PLAY, crossfadeMs)
+            playWaveTrackInternal(nextIndex, TrackPlaySource.PLAY, crossfadeMs, triggerReplenish = false)
             val nextTrack = waveTracks[waveCurrentIndex]
             if (isOurWaveActive && current != null) {
                 val wasPreLocked = preLockedTrackId == current.id
@@ -2343,32 +2366,45 @@ class WaveManager(
 
         val radioSessionId = waveRadioSessionId ?: ynisonWaveSessionId ?: return
         if (replenishmentJob?.isActive == true) return
+        val seeds = currentWaveSeeds
         replenishmentJob = scope.launch {
-            try {
-                val feedbacksToSend = pendingWaveFeedbacks.toList()
-                pendingWaveFeedbacks.clear()
+            val feedbacksToSend = pendingWaveFeedbacks.toList()
+            pendingWaveFeedbacks.clear()
+            val retryDelaysMs = longArrayOf(5_000L, 15_000L)
+            for (attempt in 0..retryDelaysMs.size) {
+                try {
+                    val currentAlbumId = currentPlayingTrack.albums.firstOrNull()?.id ?: 0
+                    val queueTransition = listOf("${currentPlayingTrack.id}:$currentAlbumId")
 
-                val currentAlbumId = currentPlayingTrack.albums.firstOrNull()?.id ?: 0
-                val queueTransition = listOf("${currentPlayingTrack.id}:$currentAlbumId")
+                    AppLogger.d("WaveManager", "🌊 Волна: фоновое пополнение очереди (${feedbacksToSend.size} фидбеков, queue: $queueTransition)...")
+                    val nextResponse = repository.getRotorNextTracks(
+                        radioSessionId = radioSessionId,
+                        feedbacks = feedbacksToSend,
+                        remainingQueue = queueTransition
+                    )
 
-                AppLogger.d("WaveManager", "🌊 Волна: фоновое пополнение очереди (${feedbacksToSend.size} фидбеков, queue: $queueTransition)...")
-                val nextResponse = repository.getRotorNextTracks(
-                    radioSessionId = radioSessionId,
-                    feedbacks = feedbacksToSend,
-                    remainingQueue = queueTransition
-                )
-
-                applyRotorBatch(
-                    response = nextResponse,
-                    replaceQueue = false,
-                    excludedIds = setOfNotNull(finishedTrack?.id, currentPlayingTrack.id),
-                )
-                AppLogger.i("WaveManager", "🌊 Волна: Очередь успешно пополнена! Всего треков: ${waveTracks.size}")
-                playbackManager?.onQueueUpdated()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                AppLogger.e("WaveManager", "Ошибка при фоновом пополнении Волны: ${e.message}", e)
+                    if (!isWaveMode || currentWaveSeeds != seeds) return@launch
+                    val added = applyRotorBatch(
+                        response = nextResponse,
+                        replaceQueue = false,
+                        excludedIds = setOfNotNull(finishedTrack?.id, currentPlayingTrack.id),
+                    )
+                    AppLogger.i("WaveManager", "🌊 Волна: Очередь успешно пополнена! Всего треков: ${waveTracks.size}")
+                    playbackManager?.onQueueUpdated()
+                    if (added.isNotEmpty()) return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLogger.e("WaveManager", "Ошибка при фоновом пополнении Волны: ${e.message}", e)
+                }
+                val remainingAhead = waveTracks.size - (waveCurrentIndex + 1)
+                if (!isWaveMode || currentWaveSeeds != seeds || remainingAhead > 2 || attempt >= retryDelaysMs.size) {
+                    return@launch
+                }
+                val delayMs = retryDelaysMs[attempt]
+                AppLogger.d("WaveManager", "🌊 Волна: повторная попытка фонового пополнения через ${delayMs / 1000}с (осталось треков: $remainingAhead)")
+                delay(delayMs)
+                if (!isWaveMode || currentWaveSeeds != seeds) return@launch
             }
         }
     }
