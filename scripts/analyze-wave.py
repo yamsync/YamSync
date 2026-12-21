@@ -224,11 +224,26 @@ def analyze_graph_health(base_dir: Path) -> None:
     if not sim_path.exists():
         return
     with sim_path.open(encoding="utf-8") as f:
-        edges = json.load(f).get("edges", {})
+        raw = json.load(f)
+    if "packedEdges" in raw and "artists" in raw:
+        artists = raw.get("artists") or []
+        packed = raw.get("packedEdges") or []
+        edges = {}
+        for idx, arr in enumerate(packed):
+            if idx >= len(artists):
+                break
+            nbrs = {}
+            for j in range(0, len(arr) - 1, 2):
+                n_idx = arr[j]
+                if 0 <= n_idx < len(artists):
+                    nbrs[artists[n_idx]] = arr[j + 1]
+            edges[artists[idx]] = nbrs
+    else:
+        edges = raw.get("edges", {})
     missing_rev = sum(1 for a, nbrs in edges.items() for b in nbrs if b not in edges or a not in edges[b])
     total_dir = sum(len(v) for v in edges.values())
     print("\n=== ЗДОРОВЬЕ ГРАФА СХОЖЕСТИ ===")
-    print(f"Узлов: {len(edges)}/1800, направленных рёбер: {total_dir}, однонаправленных: {missing_rev}")
+    print(f"Узлов: {len(edges)}, направленных рёбер: {total_dir}, однонаправленных: {missing_rev}")
     if likes_path.exists():
         with likes_path.open(encoding="utf-8") as f:
             likes = json.load(f).get("entries", [])

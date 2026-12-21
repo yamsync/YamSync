@@ -1441,6 +1441,33 @@ class WaveManager(
         }
     }
 
+    private fun pruneRejectedTracksFromTail(dropRejectedSeeds: Boolean) {
+        val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
+        if (start >= waveTracks.size) return
+        val snap = ourWaveSessionMood.snapshot()
+        val cooledArtists = snap.cooledArtists
+        val rejectedSeeds = if (dropRejectedSeeds) snap.rejectedSeedIds else emptySet()
+        if (cooledArtists.isEmpty() && rejectedSeeds.isEmpty()) return
+        var removed = 0
+        for (i in waveTracks.lastIndex downTo start) {
+            val candidate = waveTracks[i]
+            val primaryArtist = candidate.artists.firstOrNull()?.name
+                ?.let { io.github.audiz.likes.normalizeTrackTastePart(it) }
+                .orEmpty()
+            val isCooledArtist = primaryArtist.isNotEmpty() && primaryArtist in cooledArtists
+            val isRejectedSeed = rejectedSeeds.isNotEmpty() &&
+                ourWaveSessionMood.originSeedFor(candidate.id)?.let { it in rejectedSeeds } == true
+            if (isCooledArtist || isRejectedSeed) {
+                waveTracks.removeAt(i)
+                removed++
+            }
+        }
+        if (removed > 0) {
+            playbackManager?.onQueueUpdated()
+            AppLogger.d("WaveManager", "🌊 Наша Волна: из хвоста убрано $removed отклонённых треков")
+        }
+    }
+
     private fun appendAiTimeline(track: FullTrackInfo, verdict: AiTimelineVerdict) {
         val artist = track.artists.joinToString(", ") { it.name }.trim()
         recentAiTimeline.addLast(
@@ -1967,11 +1994,26 @@ class WaveManager(
             return
         }
 
-        val nextIndex = recommendedIndex(waveCurrentIndex + 1, currentWaveTrack?.id)
-        if (nextIndex != null) {
+        if (isOurWaveActive) {
             val oldTrack = currentWaveTrack
             val oldListenedMs = playbackManager?.currentTrackListenedMs() ?: 0L
             val oldDurationMs = oldTrack?.durationMs?.takeIf { it > 0L } ?: (playbackManager?.durationMs ?: 0L)
+            val wasPreLocked = oldTrack != null && preLockedTrackId == oldTrack.id
+            preLockedTrackId = null
+            val moodAction = if (oldTrack != null && !wasPreLocked) {
+                evaluateOurWaveOutcome(
+                    track = oldTrack,
+                    listenedMs = oldListenedMs,
+                    durationMs = oldDurationMs,
+                    completed = false,
+                )
+            } else {
+                SessionMoodAction()
+            }
+            moodAction.dropOriginSeedId?.let(::dropOriginSeedFromTail)
+            if (moodAction.triggeredSkipStreak > 0 || moodAction.shouldRebuildTail) {
+                pruneRejectedTracksFromTail(dropRejectedSeeds = moodAction.shouldRebuildTail)
+            }
 
             if (oldTrack != null && wavePastTracks.lastOrNull()?.id != oldTrack.id) {
                 wavePastTracks.add(oldTrack)
@@ -1981,23 +2023,10 @@ class WaveManager(
             }
             waveFutureTracks.clear()
 
-            playWaveTrackInternal(nextIndex, source, crossfadeMs, triggerReplenish = false)
-            val nextTrack = waveTracks[waveCurrentIndex]
-
-            if (isOurWaveActive) {
-                val wasPreLocked = oldTrack != null && preLockedTrackId == oldTrack.id
-                preLockedTrackId = null
-                val moodAction = if (oldTrack != null && !wasPreLocked) {
-                    evaluateOurWaveOutcome(
-                        track = oldTrack,
-                        listenedMs = oldListenedMs,
-                        durationMs = oldDurationMs,
-                        completed = false,
-                    )
-                } else {
-                    SessionMoodAction()
-                }
-                moodAction.dropOriginSeedId?.let(::dropOriginSeedFromTail)
+            val nextIndex = recommendedIndex(waveCurrentIndex + 1, oldTrack?.id)
+            if (nextIndex != null) {
+                playWaveTrackInternal(nextIndex, source, crossfadeMs, triggerReplenish = false)
+                val nextTrack = waveTracks[waveCurrentIndex]
                 val shouldRecoverYouTube = isWaveFallback &&
                     OurWaveSeeds.modeForSeeds(currentWaveSeeds) != OurWaveMode.OFFLINE &&
                     canReprobeYouTubeNow?.invoke() == true
@@ -2028,8 +2057,26 @@ class WaveManager(
                         replenishOurWaveAhead(oldTrack, nextTrack)
                     }
                 }
-                return
+            } else {
+                loadNextOurWaveBatch(oldTrack, crossfadeMs = crossfadeMs, source = source)
             }
+            return
+        }
+
+        val nextIndex = recommendedIndex(waveCurrentIndex + 1, currentWaveTrack?.id)
+        if (nextIndex != null) {
+            val oldTrack = currentWaveTrack
+
+            if (oldTrack != null && wavePastTracks.lastOrNull()?.id != oldTrack.id) {
+                wavePastTracks.add(oldTrack)
+                if (wavePastTracks.size > MAX_WAVE_PAST_TRACKS) {
+                    wavePastTracks.removeAt(0)
+                }
+            }
+            waveFutureTracks.clear()
+
+            playWaveTrackInternal(nextIndex, source, crossfadeMs, triggerReplenish = false)
+            val nextTrack = waveTracks[waveCurrentIndex]
 
         val radioSessionId = waveRadioSessionId ?: ynisonWaveSessionId
             val batchId = waveBatchId
@@ -2105,19 +2152,6 @@ class WaveManager(
                     AppLogger.e("WaveManager", "Ошибка обновления очереди после skip: ${e.message}", e)
                 }
             }
-            return
-        }
-
-        if (isOurWaveActive) {
-            val current = currentWaveTrack
-            if (current != null && wavePastTracks.lastOrNull()?.id != current.id) {
-                wavePastTracks.add(current)
-                if (wavePastTracks.size > MAX_WAVE_PAST_TRACKS) {
-                    wavePastTracks.removeAt(0)
-                }
-            }
-            waveFutureTracks.clear()
-            loadNextOurWaveBatch(current, crossfadeMs = crossfadeMs, source = source)
             return
         }
 
