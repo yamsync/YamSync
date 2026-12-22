@@ -77,23 +77,23 @@ class PlaybackManager(
     private var savedAtListenedThresholdTrackId: String? = null
     private var wavePreLockNotifiedTrackId: String? = null
 
+    private fun pendingActiveTickMs(): Long =
+        if (isPlaying && !isPaused && lastListenTickMs > 0L) {
+            (currentTimeMillis() - lastListenTickMs).coerceIn(0L, 2_000L)
+        } else {
+            0L
+        }
+
     fun currentTrackListenedMs(): Long {
         if (confirmedPlayTrackId == null) return positionMs
-        if (confirmedListenedMs > 0L) return confirmedListenedMs
-        return if (confirmedPlayStartedAtMs > 0L) {
-            (currentTimeMillis() - confirmedPlayStartedAtMs).coerceAtLeast(0L)
-        } else {
-            positionMs
-        }
+        return confirmedListenedMs + pendingActiveTickMs()
     }
 
     private fun flushPlaybackOutcome(completed: Boolean) {
         val finishedId = confirmedPlayTrackId ?: return
         confirmedPlayTrackId = null
-        val fallbackElapsed = if (confirmedPlayStartedAtMs > 0L) {
-            (currentTimeMillis() - confirmedPlayStartedAtMs).coerceAtLeast(1L)
-        } else 0L
-        val listened = if (confirmedListenedMs > 0L) confirmedListenedMs else fallbackElapsed
+        val accumulated = confirmedListenedMs + pendingActiveTickMs()
+        val listened = if (accumulated == 0L && !completed && confirmedPlayStartedAtMs > 0L) 1L else accumulated
         val total = if (confirmedPlayDurationMs > 0L) confirmedPlayDurationMs else durationMs
         confirmedListenedMs = 0L
         confirmedPlayStartedAtMs = 0L
