@@ -110,7 +110,11 @@ fun App() {
         updateManager.checkForUpdates()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        searchViewModel.setAppForeground(true)
         supportScope.launch { updateManager.checkForUpdates() }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        searchViewModel.setAppForeground(false)
     }
 
     LaunchedEffect(Unit) {

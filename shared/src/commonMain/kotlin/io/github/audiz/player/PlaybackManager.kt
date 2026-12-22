@@ -57,6 +57,7 @@ class PlaybackManager(
     private val onTrackMetadataChanged: ((FullTrackInfo) -> Unit)? = null,
     private val onPlaybackConfirmed: ((String) -> Unit)? = null,
     private val onPlaybackOutcome: ((trackId: String, listenedMs: Long, durationMs: Long, completed: Boolean) -> Unit)? = null,
+    private val onPlaybackOutcomeDetails: ((PlaybackOutcomeDetails) -> Unit)? = null,
 ) {
     private data class StreamInitFailure(
         val trackId: String,
@@ -69,13 +70,22 @@ class PlaybackManager(
     private var lastStreamWarningTrackId: String? = null
     private var lastStreamWarningAt: TimeMark? = null
     @Volatile private var lastStreamInitFailure: StreamInitFailure? = null
+    @Volatile private var appInForeground: Boolean = true
     private var confirmedPlayTrackId: String? = null
     private var confirmedListenedMs: Long = 0L
     private var confirmedPlayStartedAtMs: Long = 0L
     private var lastListenTickMs: Long = 0L
     private var confirmedPlayDurationMs: Long = 0L
+    private var confirmedSeekBackCount: Int = 0
+    private var confirmedSeekForwardCount: Int = 0
+    private var confirmedReplayCount: Int = 0
+    private var lastFlushedOutcome: PlaybackOutcomeDetails? = null
     private var savedAtListenedThresholdTrackId: String? = null
     private var wavePreLockNotifiedTrackId: String? = null
+
+    fun setAppForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+    }
 
     private fun pendingActiveTickMs(): Long =
         if (isPlaying && !isPaused && lastListenTickMs > 0L) {
@@ -89,17 +99,49 @@ class PlaybackManager(
         return confirmedListenedMs + pendingActiveTickMs()
     }
 
-    private fun flushPlaybackOutcome(completed: Boolean) {
+    fun currentTrackInteractionSnapshot(): PlaybackInteractionSnapshot = PlaybackInteractionSnapshot(
+        trackId = confirmedPlayTrackId ?: trackId,
+        listenedMs = currentTrackListenedMs(),
+        durationMs = if (confirmedPlayDurationMs > 0L) confirmedPlayDurationMs else durationMs,
+        seekBackCount = confirmedSeekBackCount,
+        seekForwardCount = confirmedSeekForwardCount,
+        replayCount = confirmedReplayCount,
+        isForeground = appInForeground,
+    )
+
+    fun lastFlushedOutcomeFor(targetTrackId: String?): PlaybackOutcomeDetails? {
+        if (targetTrackId.isNullOrBlank()) return null
+        val flushed = lastFlushedOutcome ?: return null
+        return flushed.takeIf { PlaybackQueueManager.isSameTrackId(it.trackId, targetTrackId) }
+    }
+
+    private fun flushPlaybackOutcome(completed: Boolean, endReason: PlaybackEndReason) {
         val finishedId = confirmedPlayTrackId ?: return
         confirmedPlayTrackId = null
         val accumulated = confirmedListenedMs + pendingActiveTickMs()
         val listened = if (accumulated == 0L && !completed && confirmedPlayStartedAtMs > 0L) 1L else accumulated
         val total = if (confirmedPlayDurationMs > 0L) confirmedPlayDurationMs else durationMs
+        val details = PlaybackOutcomeDetails(
+            trackId = finishedId,
+            listenedMs = listened,
+            durationMs = total,
+            completed = completed,
+            endReason = endReason,
+            seekBackCount = confirmedSeekBackCount,
+            seekForwardCount = confirmedSeekForwardCount,
+            replayCount = confirmedReplayCount,
+            isForeground = appInForeground,
+        )
         confirmedListenedMs = 0L
         confirmedPlayStartedAtMs = 0L
         lastListenTickMs = 0L
         confirmedPlayDurationMs = 0L
-        onPlaybackOutcome?.invoke(finishedId, listened, total, completed)
+        confirmedSeekBackCount = 0
+        confirmedSeekForwardCount = 0
+        confirmedReplayCount = 0
+        lastFlushedOutcome = details
+        onPlaybackOutcome?.invoke(finishedId, listened, total, details.isValidCompletion)
+        onPlaybackOutcomeDetails?.invoke(details)
     }
 
     val upNextQueue = UpNextQueue()
@@ -182,7 +224,10 @@ class PlaybackManager(
      */
     internal fun advanceAfterTrackEnd(prevId: String? = trackId, crossfadeMs: Long, finished: Boolean = true) {
         if (prevId != null && prevId == confirmedPlayTrackId) {
-            flushPlaybackOutcome(completed = finished)
+            flushPlaybackOutcome(
+                completed = finished,
+                endReason = if (finished) PlaybackEndReason.NATURAL_END else PlaybackEndReason.STREAM_ERROR,
+            )
         }
         val bridge = waveBridge
         if (bridge?.isWaveMode == true && !navigator.hasUpNextTransition) {
@@ -297,6 +342,9 @@ class PlaybackManager(
     companion object {
         const val PREV_RESTART_THRESHOLD_MS = 5000L // 5 секунд: если трек играет дольше, ⏮ начинает его сначала
         const val PREV_DOUBLE_CLICK_WINDOW_MS = 2000L // 2 секунды: окно для повторного нажатия ⏮ для перехода на предыдущий
+        private const val SEEK_SIGNAL_MIN_DELTA_MS = 2_000L
+        private const val REPLAY_SEEK_TARGET_MAX_MS = 5_000L
+        private const val REPLAY_SEEK_MIN_ORIGIN_MS = 30_000L
     }
 
     val audioPlayer = AudioPlayer()
@@ -571,11 +619,17 @@ class PlaybackManager(
                     val isNewTrackStart = confirmedPlayTrackId != startedId
                     if (isNewTrackStart) {
                         if (confirmedPlayTrackId != null) {
-                            flushPlaybackOutcome(completed = false)
+                            flushPlaybackOutcome(
+                                completed = false,
+                                endReason = if (wasInterruptedBySystem) PlaybackEndReason.FOCUS_LOSS else PlaybackEndReason.USER_PICKED_OTHER,
+                            )
                         }
                         val now = currentTimeMillis()
                         confirmedPlayTrackId = startedId
                         confirmedListenedMs = 0L
+                        confirmedSeekBackCount = 0
+                        confirmedSeekForwardCount = 0
+                        confirmedReplayCount = 0
                         savedAtListenedThresholdTrackId = null
                         wavePreLockNotifiedTrackId = null
                         confirmedPlayStartedAtMs = now
@@ -907,10 +961,11 @@ class PlaybackManager(
     }
 
     fun stopPlayback() {
+        val endReason = if (wasInterruptedBySystem) PlaybackEndReason.FOCUS_LOSS else PlaybackEndReason.STOPPED_OR_CLOSED
         wasInterruptedBySystem = false
         hasTriggeredAutoAdvance = false
         lastPrevClickTimestamp = 0L
-        flushPlaybackOutcome(completed = false)
+        flushPlaybackOutcome(completed = false, endReason = endReason)
         playTrackJob?.cancel()
         playTrackJob = null
         errorHandlingJob?.cancel()
@@ -942,6 +997,20 @@ class PlaybackManager(
 
     fun seekTo(position: Long) {
         val safePos = position.coerceAtLeast(0L)
+        val prevPos = positionMs
+        if (confirmedPlayTrackId != null && confirmedPlayTrackId == trackId) {
+            when {
+                safePos < prevPos - SEEK_SIGNAL_MIN_DELTA_MS -> {
+                    confirmedSeekBackCount++
+                    if (safePos <= REPLAY_SEEK_TARGET_MAX_MS && prevPos >= REPLAY_SEEK_MIN_ORIGIN_MS) {
+                        confirmedReplayCount++
+                    }
+                }
+                safePos > prevPos + SEEK_SIGNAL_MIN_DELTA_MS -> {
+                    confirmedSeekForwardCount++
+                }
+            }
+        }
         lastSeekTimestamp = currentTimeMillis()
         isSeeking = true
         hasTriggeredAutoAdvance = false
@@ -1081,7 +1150,15 @@ class PlaybackManager(
         queueSelection: Boolean = false
     ) {
         if (confirmedPlayTrackId != null && confirmedPlayTrackId != targetTrackId) {
-            flushPlaybackOutcome(completed = false)
+            val endReason = when {
+                wasInterruptedBySystem -> PlaybackEndReason.FOCUS_LOSS
+                isManualSelection -> PlaybackEndReason.USER_PICKED_OTHER
+                source == TrackPlaySource.NEXT || source == TrackPlaySource.PREV || isWave -> PlaybackEndReason.USER_SKIP
+                else -> PlaybackEndReason.USER_PICKED_OTHER
+            }
+            flushPlaybackOutcome(completed = false, endReason = endReason)
+        } else if (confirmedPlayTrackId != null && confirmedPlayTrackId == targetTrackId && currentTrackListenedMs() >= 15_000L) {
+            confirmedReplayCount++
         }
         if (isManualSelection) clearUpNextForSelection()
         restoringUpNext = false
@@ -1894,6 +1971,9 @@ class PlaybackManager(
             isYouTubeBotCheckText(initFailure?.errorMessage) -> YOUTUBE_BOT_CHECK_ERROR_MESSAGE
             looksLikeNetworkText(errorMsg) || looksLikeNetworkText(initFailure?.errorMessage) -> NETWORK_ERROR_MESSAGE
             else -> "Ошибка воспроизведения: $errorMsg"
+        }
+        if (currentId != null && currentId == confirmedPlayTrackId) {
+            flushPlaybackOutcome(completed = false, endReason = PlaybackEndReason.STREAM_ERROR)
         }
         io.github.audiz.util.AppLogger.e("PlaybackManager", fullError)
         onError(fullError)

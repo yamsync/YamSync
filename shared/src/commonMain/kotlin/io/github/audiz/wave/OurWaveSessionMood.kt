@@ -3,6 +3,7 @@ package io.github.audiz.wave
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.player.isValidTrackCompletion
 import io.github.audiz.synchronized
 import kotlin.math.abs
 
@@ -46,9 +47,12 @@ fun classifyTrackListen(
     durationMs: Long,
     completed: Boolean,
     liked: Boolean = false,
+    seekForwardCount: Int = 0,
 ): TrackListenVerdict {
-    if (liked || completed) return TrackListenVerdict.POSITIVE_VIBE
     val safeListened = listenedMs.coerceAtLeast(0L)
+    if (liked || isValidTrackCompletion(safeListened, durationMs, completed, seekForwardCount)) {
+        return TrackListenVerdict.POSITIVE_VIBE
+    }
     if (durationMs > 0L) {
         val ratio = safeListened.toDouble() / durationMs.toDouble()
         if (ratio >= 0.65) return TrackListenVerdict.POSITIVE_VIBE
@@ -203,11 +207,13 @@ internal class OurWaveSessionMood {
         listenedMs: Long,
         durationMs: Long,
         completed: Boolean,
+        seekForwardCount: Int = 0,
     ): SessionMoodAction = synchronized(lock) {
         val verdict = classifyTrackListen(
             listenedMs = listenedMs,
             durationMs = durationMs,
             completed = completed,
+            seekForwardCount = seekForwardCount,
         )
         when (verdict) {
             TrackListenVerdict.POSITIVE_VIBE -> {

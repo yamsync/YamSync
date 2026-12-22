@@ -1190,9 +1190,21 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 latestHistoryCoverUri = resolvedCover
             }
         },
-        onPlaybackOutcome = { trackId, listenedMs, durationMs, completed ->
-            recentPlaybackHistory.recordOutcome(trackId, listenedMs, durationMs, completed)
-            trackPlayStatsStore.recordOutcome(trackId, listenedMs, durationMs, completed)
+        onPlaybackOutcomeDetails = { details ->
+            recentPlaybackHistory.recordOutcome(
+                trackId = details.trackId,
+                listenedMs = details.listenedMs,
+                durationMs = details.durationMs,
+                completed = details.isValidCompletion,
+            )
+            trackPlayStatsStore.recordOutcome(
+                trackId = details.trackId,
+                listenedMs = details.listenedMs,
+                durationMs = details.durationMs,
+                completed = details.completed,
+                endReason = details.endReason,
+                seekForwardCount = details.seekForwardCount,
+            )
             recentPlaybackHistory.latestCoverUri(onlyMeaningfulListens = true)?.let {
                 latestHistoryCoverUri = it
             }
@@ -2574,6 +2586,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun stopPlayback() = playbackManager.stopPlayback()
 
     fun seekPlayer(positionMs: Long) = playbackManager.seekTo(positionMs)
+
+    fun setAppForeground(inForeground: Boolean) = playbackManager.setAppForeground(inForeground)
 
     val upNextState get() = playbackManager.upNextQueue.state
     val upNextContinuationTitle get() = if (isWaveMode) {

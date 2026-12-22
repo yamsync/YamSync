@@ -23,6 +23,8 @@ import io.github.audiz.loadWaveCatalogCache
 import io.github.audiz.models.LastPlaybackSession
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.player.PlaybackEndReason
+import io.github.audiz.player.PlaybackInteractionSnapshot
 import io.github.audiz.player.PlaybackManager
 import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.player.WavePlaybackBridge
@@ -1258,11 +1260,17 @@ class WaveManager(
         if (preLockedTrackId == current.id) return
         if (ourWaveSessionMood.phase != WaveMoodPhase.EXPLORING) return
         preLockedTrackId = current.id
+        val interaction = playbackManager?.currentTrackInteractionSnapshot()
         val moodAction = evaluateOurWaveOutcome(
             track = current,
             listenedMs = listenedMs,
             durationMs = durationMs,
             completed = false,
+            endReason = PlaybackEndReason.NATURAL_END,
+            seekBackCount = interaction?.seekBackCount ?: 0,
+            seekForwardCount = interaction?.seekForwardCount ?: 0,
+            replayCount = interaction?.replayCount ?: 0,
+            isForeground = interaction?.isForeground ?: true,
         )
         if (moodAction.shouldRebuildTail) {
             rebuildOurWaveTail(
@@ -1496,13 +1504,19 @@ class WaveManager(
             markTrackReinforcedOnceInSession(track)
         }
         val action = ourWaveSessionMood.onTrackLiked(track)
+        val interaction = playbackManager?.currentTrackInteractionSnapshot()
         recordOurWaveOutcomeTrace(
             track = track,
-            listenedMs = playbackManager?.currentTrackListenedMs() ?: 0L,
+            listenedMs = interaction?.listenedMs ?: 0L,
             durationMs = track.durationMs,
             completed = false,
             liked = true,
             verdict = "LIKED",
+            endReason = "LIKED",
+            isForeground = interaction?.isForeground ?: true,
+            seekBackCount = interaction?.seekBackCount ?: 0,
+            seekForwardCount = interaction?.seekForwardCount ?: 0,
+            replayCount = interaction?.replayCount ?: 0,
             phaseBefore = phaseBefore,
             confBefore = confBefore,
             action = action,
@@ -1550,11 +1564,43 @@ class WaveManager(
         listenedMs: Long,
         durationMs: Long,
         completed: Boolean,
+        endReason: PlaybackEndReason = if (completed) PlaybackEndReason.NATURAL_END else PlaybackEndReason.USER_SKIP,
+        seekBackCount: Int = 0,
+        seekForwardCount: Int = 0,
+        replayCount: Int = 0,
+        isForeground: Boolean = true,
     ): SessionMoodAction {
         val snapBefore = ourWaveSessionMood.snapshot()
         val phaseBefore = snapBefore.phase
         val confBefore = snapBefore.moodConfidence
-        val verdict = classifyTrackListen(listenedMs = listenedMs, durationMs = durationMs, completed = completed)
+        if (endReason == PlaybackEndReason.STREAM_ERROR ||
+            endReason == PlaybackEndReason.STOPPED_OR_CLOSED ||
+            endReason == PlaybackEndReason.FOCUS_LOSS
+        ) {
+            recordOurWaveOutcomeTrace(
+                track = track,
+                listenedMs = listenedMs,
+                durationMs = durationMs,
+                completed = false,
+                liked = false,
+                verdict = "IGNORED",
+                endReason = endReason.name,
+                isForeground = isForeground,
+                seekBackCount = seekBackCount,
+                seekForwardCount = seekForwardCount,
+                replayCount = replayCount,
+                phaseBefore = phaseBefore,
+                confBefore = confBefore,
+                action = SessionMoodAction(),
+            )
+            return SessionMoodAction()
+        }
+        val verdict = classifyTrackListen(
+            listenedMs = listenedMs,
+            durationMs = durationMs,
+            completed = completed,
+            seekForwardCount = seekForwardCount,
+        )
         appendAiTimeline(
             track = track,
             verdict = when (verdict) {
@@ -1585,6 +1631,7 @@ class WaveManager(
             listenedMs = listenedMs,
             durationMs = durationMs,
             completed = completed,
+            seekForwardCount = seekForwardCount,
         )
         recordOurWaveOutcomeTrace(
             track = track,
@@ -1593,6 +1640,11 @@ class WaveManager(
             completed = completed,
             liked = false,
             verdict = verdict.name,
+            endReason = endReason.name,
+            isForeground = isForeground,
+            seekBackCount = seekBackCount,
+            seekForwardCount = seekForwardCount,
+            replayCount = replayCount,
             phaseBefore = phaseBefore,
             confBefore = confBefore,
             action = action,
@@ -1607,6 +1659,11 @@ class WaveManager(
         completed: Boolean,
         liked: Boolean,
         verdict: String,
+        endReason: String = "",
+        isForeground: Boolean = true,
+        seekBackCount: Int = 0,
+        seekForwardCount: Int = 0,
+        replayCount: Int = 0,
         phaseBefore: WaveMoodPhase,
         confBefore: Float,
         action: SessionMoodAction,
@@ -1630,6 +1687,11 @@ class WaveManager(
                 completed = completed,
                 liked = liked,
                 verdict = verdict,
+                endReason = endReason,
+                isForeground = isForeground,
+                seekBack = seekBackCount,
+                seekForward = seekForwardCount,
+                replays = replayCount,
                 phaseBefore = phaseBefore.name,
                 phaseAfter = snap.phase.name,
                 confidenceBefore = kotlin.math.round(confBefore * 100f) / 100f,
@@ -1996,8 +2058,13 @@ class WaveManager(
 
         if (isOurWaveActive) {
             val oldTrack = currentWaveTrack
-            val oldListenedMs = playbackManager?.currentTrackListenedMs() ?: 0L
-            val oldDurationMs = oldTrack?.durationMs?.takeIf { it > 0L } ?: (playbackManager?.durationMs ?: 0L)
+            val flushedStreamError = oldTrack?.let { playbackManager?.lastFlushedOutcomeFor(it.id) }
+                ?.takeIf { source == TrackPlaySource.PLAY && it.endReason == PlaybackEndReason.STREAM_ERROR }
+            val interaction = playbackManager?.currentTrackInteractionSnapshot()
+            val oldListenedMs = flushedStreamError?.listenedMs ?: interaction?.listenedMs ?: 0L
+            val oldDurationMs = flushedStreamError?.durationMs?.takeIf { it > 0L }
+                ?: oldTrack?.durationMs?.takeIf { it > 0L }
+                ?: (interaction?.durationMs ?: 0L)
             val wasPreLocked = oldTrack != null && preLockedTrackId == oldTrack.id
             preLockedTrackId = null
             val moodAction = if (oldTrack != null && !wasPreLocked) {
@@ -2006,6 +2073,11 @@ class WaveManager(
                     listenedMs = oldListenedMs,
                     durationMs = oldDurationMs,
                     completed = false,
+                    endReason = flushedStreamError?.endReason ?: PlaybackEndReason.USER_SKIP,
+                    seekBackCount = flushedStreamError?.seekBackCount ?: interaction?.seekBackCount ?: 0,
+                    seekForwardCount = flushedStreamError?.seekForwardCount ?: interaction?.seekForwardCount ?: 0,
+                    replayCount = flushedStreamError?.replayCount ?: interaction?.replayCount ?: 0,
+                    isForeground = flushedStreamError?.isForeground ?: interaction?.isForeground ?: true,
                 )
             } else {
                 SessionMoodAction()
@@ -2292,15 +2364,24 @@ class WaveManager(
             if (isOurWaveActive && current != null) {
                 val wasPreLocked = preLockedTrackId == current.id
                 preLockedTrackId = null
-                val dur = current.durationMs.takeIf { it > 0L } ?: (playbackManager?.durationMs ?: 0L)
+                val flushed = playbackManager?.lastFlushedOutcomeFor(current.id)
+                val dur = flushed?.durationMs?.takeIf { it > 0L }
+                    ?: current.durationMs.takeIf { it > 0L }
+                    ?: (playbackManager?.durationMs ?: 0L)
+                val actualListened = flushed?.listenedMs ?: dur
                 val moodAction = if (wasPreLocked) {
                     SessionMoodAction()
                 } else {
                     evaluateOurWaveOutcome(
                         track = current,
-                        listenedMs = dur,
+                        listenedMs = actualListened,
                         durationMs = dur,
-                        completed = true,
+                        completed = flushed?.completed ?: true,
+                        endReason = flushed?.endReason ?: PlaybackEndReason.NATURAL_END,
+                        seekBackCount = flushed?.seekBackCount ?: 0,
+                        seekForwardCount = flushed?.seekForwardCount ?: 0,
+                        replayCount = flushed?.replayCount ?: 0,
+                        isForeground = flushed?.isForeground ?: true,
                     )
                 }
                 val shouldRecoverYouTube = isWaveFallback &&

@@ -433,6 +433,8 @@ internal class TrackPlayStatsStore(
         listenedMs: Long,
         durationMs: Long = 0L,
         completed: Boolean = false,
+        endReason: PlaybackEndReason = PlaybackEndReason.USER_SKIP,
+        seekForwardCount: Int = 0,
     ) {
         val cleanId = canonicalId(trackId)
         if (cleanId.isBlank()) return
@@ -442,9 +444,13 @@ internal class TrackPlayStatsStore(
             val key = lastKeyByTrackId[cleanId] ?: statsByKey.values.firstOrNull { canonicalId(it.trackId) == cleanId }?.key ?: return
             val existing = statsByKey[key] ?: return
             val effDuration = if (durationMs > 0L) durationMs else existing.durationMs
-            val isCompleted = completed || (effDuration > 0L && listenedMs >= effDuration * 0.70)
+            val isCompleted = isValidTrackCompletion(listenedMs, effDuration, completed, seekForwardCount) ||
+                (effDuration > 0L && listenedMs >= effDuration * 0.70)
             val skipCutoff = minOf(60_000L, (effDuration * 0.35).toLong().coerceAtLeast(15_000L))
-            val isSkip = !isCompleted && effDuration > 45_000L && listenedMs in 1L..skipCutoff
+            val isSkip = !isCompleted &&
+                endReason == PlaybackEndReason.USER_SKIP &&
+                effDuration > 45_000L &&
+                listenedMs in 1L..skipCutoff
             if (!isCompleted && !isSkip) return
 
             val lastRecordedAt = outcomeRecordedPlayAtByKey[key]
