@@ -302,7 +302,7 @@ internal class OurWaveTraceLogger(
     companion object {
         private const val TAG = "OurWaveTraceLogger"
         private const val FILE_NAME = "ourwave_trace.jsonl"
-        internal const val MAX_LINES = 2_000
+        internal const val MAX_LINES = 10_000
 
         private val compactJson = Json {
             ignoreUnknownKeys = true
