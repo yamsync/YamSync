@@ -788,6 +788,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
+    private val listeningDailyStore = io.github.audiz.player.ListeningDailyStore(
+        scope = viewModelScope,
+        getMusicStoragePath = { settingsManager.musicStoragePath },
+    ).also { store ->
+        viewModelScope.launch { store.loadFromDisk() }
+    }
+
     private val artistSimilarityStore = io.github.audiz.wave.ArtistSimilarityStore(
         scope = viewModelScope,
         getMusicStoragePath = { settingsManager.musicStoragePath },
@@ -1169,6 +1176,51 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                     io.github.audiz.player.PlaybackHistoryOrigin.OFFLINE_WAVE
                 else -> io.github.audiz.player.PlaybackHistoryOrigin.ONLINE_WAVE
             }
+            // Снимаем снапшот признаков строго ДО recordPlay, чтобы lastPlayedAt=now не отравил freshness.
+            if (waveManager.isWaveMode && waveManager.isOurWaveActive) {
+                val now = currentTimeMillis()
+                val tasteKeys = if (info != null) {
+                    io.github.audiz.wave.OurWaveRanker.trackTasteKeys(info)
+                } else {
+                    io.github.audiz.likes.buildTrackTasteLookupKeys(playerArtistName, playerTrackTitle)
+                }
+                val statsView = trackPlayStatsStore.snapshot()
+                val freshBefore = statsView.freshnessAdjustment(
+                    tasteKeys = tasteKeys,
+                    nowMs = now,
+                    isOffline = playbackOrigin == io.github.audiz.player.PlaybackHistoryOrigin.OFFLINE_WAVE,
+                )
+                val isLikedBefore = if (info != null) {
+                    playlistManager.likedTracksStore.isLiked(info)
+                } else {
+                    playlistManager.likedTracksStore.isLiked(
+                        trackId = trackId,
+                        title = playerTrackTitle,
+                        artist = playerArtistName,
+                    )
+                }
+                val isSoftLikedBefore = !isLikedBefore && statsView.isSoftLiked(tasteKeys)
+                val primaryArtistRaw = info?.artists?.firstOrNull()?.name ?: playerArtistName.substringBefore(",")
+                val primaryArtistNorm = io.github.audiz.likes.normalizeTrackTastePart(primaryArtistRaw)
+                val artistWeightBefore = if (primaryArtistNorm.isNotEmpty()) {
+                    val implicit = recentPlaybackHistory.artistImplicitScores(currentNowMs = now)[primaryArtistNorm] ?: 0f
+                    val likedCount = playlistManager.likedTracksStore.allEntriesSortedNewestFirst().count { entry ->
+                        entry.artist.split(",").any {
+                            io.github.audiz.likes.normalizeTrackTastePart(it) == primaryArtistNorm
+                        }
+                    }
+                    kotlin.math.round((implicit + likedCount) * 100f) / 100f
+                } else {
+                    null
+                }
+                waveManager.captureWaveTrackStartSnapshot(
+                    trackId = trackId,
+                    freshBeforePlay = kotlin.math.round(freshBefore * 100f) / 100f,
+                    artistWeightBeforePlay = artistWeightBefore,
+                    isLikedBeforePlay = isLikedBefore,
+                    isSoftLikedBeforePlay = isSoftLikedBefore,
+                )
+            }
             recentPlaybackHistory.record(
                 trackId = trackId,
                 track = info,
@@ -1205,6 +1257,15 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 endReason = details.endReason,
                 seekForwardCount = details.seekForwardCount,
             )
+            val outcomeInfo = playbackManager.findTrackInfo(details.trackId)
+            val dailyArtist = outcomeInfo?.artists?.firstOrNull()?.name?.trim().orEmpty()
+                .ifBlank { playerArtistName.substringBefore(",").trim() }
+            if (dailyArtist.isNotEmpty()) {
+                listeningDailyStore.recordListening(
+                    artist = dailyArtist,
+                    listenedMs = details.listenedMs,
+                )
+            }
             recentPlaybackHistory.latestCoverUri(onlyMeaningfulListens = true)?.let {
                 latestHistoryCoverUri = it
             }
@@ -2841,6 +2902,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         artistSimilarityStore.close()
         ourWaveTraceLogger.close()
         trackPlayStatsStore.close()
+        listeningDailyStore.close()
         trackLoudnessStore.close()
         playbackManager.release()
     }

@@ -56,6 +56,14 @@ expect fun scanDownloadedTrackPaths(basePath: String): List<String>
 /** Записать текст в файл атомарно (через временный файл), создав родительские папки. */
 internal expect fun writeTextFileAtomic(path: String, text: String): Boolean
 
+/** Дописать строку в конец файла с ротацией по размеру (для append-only логов). */
+internal expect fun appendTextFileWithRotation(
+    path: String,
+    line: String,
+    maxBytes: Long = LOG_MAX_FILE_BYTES,
+    maxBackups: Int = LOG_MAX_BACKUPS,
+): Boolean
+
 /** Время последнего изменения файла в миллисекундах с эпохи или null, если файла нет. */
 internal expect fun fileLastModifiedMs(path: String): Long?
 

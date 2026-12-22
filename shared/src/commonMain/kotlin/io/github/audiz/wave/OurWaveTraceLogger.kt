@@ -1,6 +1,7 @@
 package io.github.audiz.wave
 
 import io.github.audiz.DispatcherIO
+import io.github.audiz.appendTextFileWithRotation
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.readTextFile
 import io.github.audiz.synchronized
@@ -33,6 +34,73 @@ internal data class WaveScoreTraceItem(
     val freshW: Float = 0f,
     val cooldownW: Float = 0f,
     val jitter: Float = 0f,
+    val propensity: Float = 1f,
+    val explored: Boolean = false,
+)
+
+@Serializable
+internal data class WaveMlPoolItem(
+    val id: String,
+    val artist: String,
+    val score: Float,
+    val propensity: Float = 0f,
+    val pickedPos: Int = -1,
+    val explored: Boolean = false,
+    val artistW: Float = 0f,
+    val genreW: Float = 0f,
+    val moodW: Float = 0f,
+    val graphPos: Float = 0f,
+    val graphCool: Float = 0f,
+    val modeW: Float = 0f,
+    val freshW: Float = 0f,
+    val cooldownW: Float = 0f,
+)
+
+@Serializable
+internal data class WaveMlPoolTrace(
+    val event: String = "ml_pool",
+    val ts: Long,
+    val batchId: String,
+    val mode: String,
+    val source: String,
+    val phase: String,
+    val moodConfidence: Float,
+    val poolSize: Int,
+    val epsilon: Float = 0f,
+    val topCandidates: List<WaveMlPoolItem> = emptyList(),
+)
+
+@Serializable
+internal data class WaveMlOutcomeTrace(
+    val event: String = "ml_outcome",
+    val ts: Long,
+    val batchId: String? = null,
+    val trackId: String,
+    val artist: String,
+    val title: String,
+    val queuePos: Int = -1,
+    val listenedMs: Long,
+    val durationMs: Long,
+    val completed: Boolean,
+    val validCompletion: Boolean,
+    val liked: Boolean = false,
+    val endReason: String,
+    val verdict: String,
+    val isForeground: Boolean = true,
+    val seekBack: Int = 0,
+    val seekForward: Int = 0,
+    val replays: Int = 0,
+    val phaseAtStart: String,
+    val confidenceAtStart: Float,
+    val propensity: Float = 1f,
+    val explored: Boolean = false,
+    val scoreAtPick: Float? = null,
+    val freshBeforePlay: Float? = null,
+    val artistWeightBeforePlay: Float? = null,
+    val isLikedBeforePlay: Boolean = false,
+    val isSoftLikedBeforePlay: Boolean = false,
+    val sessionArtistCooldownBeforePlay: Boolean = false,
+    val scoreBreakdown: WaveScoreTraceItem? = null,
 )
 
 @Serializable
@@ -48,6 +116,7 @@ internal data class WaveSessionStartTrace(
 internal data class WaveBatchTrace(
     val event: String = "batch",
     val ts: Long,
+    val batchId: String? = null,
     val mode: String,
     val source: String,
     val isFallback: Boolean = false,
@@ -67,9 +136,11 @@ internal data class WaveBatchTrace(
 internal data class WaveOutcomeTrace(
     val event: String = "outcome",
     val ts: Long,
+    val batchId: String? = null,
     val trackId: String,
     val artist: String,
     val title: String,
+    val queuePos: Int = -1,
     val originSeed: String? = null,
     val listenedMs: Long,
     val durationMs: Long,
@@ -81,6 +152,10 @@ internal data class WaveOutcomeTrace(
     val seekBack: Int = 0,
     val seekForward: Int = 0,
     val replays: Int = 0,
+    val propensity: Float = 1f,
+    val explored: Boolean = false,
+    val freshBefore: Float? = null,
+    val artistWeightBefore: Float? = null,
     val phaseBefore: String,
     val phaseAfter: String,
     val confidenceBefore: Float,
@@ -178,14 +253,19 @@ internal class OurWaveTraceLogger(
     private val getMusicStoragePath: () -> String,
     private val readStorage: (String) -> String? = ::readTextFile,
     private val writeStorage: (String, String) -> Boolean = ::writeTextFileAtomic,
+    private val appendMlStorage: (String, String) -> Boolean = { path, line ->
+        appendTextFileWithRotation(path, line)
+    },
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
     private val lock = Any()
     private val lines = ArrayDeque<String>()
     private val pendingWrites = Channel<Unit>(Channel.CONFLATED)
+    private val pendingMlLines = Channel<String>(Channel.BUFFERED)
 
     private var loadedFromPath: String? = null
     private var writerStarted = false
+    private var mlWriterStarted = false
 
     private fun startWriterIfNeeded() {
         synchronized(lock) {
@@ -201,8 +281,30 @@ internal class OurWaveTraceLogger(
         }
     }
 
+    private fun startMlWriterIfNeeded() {
+        synchronized(lock) {
+            if (mlWriterStarted) return
+            mlWriterStarted = true
+        }
+        scope.launch(DispatcherIO) {
+            for (line in pendingMlLines) {
+                val basePath = getMusicStoragePath().trim()
+                if (basePath.isBlank()) continue
+                val filePath = mlLogPath(basePath)
+                try {
+                    appendMlStorage(filePath, line)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLogger.w(TAG, "Не удалось записать ML-лог $filePath: ${e.message}")
+                }
+            }
+        }
+    }
+
     fun close() {
         pendingWrites.close()
+        pendingMlLines.close()
     }
 
     fun recordSessionStart(mode: OurWaveMode, seeds: List<String>, anchor: String?) {
@@ -221,6 +323,14 @@ internal class OurWaveTraceLogger(
 
     fun recordOutcome(trace: WaveOutcomeTrace) {
         enqueueLine(compactJson.encodeToString(WaveOutcomeTrace.serializer(), trace))
+    }
+
+    fun recordMlPool(trace: WaveMlPoolTrace) {
+        enqueueMlLine(compactJson.encodeToString(WaveMlPoolTrace.serializer(), trace))
+    }
+
+    fun recordMlOutcome(trace: WaveMlOutcomeTrace) {
+        enqueueMlLine(compactJson.encodeToString(WaveMlOutcomeTrace.serializer(), trace))
     }
 
     fun recordAiPlan(trace: AiPlanTrace) {
@@ -252,6 +362,11 @@ internal class OurWaveTraceLogger(
         }
         startWriterIfNeeded()
         pendingWrites.trySend(Unit)
+    }
+
+    private fun enqueueMlLine(jsonLine: String) {
+        startMlWriterIfNeeded()
+        pendingMlLines.trySend(jsonLine)
     }
 
     private suspend fun loadExistingIfNeeded() {
@@ -307,6 +422,7 @@ internal class OurWaveTraceLogger(
     companion object {
         private const val TAG = "OurWaveTraceLogger"
         private const val FILE_NAME = "ourwave_trace.jsonl"
+        private const val ML_LOG_FILE_NAME = "ourwave_ml_log.jsonl"
         internal const val MAX_LINES = 10_000
 
         private val compactJson = Json {
@@ -318,6 +434,11 @@ internal class OurWaveTraceLogger(
         fun storagePath(basePath: String): String {
             val trimmed = basePath.trimEnd('/', '\\')
             return "$trimmed/playlists/$FILE_NAME"
+        }
+
+        fun mlLogPath(basePath: String): String {
+            val trimmed = basePath.trimEnd('/', '\\')
+            return "$trimmed/playlists/$ML_LOG_FILE_NAME"
         }
     }
 }

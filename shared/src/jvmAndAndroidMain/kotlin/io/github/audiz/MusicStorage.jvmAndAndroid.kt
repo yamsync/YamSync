@@ -827,12 +827,16 @@ actual fun getLogFilePath(): String {
 
 private val logFileLock = Any()
 
-private fun rotateLogFilesIfNeeded(file: File) {
-    if (!file.exists() || file.length() < LOG_MAX_FILE_BYTES) return
+private fun rotateLogFilesIfNeeded(
+    file: File,
+    maxBytes: Long = LOG_MAX_FILE_BYTES,
+    maxBackups: Int = LOG_MAX_BACKUPS,
+) {
+    if (!file.exists() || file.length() < maxBytes) return
     val parent = file.parentFile ?: return
-    val oldest = File(parent, "${file.name}.$LOG_MAX_BACKUPS")
+    val oldest = File(parent, "${file.name}.$maxBackups")
     if (oldest.exists()) oldest.delete()
-    for (index in LOG_MAX_BACKUPS - 1 downTo 1) {
+    for (index in maxBackups - 1 downTo 1) {
         val src = File(parent, "${file.name}.$index")
         if (src.exists()) {
             src.renameTo(File(parent, "${file.name}.${index + 1}"))
@@ -844,13 +848,47 @@ private fun rotateLogFilesIfNeeded(file: File) {
     }
 }
 
+private fun appendLineToFile(file: File, line: String, maxBytes: Long, maxBackups: Int) {
+    file.parentFile?.mkdirs()
+    rotateLogFilesIfNeeded(file, maxBytes = maxBytes, maxBackups = maxBackups)
+    file.appendText("$line\n")
+}
+
+internal actual fun appendTextFileWithRotation(
+    path: String,
+    line: String,
+    maxBytes: Long,
+    maxBackups: Int,
+): Boolean {
+    val target = File(path)
+    val mirror = mirrorNonMediaFile(target)
+    return kotlin.synchronized(logFileLock) {
+        if (mirror != null && shouldUseNonMediaMirror(target)) {
+            return@synchronized runCatching {
+                appendLineToFile(mirror, line, maxBytes, maxBackups)
+                true
+            }.getOrDefault(false)
+        }
+        try {
+            appendLineToFile(target, line, maxBytes, maxBackups)
+            true
+        } catch (_: Throwable) {
+            if (mirror != null) {
+                runCatching {
+                    appendLineToFile(mirror, line, maxBytes, maxBackups)
+                    true
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+        }
+    }
+}
+
 actual fun appendLogToFile(line: String) {
     try {
         kotlin.synchronized(logFileLock) {
-            val file = File(getLogFilePath())
-            file.parentFile?.mkdirs()
-            rotateLogFilesIfNeeded(file)
-            file.appendText("$line\n")
+            appendLineToFile(File(getLogFilePath()), line, LOG_MAX_FILE_BYTES, LOG_MAX_BACKUPS)
         }
     } catch (_: Throwable) {}
 }

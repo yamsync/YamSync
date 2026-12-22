@@ -601,14 +601,19 @@ actual fun getLogFilePath(): String {
 
 private val iosLogFileLock = Any()
 
-private fun rotateIosLogFilesIfNeeded(fileManager: NSFileManager, path: String) {
+private fun rotateIosLogFilesIfNeeded(
+    fileManager: NSFileManager,
+    path: String,
+    maxBytes: Long = LOG_MAX_FILE_BYTES,
+    maxBackups: Int = LOG_MAX_BACKUPS,
+) {
     val sizeNumber = fileManager.attributesOfItemAtPath(path, error = null)?.get(NSFileSize) as? NSNumber ?: return
-    if (sizeNumber.longLongValue < LOG_MAX_FILE_BYTES) return
-    val oldest = "$path.$LOG_MAX_BACKUPS"
+    if (sizeNumber.longLongValue < maxBytes) return
+    val oldest = "$path.$maxBackups"
     if (fileManager.fileExistsAtPath(oldest)) {
         fileManager.removeItemAtPath(oldest, error = null)
     }
-    for (index in LOG_MAX_BACKUPS - 1 downTo 1) {
+    for (index in maxBackups - 1 downTo 1) {
         val src = "$path.$index"
         if (fileManager.fileExistsAtPath(src)) {
             fileManager.moveItemAtPath(src, toPath = "$path.${index + 1}", error = null)
@@ -620,18 +625,26 @@ private fun rotateIosLogFilesIfNeeded(fileManager: NSFileManager, path: String) 
 }
 
 @OptIn(BetaInteropApi::class)
-actual fun appendLogToFile(line: String) {
-    try {
+internal actual fun appendTextFileWithRotation(
+    path: String,
+    line: String,
+    maxBytes: Long,
+    maxBackups: Int,
+): Boolean {
+    return try {
         synchronized(iosLogFileLock) {
-            val path = getLogFilePath()
             val fileManager = NSFileManager.defaultManager
+            val parentDir = path.substringBeforeLast('/', "")
+            if (parentDir.isNotEmpty() && !fileManager.fileExistsAtPath(parentDir)) {
+                fileManager.createDirectoryAtPath(parentDir, withIntermediateDirectories = true, attributes = null, error = null)
+            }
             if (fileManager.fileExistsAtPath(path)) {
-                rotateIosLogFilesIfNeeded(fileManager, path)
+                rotateIosLogFilesIfNeeded(fileManager, path, maxBytes = maxBytes, maxBackups = maxBackups)
             }
             if (!fileManager.fileExistsAtPath(path)) {
                 fileManager.createFileAtPath(path, contents = null, attributes = null)
             }
-            val fileHandle = NSFileHandle.fileHandleForWritingAtPath(path) ?: return
+            val fileHandle = NSFileHandle.fileHandleForWritingAtPath(path) ?: return@synchronized false
             fileHandle.seekToEndOfFile()
             val nsStr = "$line\n" as NSString
             val data = nsStr.dataUsingEncoding(NSUTF8StringEncoding)
@@ -639,8 +652,16 @@ actual fun appendLogToFile(line: String) {
                 fileHandle.writeData(data)
             }
             fileHandle.closeFile()
+            true
         }
-    } catch (_: Throwable) {}
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+@OptIn(BetaInteropApi::class)
+actual fun appendLogToFile(line: String) {
+    appendTextFileWithRotation(getLogFilePath(), line, LOG_MAX_FILE_BYTES, LOG_MAX_BACKUPS)
 }
 
 actual fun listFolderContents(folderPath: String, rootPath: String?): FolderListing {

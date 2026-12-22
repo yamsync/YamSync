@@ -28,6 +28,7 @@ import io.github.audiz.player.PlaybackInteractionSnapshot
 import io.github.audiz.player.PlaybackManager
 import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.player.WavePlaybackBridge
+import io.github.audiz.player.isValidTrackCompletion
 import io.github.audiz.AppConfigKeys
 import io.github.audiz.loadAppConfig
 import io.github.audiz.releasePlaybackWakeLock
@@ -89,9 +90,33 @@ class WaveManager(
     private var lastProxyRecoveryAtMs: Long = 0L
     private var preLockedTrackId: String? = null
     private val sessionReinforcedTrackKeys = LinkedHashSet<String>()
+    private data class WaveQueuedTrackMeta(
+        val batchId: String?,
+        val batchPos: Int,
+        val traceItem: WaveScoreTraceItem?,
+    )
+
+    private data class ActiveWaveTrackStartSnapshot(
+        val trackId: String,
+        val batchId: String?,
+        val queuePos: Int,
+        val phaseAtStart: WaveMoodPhase,
+        val confidenceAtStart: Float,
+        val propensity: Float,
+        val explored: Boolean,
+        val freshBeforePlay: Float?,
+        val artistWeightBeforePlay: Float?,
+        val isLikedBeforePlay: Boolean,
+        val isSoftLikedBeforePlay: Boolean,
+        val sessionArtistCooldownBeforePlay: Boolean,
+        val scoreBreakdown: WaveScoreTraceItem?,
+    )
+
     private var activeTailRebuildHasAiRecovery: Boolean = false
     private var activeTailRebuildPhase: WaveMoodPhase? = null
     private var tailRebuildToken: Long = 0L
+    private val batchMetaByTrackId = LinkedHashMap<String, WaveQueuedTrackMeta>()
+    private var activeWaveStartSnapshot: ActiveWaveTrackStartSnapshot? = null
 
     internal fun attachOurWaveTraceLogger(logger: OurWaveTraceLogger) {
         this.ourWaveTraceLogger = logger
@@ -1251,6 +1276,57 @@ class WaveManager(
     private fun recordBatchMoodFeedback(result: OurWaveBatchResult) {
         ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
         ourWaveSessionMood.recordExploredClusters(result.exploredClusterKeys, result.totalAvailableClusters)
+        result.tracks.forEachIndexed { idx, track ->
+            val normId = normalizeCanonicalTrackId(track.id)
+            if (normId.isNotEmpty()) {
+                batchMetaByTrackId[normId] = WaveQueuedTrackMeta(
+                    batchId = result.batchId,
+                    batchPos = idx,
+                    traceItem = result.traceItemsByTrackId[normId],
+                )
+            }
+        }
+        while (batchMetaByTrackId.size > MAX_SESSION_REINFORCED_KEYS) {
+            val it = batchMetaByTrackId.entries.iterator()
+            if (!it.hasNext()) break
+            it.next()
+            it.remove()
+        }
+    }
+
+    internal fun captureWaveTrackStartSnapshot(
+        trackId: String,
+        freshBeforePlay: Float?,
+        artistWeightBeforePlay: Float?,
+        isLikedBeforePlay: Boolean,
+        isSoftLikedBeforePlay: Boolean,
+    ) {
+        if (!isWaveMode || !isOurWaveActive) return
+        val normId = normalizeCanonicalTrackId(trackId)
+        val meta = if (normId.isNotEmpty()) batchMetaByTrackId[normId] else null
+        val snap = ourWaveSessionMood.snapshot()
+        val current = currentWaveTrack?.takeIf { PlaybackQueueManager.isSameTrack(it, trackId) }
+        val primaryArtist = current?.artists?.firstOrNull()?.name
+            ?.let { io.github.audiz.likes.normalizeTrackTastePart(it) }
+            .orEmpty()
+        val cooledByRecentWindow = primaryArtist.isNotEmpty() && wavePastTracks.takeLast(6).any { past ->
+            io.github.audiz.likes.normalizeTrackTastePart(past.artists.firstOrNull()?.name.orEmpty()) == primaryArtist
+        }
+        activeWaveStartSnapshot = ActiveWaveTrackStartSnapshot(
+            trackId = trackId,
+            batchId = meta?.batchId,
+            queuePos = meta?.batchPos ?: waveCurrentIndex,
+            phaseAtStart = snap.phase,
+            confidenceAtStart = snap.moodConfidence,
+            propensity = meta?.traceItem?.propensity ?: 1f,
+            explored = meta?.traceItem?.explored ?: false,
+            freshBeforePlay = freshBeforePlay,
+            artistWeightBeforePlay = artistWeightBeforePlay,
+            isLikedBeforePlay = isLikedBeforePlay,
+            isSoftLikedBeforePlay = isSoftLikedBeforePlay,
+            sessionArtistCooldownBeforePlay = cooledByRecentWindow,
+            scoreBreakdown = meta?.traceItem,
+        )
     }
 
     override fun onWaveTrackListenMilestone(trackId: String, listenedMs: Long, durationMs: Long) {
@@ -1271,6 +1347,7 @@ class WaveManager(
             seekForwardCount = interaction?.seekForwardCount ?: 0,
             replayCount = interaction?.replayCount ?: 0,
             isForeground = interaction?.isForeground ?: true,
+            consumeStartSnapshot = false,
         )
         if (moodAction.shouldRebuildTail) {
             rebuildOurWaveTail(
@@ -1520,6 +1597,7 @@ class WaveManager(
             phaseBefore = phaseBefore,
             confBefore = confBefore,
             action = action,
+            consumeStartSnapshot = false,
         )
         if (action.shouldRebuildTail) {
             val current = currentWaveTrack ?: track
@@ -1569,6 +1647,7 @@ class WaveManager(
         seekForwardCount: Int = 0,
         replayCount: Int = 0,
         isForeground: Boolean = true,
+        consumeStartSnapshot: Boolean = true,
     ): SessionMoodAction {
         val snapBefore = ourWaveSessionMood.snapshot()
         val phaseBefore = snapBefore.phase
@@ -1592,6 +1671,7 @@ class WaveManager(
                 phaseBefore = phaseBefore,
                 confBefore = confBefore,
                 action = SessionMoodAction(),
+                consumeStartSnapshot = consumeStartSnapshot,
             )
             return SessionMoodAction()
         }
@@ -1648,6 +1728,7 @@ class WaveManager(
             phaseBefore = phaseBefore,
             confBefore = confBefore,
             action = action,
+            consumeStartSnapshot = consumeStartSnapshot,
         )
         return action
     }
@@ -1667,9 +1748,22 @@ class WaveManager(
         phaseBefore: WaveMoodPhase,
         confBefore: Float,
         action: SessionMoodAction,
+        consumeStartSnapshot: Boolean = true,
     ) {
+        val startSnap = activeWaveStartSnapshot?.takeIf { PlaybackQueueManager.isSameTrack(track, it.trackId) }
+        if (consumeStartSnapshot && startSnap != null) {
+            activeWaveStartSnapshot = null
+        }
         val logger = ourWaveTraceLogger ?: return
+        val normId = normalizeCanonicalTrackId(track.id)
+        val fallbackMeta = if (normId.isNotEmpty()) batchMetaByTrackId[normId] else null
+        val effectiveBatchId = startSnap?.batchId ?: fallbackMeta?.batchId
+        val effectiveQueuePos = startSnap?.queuePos ?: fallbackMeta?.batchPos ?: -1
+        val effectivePropensity = startSnap?.propensity ?: fallbackMeta?.traceItem?.propensity ?: 1f
+        val effectiveExplored = startSnap?.explored ?: fallbackMeta?.traceItem?.explored ?: false
+        val effectiveBreakdown = startSnap?.scoreBreakdown ?: fallbackMeta?.traceItem
         val snap = ourWaveSessionMood.snapshot()
+        val now = currentTimeMillis()
         val actionName = when {
             action.shouldRebuildTail -> "rebuild_tail"
             action.dropOriginSeedId != null -> "drop_cluster"
@@ -1677,10 +1771,12 @@ class WaveManager(
         }
         logger.recordOutcome(
             WaveOutcomeTrace(
-                ts = currentTimeMillis(),
+                ts = now,
+                batchId = effectiveBatchId,
                 trackId = track.id,
                 artist = track.artists.joinToString(", ") { it.name },
                 title = track.title,
+                queuePos = effectiveQueuePos,
                 originSeed = ourWaveSessionMood.originSeedFor(track.id),
                 listenedMs = listenedMs,
                 durationMs = durationMs,
@@ -1692,6 +1788,10 @@ class WaveManager(
                 seekBack = seekBackCount,
                 seekForward = seekForwardCount,
                 replays = replayCount,
+                propensity = effectivePropensity,
+                explored = effectiveExplored,
+                freshBefore = startSnap?.freshBeforePlay,
+                artistWeightBefore = startSnap?.artistWeightBeforePlay,
                 phaseBefore = phaseBefore.name,
                 phaseAfter = snap.phase.name,
                 confidenceBefore = kotlin.math.round(confBefore * 100f) / 100f,
@@ -1699,6 +1799,38 @@ class WaveManager(
                 action = actionName,
                 reason = action.reason,
                 cooledArtists = snap.cooledArtists.toList(),
+            )
+        )
+        logger.recordMlOutcome(
+            WaveMlOutcomeTrace(
+                ts = now,
+                batchId = effectiveBatchId,
+                trackId = track.id,
+                artist = track.artists.joinToString(", ") { it.name },
+                title = track.title,
+                queuePos = effectiveQueuePos,
+                listenedMs = listenedMs,
+                durationMs = durationMs,
+                completed = completed,
+                validCompletion = isValidTrackCompletion(listenedMs, durationMs, completed, seekForwardCount),
+                liked = liked,
+                endReason = endReason,
+                verdict = verdict,
+                isForeground = isForeground,
+                seekBack = seekBackCount,
+                seekForward = seekForwardCount,
+                replays = replayCount,
+                phaseAtStart = (startSnap?.phaseAtStart ?: phaseBefore).name,
+                confidenceAtStart = kotlin.math.round((startSnap?.confidenceAtStart ?: confBefore) * 100f) / 100f,
+                propensity = effectivePropensity,
+                explored = effectiveExplored,
+                scoreAtPick = effectiveBreakdown?.score,
+                freshBeforePlay = startSnap?.freshBeforePlay,
+                artistWeightBeforePlay = startSnap?.artistWeightBeforePlay,
+                isLikedBeforePlay = startSnap?.isLikedBeforePlay ?: false,
+                isSoftLikedBeforePlay = startSnap?.isSoftLikedBeforePlay ?: false,
+                sessionArtistCooldownBeforePlay = startSnap?.sessionArtistCooldownBeforePlay ?: false,
+                scoreBreakdown = effectiveBreakdown,
             )
         )
     }

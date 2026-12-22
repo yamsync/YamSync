@@ -3,6 +3,7 @@ package io.github.audiz.wave
 import io.github.audiz.DispatcherIO
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.currentTimeMillis
+import io.github.audiz.generateRandomSessionToken
 import io.github.audiz.external.extractSoundCloudTrackId
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
@@ -640,6 +641,8 @@ internal object OurWaveRanker {
     internal data class RankedWaveResult(
         val tracks: List<FullTrackInfo>,
         val traceItems: List<WaveScoreTraceItem>,
+        val topPoolCandidates: List<WaveMlPoolItem> = emptyList(),
+        val explorationEpsilon: Float = 0f,
     )
 
     private data class MoodBreakdown(
@@ -700,9 +703,11 @@ internal object OurWaveRanker {
         aiPickedTrackIds: Set<String> = emptySet(),
         focusedArtist: String? = null,
         nowMs: Long = 0L,
+        explorationEpsilon: Float = 0f,
         random: Random = Random.Default,
     ): RankedWaveResult {
         if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
+        val safeEpsilon = explorationEpsilon.coerceIn(0f, 0.5f)
 
         val maxPerArtistInBatch = when (mode) {
             OurWaveMode.DISCOVER -> 1
@@ -858,6 +863,9 @@ internal object OurWaveRanker {
             )
         }.toMutableList()
 
+        val topPoolSnapshot = scored.sortedByDescending { it.baseScore }.take(ML_POOL_LOG_LIMIT)
+        val pickedMetaByTrackId = HashMap<String, Triple<Int, Float, Boolean>>(minOf(limit, scored.size) * 2)
+
         val selected = ArrayList<FullTrackInfo>(minOf(limit, scored.size))
         val traceItems = ArrayList<WaveScoreTraceItem>(minOf(limit, scored.size))
         val recentWindow = ArrayDeque<String>()
@@ -871,6 +879,9 @@ internal object OurWaveRanker {
         var lastSelectedArtist: String? = null
         var tracksSinceLastFamiliar = if (startsAfterFamiliar) 0 else FAMILIAR_MIN_SPACING
         val interleaveClusters = sessionMood.phase == WaveMoodPhase.EXPLORING && originSeedsByTrackId.isNotEmpty()
+        val canExplore = safeEpsilon > 0f && focusedArtist == null
+        val strictEligible = if (canExplore) ArrayList<Pair<Int, Float>>(scored.size) else null
+        val fallbackEligible = if (canExplore) ArrayList<Pair<Int, Float>>(scored.size) else null
 
         while (selected.size < limit && scored.isNotEmpty()) {
             var bestStrictIdx = -1
@@ -880,6 +891,8 @@ internal object OurWaveRanker {
             var bestFallbackRawBase = Float.NEGATIVE_INFINITY
             var bestAdjacentFallbackIdx = -1
             var bestAdjacentFallbackScore = Float.NEGATIVE_INFINITY
+            strictEligible?.clear()
+            fallbackEligible?.clear()
 
             for (i in scored.indices) {
                 val cand = scored[i]
@@ -906,9 +919,12 @@ internal object OurWaveRanker {
                 }
                 val effectiveBase = cand.baseScore + clusterBonus
 
-                if (satisfiesStrict && effectiveBase > bestStrictScore) {
-                    bestStrictScore = effectiveBase
-                    bestStrictIdx = i
+                if (satisfiesStrict) {
+                    strictEligible?.add(i to effectiveBase)
+                    if (effectiveBase > bestStrictScore) {
+                        bestStrictScore = effectiveBase
+                        bestStrictIdx = i
+                    }
                 }
 
                 val familiarPenalty = if (!familiarSpacingOk) 5.0f else 0f
@@ -922,10 +938,13 @@ internal object OurWaveRanker {
                         bestAdjacentFallbackScore = fallbackScore
                         bestAdjacentFallbackIdx = i
                     }
-                } else if (fallbackScore > bestFallbackScore) {
-                    bestFallbackScore = fallbackScore
-                    bestFallbackRawBase = effectiveBase
-                    bestFallbackIdx = i
+                } else {
+                    fallbackEligible?.add(i to fallbackScore)
+                    if (fallbackScore > bestFallbackScore) {
+                        bestFallbackScore = fallbackScore
+                        bestFallbackRawBase = effectiveBase
+                        bestFallbackIdx = i
+                    }
                 }
             }
 
@@ -934,16 +953,45 @@ internal object OurWaveRanker {
                 bestFallbackIdx >= 0 &&
                 bestStrictScore < 1.25f &&
                 bestFallbackRawBase >= bestStrictScore + 2.0f
-            val chosenIdx = when {
+            val greedyIdx = when {
                 preferStrongFallback -> bestFallbackIdx
                 bestStrictIdx >= 0 -> bestStrictIdx
                 bestFallbackIdx >= 0 -> bestFallbackIdx
                 selected.isEmpty() && bestAdjacentFallbackIdx >= 0 -> bestAdjacentFallbackIdx
                 else -> break
             }
+
+            var chosenIdx = greedyIdx
+            var propensity = 1f
+            var explored = false
+            if (canExplore) {
+                val activePool = when {
+                    !preferStrongFallback && bestStrictIdx >= 0 -> strictEligible
+                    bestFallbackIdx >= 0 -> fallbackEligible
+                    else -> null
+                }
+                if (activePool != null && activePool.size >= 2) {
+                    activePool.sortByDescending { it.second }
+                    val k = minOf(EXPLORATION_TOP_K, activePool.size)
+                    if (random.nextFloat() < safeEpsilon) {
+                        val slot = random.nextInt(k)
+                        chosenIdx = activePool[slot].first
+                        explored = chosenIdx != greedyIdx
+                    }
+                    propensity = if (chosenIdx == greedyIdx) {
+                        (1f - safeEpsilon) + safeEpsilon / k.toFloat()
+                    } else {
+                        safeEpsilon / k.toFloat()
+                    }
+                }
+            }
+
+            val pickedPos = selected.size
             val picked = scored.removeAt(chosenIdx)
             selected.add(picked.track)
-            traceItems.add(picked.toTraceItem())
+            val roundedPropensity = round4(propensity)
+            traceItems.add(picked.toTraceItem(propensity = roundedPropensity, explored = explored))
+            pickedMetaByTrackId[picked.track.id] = Triple(pickedPos, roundedPropensity, explored)
             lastOriginSeed = picked.originSeed
             if (picked.originSeed != null) {
                 originCountsInBatch[picked.originSeed] = (originCountsInBatch[picked.originSeed] ?: 0) + 1
@@ -958,7 +1006,20 @@ internal object OurWaveRanker {
                 lastSelectedArtist = null
             }
         }
-        return RankedWaveResult(selected, traceItems)
+        val topPoolCandidates = topPoolSnapshot.map { cand ->
+            val pickedMeta = pickedMetaByTrackId[cand.track.id]
+            cand.toMlPoolItem(
+                pickedPos = pickedMeta?.first ?: -1,
+                propensity = pickedMeta?.second ?: 0f,
+                explored = pickedMeta?.third ?: false,
+            )
+        }
+        return RankedWaveResult(
+            tracks = selected,
+            traceItems = traceItems,
+            topPoolCandidates = topPoolCandidates,
+            explorationEpsilon = safeEpsilon,
+        )
     }
 
     private fun computeMoodAdjustment(
@@ -1069,7 +1130,7 @@ internal object OurWaveRanker {
         val cooldownW: Float,
         val jitter: Float,
     ) {
-        fun toTraceItem(): WaveScoreTraceItem = WaveScoreTraceItem(
+        fun toTraceItem(propensity: Float = 1f, explored: Boolean = false): WaveScoreTraceItem = WaveScoreTraceItem(
             id = track.id,
             artist = track.artists.joinToString(", ") { it.name },
             title = track.title,
@@ -1087,6 +1148,25 @@ internal object OurWaveRanker {
             freshW = round2(freshW),
             cooldownW = round2(cooldownW),
             jitter = round2(jitter),
+            propensity = propensity,
+            explored = explored,
+        )
+
+        fun toMlPoolItem(pickedPos: Int, propensity: Float, explored: Boolean): WaveMlPoolItem = WaveMlPoolItem(
+            id = track.id,
+            artist = track.artists.joinToString(", ") { it.name },
+            score = round2(baseScore),
+            propensity = propensity,
+            pickedPos = pickedPos,
+            explored = explored,
+            artistW = round2(artistW),
+            genreW = round2(genreW),
+            moodW = round2(moodW),
+            graphPos = round2(graphPos),
+            graphCool = round2(graphCool),
+            modeW = round2(modeW),
+            freshW = round2(freshW),
+            cooldownW = round2(cooldownW),
         )
     }
 
@@ -1145,6 +1225,11 @@ internal object OurWaveRanker {
 
     private fun round2(value: Float): Float = kotlin.math.round(value * 100f) / 100f
 
+    private fun round4(value: Float): Float = kotlin.math.round(value * 10_000f) / 10_000f
+
+    private const val ML_POOL_LOG_LIMIT = 25
+    private const val EXPLORATION_TOP_K = 5
+
     fun buildCalibrationAnchors(
         seedTracks: List<FullTrackInfo>,
         resolvedVideoIdsBySeedId: Map<String, String>,
@@ -1187,7 +1272,7 @@ internal object OurWaveRanker {
     private const val FAMILIAR_MIN_SPACING = 5
 }
 
-data class OurWaveBatchResult(
+data class OurWaveBatchResult internal constructor(
     val tracks: List<FullTrackInfo>,
     val trackOriginSeeds: Map<String, String> = emptyMap(),
     val effectiveSource: WaveEngineSource = WaveEngineSource.OUR_YOUTUBE,
@@ -1195,6 +1280,8 @@ data class OurWaveBatchResult(
     val fallbackReason: String? = null,
     val exploredClusterKeys: Set<String> = emptySet(),
     val totalAvailableClusters: Int = 0,
+    val batchId: String? = null,
+    internal val traceItemsByTrackId: Map<String, WaveScoreTraceItem> = emptyMap(),
 )
 
 class OurWaveEngine internal constructor(
@@ -1969,7 +2056,9 @@ class OurWaveEngine internal constructor(
             aiPickedTrackIds = sanitizeOutcome?.pickedTrackIds.orEmpty(),
             focusedArtist = exclusiveArtist,
             nowMs = now,
+            explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
         )
+        val batchId = newBatchId(now)
         val finalTracks = anchorTracks + tailResult.tracks
         val rankedOrigins = buildMap {
             for (track in finalTracks) {
@@ -1985,35 +2074,58 @@ class OurWaveEngine internal constructor(
         }
         val isOnlineFallback = usingDeezerFallback || usingSoundCloudFallback
         val effectiveFallbackReason = if (isOnlineFallback) radioResult.failureReason else null
+        val pickedTraceItems = anchorTracks.map { anchor ->
+            WaveScoreTraceItem(
+                id = anchor.id,
+                artist = anchor.artists.joinToString(", ") { it.name },
+                title = anchor.title,
+                genre = anchor.albums.firstOrNull()?.genre,
+                year = anchor.albums.firstOrNull()?.year,
+                originSeed = originByTrackId[normalizeCanonicalTrackId(anchor.id)] ?: "calibration_anchor",
+                isLiked = true,
+                score = 99f,
+            )
+        } + tailResult.traceItems
+        val traceItemsByTrackId = HashMap<String, WaveScoreTraceItem>(pickedTraceItems.size * 2).apply {
+            for (item in pickedTraceItems) {
+                put(normalizeCanonicalTrackId(item.id), item)
+            }
+        }
+        val roundedMoodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f
         traceLogger?.recordBatch(
             WaveBatchTrace(
                 ts = now,
+                batchId = batchId,
                 mode = mode.name,
                 source = effectiveSource.name,
                 isFallback = isOnlineFallback,
                 fallbackReason = effectiveFallbackReason,
                 phase = sessionMood.phase.name,
-                moodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f,
+                moodConfidence = roundedMoodConfidence,
                 seedTracks = seedTracks.map { formatTraceTrack(it) },
                 positiveAnchors = sessionMood.positiveAnchors.map { formatTraceTrack(it) },
                 cooledArtists = sessionMood.cooledArtists.toList(),
                 lockedGenres = sessionMood.lockedGenres.toList(),
                 cooledGenres = sessionMood.cooledGenres.toList(),
                 poolSize = filtered.size,
-                picked = anchorTracks.map { anchor ->
-                    WaveScoreTraceItem(
-                        id = anchor.id,
-                        artist = anchor.artists.joinToString(", ") { it.name },
-                        title = anchor.title,
-                        genre = anchor.albums.firstOrNull()?.genre,
-                        year = anchor.albums.firstOrNull()?.year,
-                        originSeed = originByTrackId[normalizeCanonicalTrackId(anchor.id)] ?: "calibration_anchor",
-                        isLiked = true,
-                        score = 99f,
-                    )
-                } + tailResult.traceItems,
+                picked = pickedTraceItems,
             )
         )
+        if (tailResult.topPoolCandidates.isNotEmpty()) {
+            traceLogger?.recordMlPool(
+                WaveMlPoolTrace(
+                    ts = now,
+                    batchId = batchId,
+                    mode = mode.name,
+                    source = effectiveSource.name,
+                    phase = sessionMood.phase.name,
+                    moodConfidence = roundedMoodConfidence,
+                    poolSize = filtered.size,
+                    epsilon = tailResult.explorationEpsilon,
+                    topCandidates = tailResult.topPoolCandidates,
+                )
+            )
+        }
         val exploredClusterKeys: Set<String>
         val totalAvailableClusters: Int
         if (isExploringRotation) {
@@ -2059,6 +2171,8 @@ class OurWaveEngine internal constructor(
             fallbackReason = effectiveFallbackReason,
             exploredClusterKeys = exploredClusterKeys,
             totalAvailableClusters = totalAvailableClusters,
+            batchId = batchId,
+            traceItemsByTrackId = traceItemsByTrackId,
         )
     }
 
@@ -2106,16 +2220,20 @@ class OurWaveEngine internal constructor(
             lastPlayedAtByTasteKey = lastPlayedAt,
             trackStats = statsView,
             nowMs = now,
+            explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
         )
+        val batchId = newBatchId(now)
+        val roundedMoodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f
         traceLogger?.recordBatch(
             WaveBatchTrace(
                 ts = now,
+                batchId = batchId,
                 mode = OurWaveMode.OFFLINE.name,
                 source = WaveEngineSource.OUR_OFFLINE.name,
                 isFallback = isFallback,
                 fallbackReason = fallbackReason,
                 phase = sessionMood.phase.name,
-                moodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f,
+                moodConfidence = roundedMoodConfidence,
                 positiveAnchors = sessionMood.positiveAnchors.map { formatTraceTrack(it) },
                 cooledArtists = sessionMood.cooledArtists.toList(),
                 lockedGenres = sessionMood.lockedGenres.toList(),
@@ -2124,11 +2242,33 @@ class OurWaveEngine internal constructor(
                 picked = rankedResult.traceItems,
             )
         )
+        if (rankedResult.topPoolCandidates.isNotEmpty()) {
+            traceLogger?.recordMlPool(
+                WaveMlPoolTrace(
+                    ts = now,
+                    batchId = batchId,
+                    mode = OurWaveMode.OFFLINE.name,
+                    source = WaveEngineSource.OUR_OFFLINE.name,
+                    phase = sessionMood.phase.name,
+                    moodConfidence = roundedMoodConfidence,
+                    poolSize = filtered.size,
+                    epsilon = rankedResult.explorationEpsilon,
+                    topCandidates = rankedResult.topPoolCandidates,
+                )
+            )
+        }
+        val traceItemsByTrackId = HashMap<String, WaveScoreTraceItem>(rankedResult.traceItems.size * 2).apply {
+            for (item in rankedResult.traceItems) {
+                put(normalizeCanonicalTrackId(item.id), item)
+            }
+        }
         return OurWaveBatchResult(
             tracks = rankedResult.tracks,
             effectiveSource = WaveEngineSource.OUR_OFFLINE,
             isFallback = isFallback,
             fallbackReason = fallbackReason,
+            batchId = batchId,
+            traceItemsByTrackId = traceItemsByTrackId,
         )
     }
 
@@ -2706,8 +2846,11 @@ class OurWaveEngine internal constructor(
         return deduped
     }
 
+    private fun newBatchId(now: Long): String = "b_${now}_${generateRandomSessionToken().take(6)}"
+
     companion object {
         private const val TAG = "OurWaveEngine"
+        private const val DEFAULT_EXPLORATION_EPSILON = 0.05f
         private const val DEEZER_ORIGIN_PREFIX = "dz_artist:"
         private const val SOUNDCLOUD_ORIGIN_PREFIX = "sc_seed:"
         private const val RADIO_CACHE_TTL_MS = 20 * 60_000L
