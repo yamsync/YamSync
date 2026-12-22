@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
 class YouTubeMusicRadioFallbackTest {
 
     @Test
-    fun radioPrefersWebRemixRemembersWinnerOmitsVisitorDataAndResetsOnProxyChange() = runBlocking {
+    fun radioUsesOnlyWebRemixOmitsVisitorDataAndRetriesOnceOn403() = runBlocking {
         val sampleTrackJson = """
             {
               "responseContext": { "visitorData": "stale-visitor-token" },
@@ -33,8 +33,9 @@ class YouTubeMusicRadioFallbackTest {
         val calls = mutableListOf<String>()
         val sawVisitorHeader = mutableListOf<Boolean>()
         val sawVisitorBody = mutableListOf<Boolean>()
-        var failWebRemixWith403 = true
-        var returnEmptyForAll = false
+        var failFirstCallWith403 = true
+        var returnEmpty = false
+        var rotatedCount = 0
 
         val httpClient = HttpClient(OkHttp) {
             engine {
@@ -49,8 +50,11 @@ class YouTubeMusicRadioFallbackTest {
                         sawVisitorBody.add("visitorData" in bodyBuf.readUtf8())
 
                         val (code, body) = when {
-                            returnEmptyForAll -> 200 to """{"responseContext":{},"contents":{}}"""
-                            clientNum == "67" && failWebRemixWith403 -> 403 to "<title>Sorry...</title>"
+                            returnEmpty -> 200 to """{"responseContext":{},"contents":{}}"""
+                            failFirstCallWith403 -> {
+                                failFirstCallWith403 = false
+                                403 to "<title>Sorry...</title>"
+                            }
                             else -> 200 to sampleTrackJson
                         }
                         val contentType = if (body.startsWith("{")) "application/json" else "text/html"
@@ -67,42 +71,31 @@ class YouTubeMusicRadioFallbackTest {
         }
 
         try {
-            val client = YouTubeMusicClient(getHttpClient = { httpClient })
+            val client = YouTubeMusicClient(
+                getHttpClient = { httpClient },
+                onRotateApiConnection = { rotatedCount++ },
+            )
             assertEquals(
-                listOf(
-                    YouTubeMusicClient.RadioClientKind.WEB_REMIX,
-                    YouTubeMusicClient.RadioClientKind.WEB,
-                    YouTubeMusicClient.RadioClientKind.IOS,
-                ),
+                listOf(YouTubeMusicClient.RadioClientKind.WEB_REMIX),
                 client.currentRadioClientOrder(),
             )
 
             val first = client.getRadioTracks("seed0000001", limit = 5)
             assertEquals(1, first.size)
-            assertEquals(listOf("67", "1"), calls)
-            assertEquals(YouTubeMusicClient.RadioClientKind.WEB, client.currentRadioClientOrder().first())
-
-            calls.clear()
-            val second = client.getRadioTracks("seed0000002", limit = 5)
-            assertEquals(1, second.size)
-            assertEquals(listOf("1"), calls)
+            assertEquals(listOf("67", "67"), calls)
+            assertEquals(1, rotatedCount)
             assertTrue(sawVisitorHeader.none { it })
             assertTrue(sawVisitorBody.none { it })
 
-            client.onProxyChanged()
-            assertEquals(YouTubeMusicClient.RadioClientKind.WEB_REMIX, client.currentRadioClientOrder().first())
-
             calls.clear()
-            failWebRemixWith403 = false
-            returnEmptyForAll = true
+            returnEmpty = true
             val error = assertFailsWith<Exception> {
-                client.getRadioTracks("seed0000003", limit = 5)
+                client.getRadioTracks("seed0000002", limit = 5)
             }
             val msg = error.message.orEmpty()
-            assertEquals(listOf("67", "1", "5"), calls)
+            assertEquals(listOf("67"), calls)
             assertTrue("WEB_REMIX: HTTP 200 (0 треков" in msg, "Expected WEB_REMIX empty-200 detail in: $msg")
-            assertTrue("WEB: HTTP 200 (0 треков" in msg, "Expected WEB empty-200 detail in: $msg")
-            assertTrue("IOS: HTTP 200 (0 треков" in msg, "Expected IOS empty-200 detail in: $msg")
+            assertTrue("WEB:" !in msg && "IOS:" !in msg, "Unexpected WEB/IOS fallback in: $msg")
         } finally {
             httpClient.close()
         }
