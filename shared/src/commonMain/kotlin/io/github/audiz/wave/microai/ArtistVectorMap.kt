@@ -26,7 +26,12 @@ internal data class ArtistSlotMeta(
 
 internal data class NeighborMatch(
     val slot: Int,
-    val cosine: Float,
+    val score: Float,
+)
+
+internal data class TrackSlotMatch(
+    val primarySlot: Int,
+    val secondarySlot: Int = -1,
 )
 
 /**
@@ -132,16 +137,10 @@ internal class ArtistVectorMap private constructor(
         return if (decodeVectorInto(slot, out)) out else null
     }
 
-    /**
-     * Resolves a track vector from structured artists (without splitting band names on commas).
-     * For collaborations with >= 2 known artists, blends norm(0.70 * v(a1) + 0.30 * v(a2)).
-     */
-    fun resolveTrackVectorInto(
+    fun resolveTrackSlots(
         artists: List<FullArtistInfo>,
         fallbackArtistName: String,
-        dest: FloatArray,
-        scratch: FloatArray = FloatArray(DIM),
-    ): ArtistSlotMeta? {
+    ): TrackSlotMatch? {
         var primarySlot = -1
         var secondarySlot = -1
         for (artist in artists) {
@@ -157,7 +156,23 @@ internal class ArtistVectorMap private constructor(
         if (primarySlot < 0 && fallbackArtistName.isNotBlank()) {
             primarySlot = findSlotByName(fallbackArtistName)
         }
-        if (primarySlot < 0) return null
+        return if (primarySlot >= 0) TrackSlotMatch(primarySlot, secondarySlot) else null
+    }
+
+    /**
+     * Resolves a track vector from structured artists (without splitting band names on commas).
+     * For collaborations with >= 2 known artists, blends norm(0.70 * v(a1) + 0.30 * v(a2))
+     * and preserves max(aiLevel) across both participants.
+     */
+    fun resolveTrackVectorInto(
+        artists: List<FullArtistInfo>,
+        fallbackArtistName: String,
+        dest: FloatArray,
+        scratch: FloatArray = FloatArray(DIM),
+    ): ArtistSlotMeta? {
+        val slots = resolveTrackSlots(artists, fallbackArtistName) ?: return null
+        val primarySlot = slots.primarySlot
+        val secondarySlot = slots.secondarySlot
 
         if (!decodeVectorInto(primarySlot, dest)) return null
         val primaryMeta = meta(primarySlot)
@@ -174,9 +189,21 @@ internal class ArtistVectorMap private constructor(
             }
             val blendedScale = COLLAB_PRIMARY_WEIGHT * primaryMeta.localScale +
                 COLLAB_SECONDARY_WEIGHT * localScale(secondarySlot)
-            return primaryMeta.copy(localScale = blendedScale)
+            val combinedAiLevel = maxOf(primaryMeta.aiLevel, aiLevel(secondarySlot))
+            return primaryMeta.copy(aiLevel = combinedAiLevel, localScale = blendedScale)
         }
         return primaryMeta
+    }
+
+    /**
+     * Evaluates density-normalized similarity between a track's resolved artist slots and a
+     * concrete anchor artist slot (avoids scale collapse on cross-genre collaborations).
+     */
+    fun trackToAnchorLocalSimilarity(trackSlots: TrackSlotMatch, anchorSlot: Int): Float {
+        val s1 = localSimilarity(trackSlots.primarySlot, anchorSlot)
+        if (trackSlots.secondarySlot < 0) return s1
+        val s2 = localSimilarity(trackSlots.secondarySlot, anchorSlot)
+        return maxOf(s1, COLLAB_PRIMARY_WEIGHT * s1 + COLLAB_SECONDARY_WEIGHT * s2)
     }
 
     fun cosineNormalized(normalizedQuery: FloatArray, slot: Int): Float {
@@ -294,7 +321,7 @@ internal class ArtistVectorMap private constructor(
         for (i in 0 until filled) {
             result.add(NeighborMatch(topSlots[i], topScores[i]))
         }
-        result.sortByDescending { it.cosine }
+        result.sortByDescending { it.score }
         return result
     }
 
@@ -318,6 +345,7 @@ internal class ArtistVectorMap private constructor(
         const val SIGMA_MAX: Float = 0.60f
         const val LOCAL_TWIN_THRESHOLD: Float = 0.35f
         const val LOCAL_SUBGENRE_THRESHOLD: Float = 0.15f
+        private const val MAX_NAMES_RAW_BYTES: Int = 16 * 1024 * 1024
         private const val FORMAT_VERSION: Byte = 2
         private const val COLLAB_PRIMARY_WEIGHT: Float = 0.70f
         private const val COLLAB_SECONDARY_WEIGHT: Float = 0.30f
@@ -334,7 +362,7 @@ internal class ArtistVectorMap private constructor(
             return code.toByte()
         }
 
-        fun parse(bytes: ByteArray): ArtistVectorMap {
+        fun parse(bytes: ByteArray, validateNames: Boolean = false): ArtistVectorMap {
             require(
                 bytes.size >= HEADER_BYTES &&
                     bytes[0] == 'Y'.code.toByte() &&
@@ -354,6 +382,16 @@ internal class ArtistVectorMap private constructor(
                 related = Float.fromBits(readIntLe(bytes, 32)),
                 drift = Float.fromBits(readIntLe(bytes, 36)),
             )
+            require(
+                thresholds.twin.isFinite() &&
+                    thresholds.subgenre.isFinite() &&
+                    thresholds.related.isFinite() &&
+                    thresholds.drift.isFinite() &&
+                    thresholds.twin > thresholds.subgenre &&
+                    thresholds.subgenre > thresholds.related &&
+                    thresholds.related > thresholds.drift &&
+                    thresholds.drift > 0f,
+            ) { "Invalid thresholds in YAV header: $thresholds" }
             require(sCount >= 0 && mCount >= 0 && hCount >= 0) { "Negative section count in YAV header" }
 
             var off = HEADER_BYTES
@@ -364,7 +402,11 @@ internal class ArtistVectorMap private constructor(
                 8L
             require(expectedFixed <= bytes.size.toLong()) { "Truncated artist_vectors.bin payload" }
 
-            val ymIds = IntArray(mCount) { readIntLe(bytes, off + it * 4) }
+            val ymIds = IntArray(mCount) { i ->
+                val v = readIntLe(bytes, off + i * 4)
+                if (i > 0) require(v > readIntLe(bytes, off + (i - 1) * 4)) { "ymIds not strictly ascending at $i" }
+                v
+            }
             off += mCount * 4
             val ymSlots = IntArray(mCount) {
                 val slot = readIntLe(bytes, off + it * 4)
@@ -373,7 +415,11 @@ internal class ArtistVectorMap private constructor(
             }
             off += mCount * 4
 
-            val nameHashes = LongArray(hCount) { readLongLe(bytes, off + it * 8) }
+            val nameHashes = LongArray(hCount) { i ->
+                val v = readLongLe(bytes, off + i * 8)
+                if (i > 0) require(v > readLongLe(bytes, off + (i - 1) * 8)) { "nameHashes not strictly ascending at $i" }
+                v
+            }
             off += hCount * 8
             val nameSlots = IntArray(hCount) {
                 val slot = readIntLe(bytes, off + it * 4)
@@ -393,12 +439,16 @@ internal class ArtistVectorMap private constructor(
             val namesRawLen = readIntLe(bytes, off)
             val namesDeflatedLen = readIntLe(bytes, off + 4)
             off += 8
-            require(namesRawLen >= 0 && namesDeflatedLen >= 0 && off.toLong() + namesDeflatedLen.toLong() == bytes.size.toLong()) {
+            require(
+                namesRawLen in 0..MAX_NAMES_RAW_BYTES &&
+                    namesDeflatedLen >= 0 &&
+                    off.toLong() + namesDeflatedLen.toLong() == bytes.size.toLong(),
+            ) {
                 "Invalid display_name deflate block length"
             }
             val namesDeflated = bytes.copyOfRange(off, off + namesDeflatedLen)
 
-            return ArtistVectorMap(
+            val map = ArtistVectorMap(
                 version = version,
                 basisEpoch = basisEpoch,
                 artistCount = sCount,
@@ -412,6 +462,10 @@ internal class ArtistVectorMap private constructor(
                 namesRawLen = namesRawLen,
                 namesDeflated = namesDeflated,
             )
+            if (validateNames && sCount > 0) {
+                map.displayName(0)
+            }
+            return map
         }
 
         private fun readIntLe(b: ByteArray, i: Int): Int =

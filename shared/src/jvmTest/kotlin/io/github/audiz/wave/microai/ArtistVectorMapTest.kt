@@ -134,15 +134,41 @@ class ArtistVectorMapTest {
         assertTrue("король & шут" in cyrAnd, "Expected Cyrillic и -> & alias: $cyrAnd")
         val cyrAmp = ArtistNameNormalizer.lookupCandidates("Miyagi & Эндшпиль")
         assertTrue("miyagi и эндшпиль" in cyrAmp, "Expected Cyrillic & -> и alias: $cyrAmp")
+
+        // Collaboration with confirmed AI must keep max(aiLevel) = 2.
+        val aiCollabMeta = map.resolveTrackVectorInto(
+            artists = listOf(
+                FullArtistInfo(id = 89677L, name = "Enigma"),
+                FullArtistInfo(id = 25000000L, name = "AI Synth Bot"),
+            ),
+            fallbackArtistName = "",
+            dest = blended,
+        )
+        assertNotNull(aiCollabMeta)
+        assertEquals(2, aiCollabMeta.aiLevel)
     }
 
     @Test
-    fun `rejects malformed OTA binary payloads with out-of-bounds slots or truncated deflate`() {
+    fun `rejects malformed OTA binary payloads with bad slots, NaN thresholds, unsorted IDs or huge raw size`() {
         val valid = buildSyntheticYav()
         // Corrupt ymSlot[0] (offset 44 + M*4 = 56) to point past artistCount (3).
         val badSlot = valid.copyOf()
         ByteBuffer.wrap(badSlot).order(ByteOrder.LITTLE_ENDIAN).putInt(44 + 3 * 4, 999)
         assertFailsWith<IllegalArgumentException> { ArtistVectorMap.parse(badSlot) }
+
+        // NaN threshold in drift (offset 36) must be rejected.
+        val nanDrift = valid.copyOf()
+        ByteBuffer.wrap(nanDrift).order(ByteOrder.LITTLE_ENDIAN).putFloat(36, Float.NaN)
+        assertFailsWith<IllegalArgumentException> { ArtistVectorMap.parse(nanDrift) }
+
+        // Unsorted ymIds (swap ymIds[0] and ymIds[1] at offset 44).
+        val unsortedYm = valid.copyOf()
+        val uBuf = ByteBuffer.wrap(unsortedYm).order(ByteOrder.LITTLE_ENDIAN)
+        val a = uBuf.getInt(44)
+        val b = uBuf.getInt(48)
+        uBuf.putInt(44, b)
+        uBuf.putInt(48, a)
+        assertFailsWith<IllegalArgumentException> { ArtistVectorMap.parse(unsortedYm) }
 
         // Truncate trailing byte of deflate payload.
         assertFailsWith<IllegalArgumentException> {
@@ -160,7 +186,7 @@ class ArtistVectorMapTest {
         assertNotNull(binFile, "Bundled artist_vectors.bin not found in ${candidates.map { it.absolutePath }}")
 
         val t0 = System.nanoTime()
-        val map = ArtistVectorMap.parse(binFile.readBytes())
+        val map = ArtistVectorMap.parse(binFile.readBytes(), validateNames = true)
         val parseMs = (System.nanoTime() - t0) / 1_000_000.0
 
         assertEquals(60_000, map.artistCount)
@@ -223,6 +249,18 @@ class ArtistVectorMapTest {
         assertTrue(daftTwins in 1..20, "Daft Punk local twins out of range: $daftTwins")
         assertTrue(ddtTwins in 1..25, "ДДТ local twins should not explode: $ddtTwins")
         assertTrue(skripTwins in 1..25, "Скриптонит local twins should not explode: $skripTwins")
+
+        // Cross-scene collaboration (Кино + Daft Punk) must keep full local similarity to Кино via slot evaluation.
+        val kinoSlot = map.findSlotByYmId(41075L)
+        val crossCollabSlots = map.resolveTrackSlots(
+            artists = listOf(
+                FullArtistInfo(id = 41075L, name = "Кино"),
+                FullArtistInfo(id = 13905L, name = "Daft Punk"),
+            ),
+            fallbackArtistName = "",
+        )
+        assertNotNull(crossCollabSlots)
+        assertTrue(map.trackToAnchorLocalSimilarity(crossCollabSlots, kinoSlot) >= 0.99f)
 
         // Neighbor quality + scan latency check.
         val enigmaSlot = map.findSlotByYmId(89677L)

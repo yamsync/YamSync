@@ -29,10 +29,10 @@ internal actual fun inflateRawDeflate(compressed: ByteArray, expectedUncompresse
     }
     val decompressed = nsData.decompressedDataUsingAlgorithm(NSDataCompressionAlgorithmZlib, error = null)
         ?: error("Failed to inflate raw DEFLATE payload")
-    val outLen = decompressed.length.toInt()
-    require(outLen == expectedUncompressedSize) {
-        "Unexpected DEFLATE output length: $outLen != $expectedUncompressedSize"
+    require(decompressed.length == expectedUncompressedSize.toULong()) {
+        "Unexpected DEFLATE output length: ${decompressed.length} != $expectedUncompressedSize"
     }
+    val outLen = expectedUncompressedSize
     val out = ByteArray(outLen)
     out.usePinned { pinned ->
         memcpy(pinned.addressOf(0), decompressed.bytes, outLen.toULong())
