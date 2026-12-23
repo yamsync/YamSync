@@ -340,7 +340,13 @@ private enum class SettingsSection(
     MyWave(
         "Настройки волны",
         Icons.Filled.Waves,
-        listOf(SettingsBlock.WaveAi, SettingsBlock.WaveLoopProtection, SettingsBlock.WaveFallbacks, SettingsBlock.WaveSoundCloud, SettingsBlock.WaveConnection)
+        listOf(
+            SettingsBlock.WaveLoopProtection,
+            SettingsBlock.WaveFallbacks,
+            SettingsBlock.WaveSoundCloud,
+            SettingsBlock.WaveConnection,
+            SettingsBlock.WaveAi,
+        )
     ),
     Statistics("Статистика и вкус", Icons.Filled.Insights, listOf(SettingsBlock.TasteStatistics)),
     Addons("Дополнения", Icons.Filled.Extension, emptyList()),
@@ -378,11 +384,11 @@ private enum class SettingsSection(
             if (state.proxySettings.isConfigured) "$sourcesLabel · Прокси" else sourcesLabel
         }
         MyWave -> buildList {
-            if (state.aiWaveSettings.isReady) add("ИИ-волна")
             if (state.waveLoopProtectionEnabled) add("Анти-повтор")
             if (state.waveFallbacksEnabled) add("Резерв")
             if (state.waveFallbacksEnabled && state.isSoundCloudEnabled && state.waveSoundCloudEnabled) add("SoundCloud")
-        }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "ИИ-волна, защита от повторов и источники"
+            if (state.aiWaveSettings.isReady) add("ИИ-волна")
+        }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "Защита от повторов, источники и ИИ-волна"
         Statistics -> state.tasteStatistics?.let { s ->
             "Граф: ${s.graphArtistCount} артистов · дослушиваний: ${s.totalCompletedPlays}"
         } ?: "Граф вкуса, топ артистов и экспорт"
