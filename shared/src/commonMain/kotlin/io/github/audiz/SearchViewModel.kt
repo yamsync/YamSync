@@ -482,8 +482,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             if (settingsManager.youTubeRadioTestResult is io.github.audiz.network.ProxyTestResult.Success) {
                 if (settings.normalized() == repository.externalHttpClientHolder.currentProxy) {
                     repository.resetExternalSession()
+                    youTubeAvailabilityMonitor.markAvailable()
+                } else {
+                    youTubeAvailabilityMonitor.invalidate()
                 }
-                youTubeAvailabilityMonitor.invalidate()
                 waveManager.onNetworkOrProxyChanged()
             }
         }

@@ -392,6 +392,10 @@ class YouTubeMusicClient(
                         }
                         is RadioAttemptResult.Failure -> {
                             errors.add("${RadioClientKind.WEB_REMIX.label}#retry" to retryResult.message)
+                            if ("403" in retryResult.message || "429" in retryResult.message) {
+                                notifyProxyPoolRotate(getApiHttpClient(), "api")
+                                onRotateApiConnection()
+                            }
                         }
                     }
                 }

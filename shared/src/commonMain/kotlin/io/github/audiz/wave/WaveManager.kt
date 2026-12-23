@@ -573,10 +573,12 @@ class WaveManager(
         if (!isWaveMode || !isOurWaveActive) return
         val mode = OurWaveSeeds.modeForSeeds(currentWaveSeeds)
         if (mode == OurWaveMode.OFFLINE) return
-        if (!isWaveFallback && effectiveWaveSource == WaveEngineSource.OUR_YOUTUBE) return
+        val current = currentWaveTrack ?: return
+        val hasNextRecommended = recommendedIndex(waveCurrentIndex + 1, current.id) != null
+        val needsYouTubeRecovery = isWaveFallback || effectiveWaveSource != WaveEngineSource.OUR_YOUTUBE
+        if (!needsYouTubeRecovery && hasNextRecommended) return
         val now = currentTimeMillis()
         if (lastProxyRecoveryAtMs > 0L && now - lastProxyRecoveryAtMs < PROXY_RECOVERY_DEBOUNCE_MS) return
-        val current = currentWaveTrack ?: return
         lastProxyRecoveryAtMs = now
         AppLogger.i("WaveManager", "🌊 Сеть/прокси обновлены — пробуем восстановить Нашу Волну на YouTube")
         rebuildOurWaveTail(
@@ -1873,6 +1875,11 @@ class WaveManager(
             return
         }
         val seeds = currentWaveSeeds
+        if (source == TrackPlaySource.NEXT && OurWaveSeeds.modeForSeeds(seeds) != OurWaveMode.OFFLINE) {
+            // Ручной Next при пустом хвосте должен сразу делать свежую попытку, не упираясь в 60с кэш rate-limit.
+            onResetYouTubeAvailability?.invoke()
+            engine.clearYouTubeFailureCaches()
+        }
         isWaveLoading = true
         pendingAutoAdvanceSource = null
         pendingAutoAdvanceCrossfadeMs = 0L
