@@ -131,13 +131,25 @@ internal object ArtistNameNormalizer {
         }
         if (" & " in primary) {
             out.add(primary.replace(" & ", " and "))
+            if (hasCyrillic(primary)) {
+                out.add(primary.replace(" & ", " и "))
+            }
         } else if (" and " in primary) {
             out.add(primary.replace(" and ", " & "))
+        } else if (" и " in primary && hasCyrillic(primary)) {
+            out.add(primary.replace(" и ", " & "))
         }
         if (primary.startsWith("the ") && primary.length > 6) {
             val stripped = primary.substring(4)
             if (stripped !in out) out.add(stripped)
         }
         return out
+    }
+
+    private fun hasCyrillic(text: String): Boolean {
+        for (ch in text) {
+            if (ch in '\u0400'..'\u04FF') return true
+        }
+        return false
     }
 }

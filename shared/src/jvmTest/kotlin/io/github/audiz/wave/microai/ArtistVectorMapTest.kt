@@ -13,6 +13,7 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -126,10 +127,31 @@ class ArtistVectorMapTest {
 
         val allNeighbors = map.topKNeighbors(v0, k = 2, excludeSlot = 0, excludeConfirmedAi = false)
         assertEquals(listOf(2, 1), allNeighbors.map { it.slot })
+
+        // Verify localScale decode accuracy and Cyrillic "&" <-> "и" lookup symmetry.
+        assertEquals(0.05f, map.localScale(0), 0.002f)
+        val cyrAnd = ArtistNameNormalizer.lookupCandidates("Король и Шут")
+        assertTrue("король & шут" in cyrAnd, "Expected Cyrillic и -> & alias: $cyrAnd")
+        val cyrAmp = ArtistNameNormalizer.lookupCandidates("Miyagi & Эндшпиль")
+        assertTrue("miyagi и эндшпиль" in cyrAmp, "Expected Cyrillic & -> и alias: $cyrAmp")
     }
 
     @Test
-    fun `parses real bundled 60k artist_vectors_bin and verifies Golden lookups, traps and AI isolation`() {
+    fun `rejects malformed OTA binary payloads with out-of-bounds slots or truncated deflate`() {
+        val valid = buildSyntheticYav()
+        // Corrupt ymSlot[0] (offset 44 + M*4 = 56) to point past artistCount (3).
+        val badSlot = valid.copyOf()
+        ByteBuffer.wrap(badSlot).order(ByteOrder.LITTLE_ENDIAN).putInt(44 + 3 * 4, 999)
+        assertFailsWith<IllegalArgumentException> { ArtistVectorMap.parse(badSlot) }
+
+        // Truncate trailing byte of deflate payload.
+        assertFailsWith<IllegalArgumentException> {
+            ArtistVectorMap.parse(valid.copyOf(valid.size - 1))
+        }
+    }
+
+    @Test
+    fun `parses real bundled 60k artist_vectors_bin and verifies Golden lookups, localScale and AI isolation`() {
         val candidates = listOf(
             File("src/commonMain/composeResources/files/artist_vectors.bin"),
             File("shared/src/commonMain/composeResources/files/artist_vectors.bin"),
@@ -157,6 +179,9 @@ class ArtistVectorMapTest {
             11818L to "Hans Zimmer",
             36810L to "Depeche Mode",
             10563L to "ERA",
+            13905L to "Daft Punk",
+            358612L to "ДДТ",
+            3246342L to "Скриптонит",
         )
         for ((ymId, name) in expectedMatches) {
             val byId = map.findSlotByYmId(ymId)
@@ -176,11 +201,40 @@ class ArtistVectorMapTest {
         assertTrue(alekSlot >= 0, "Expected Fold-In AI artist Alek Human")
         assertEquals(2, map.aiLevel(alekSlot))
 
+        // Density-normalized localScale must equalize tight regional cones (ДДТ, Скриптонит)
+        // and wide international scenes (Daft Punk, Enigma).
+        fun countLocalTwins(slot: Int): Int {
+            val v = map.decodeVector(slot)!!
+            val s = map.localScale(slot)
+            var count = 0
+            for (i in 0 until map.artistCount) {
+                if (i == slot || map.aiLevel(i) >= 2) continue
+                if (map.localSimilarityNormalized(v, s, i) >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD) count++
+            }
+            return count
+        }
+
+        val daftSlot = map.findSlotByYmId(13905L)
+        val ddtSlot = map.findSlotByYmId(358612L)
+        val skripSlot = map.findSlotByYmId(3246342L)
+        val daftTwins = countLocalTwins(daftSlot)
+        val ddtTwins = countLocalTwins(ddtSlot)
+        val skripTwins = countLocalTwins(skripSlot)
+        assertTrue(daftTwins in 1..20, "Daft Punk local twins out of range: $daftTwins")
+        assertTrue(ddtTwins in 1..25, "ДДТ local twins should not explode: $ddtTwins")
+        assertTrue(skripTwins in 1..25, "Скриптонит local twins should not explode: $skripTwins")
+
         // Neighbor quality + scan latency check.
         val enigmaSlot = map.findSlotByYmId(89677L)
         val enigmaVec = map.decodeVector(enigmaSlot)!!
         val tScan = System.nanoTime()
-        val enigmaTop = map.topKNeighbors(enigmaVec, k = 10, excludeSlot = enigmaSlot, excludeConfirmedAi = true)
+        val enigmaTop = map.topKLocalNeighbors(
+            enigmaVec,
+            map.localScale(enigmaSlot),
+            k = 10,
+            excludeSlot = enigmaSlot,
+            excludeConfirmedAi = true,
+        )
         val scanMs = (System.nanoTime() - tScan) / 1_000_000.0
         assertEquals(10, enigmaTop.size)
         assertTrue(enigmaTop.all { map.aiLevel(it.slot) < 2 })
@@ -188,18 +242,21 @@ class ArtistVectorMapTest {
         assertTrue("Deep Forest" in enigmaTopNames, "Expected Deep Forest in Enigma top-10: $enigmaTopNames")
 
         val wtSlot = map.findSlotByYmId(73216L)
-        val wtTopNames = map.topKNeighbors(map.decodeVector(wtSlot)!!, k = 10, excludeSlot = wtSlot)
+        val wtTopNames = map.topKLocalNeighbors(map.decodeVector(wtSlot)!!, map.localScale(wtSlot), k = 10, excludeSlot = wtSlot)
             .map { map.displayName(it.slot) }
             .toSet()
-        assertTrue("Delain" in wtTopNames || "Beyond The Black" in wtTopNames, "WT top-10: $wtTopNames")
+        assertTrue("Charlotte Wessels" in wtTopNames || "Delain" in wtTopNames || "Krypteria" in wtTopNames, "WT top-10: $wtTopNames")
 
         val hzSlot = map.findSlotByYmId(11818L)
-        val hzTopNames = map.topKNeighbors(map.decodeVector(hzSlot)!!, k = 10, excludeSlot = hzSlot)
+        val hzTopNames = map.topKLocalNeighbors(map.decodeVector(hzSlot)!!, map.localScale(hzSlot), k = 10, excludeSlot = hzSlot)
             .map { map.displayName(it.slot) }
             .toSet()
         assertTrue("Ramin Djawadi" in hzTopNames && "Lorne Balfe" in hzTopNames, "HZ top-10: $hzTopNames")
 
-        println("Real artist_vectors.bin parsed in ${"%.1f".format(parseMs)} ms, 60k topK scan in ${"%.2f".format(scanMs)} ms")
+        println(
+            "Real YAV v2 parsed in ${"%.1f".format(parseMs)} ms, 60k localTopK scan in ${"%.2f".format(scanMs)} ms " +
+                "(twins: DaftPunk=$daftTwins, DDT=$ddtTwins, Skrip=$skripTwins)",
+        )
     }
 
     private fun buildSyntheticYav(): ByteArray {
@@ -222,9 +279,9 @@ class ArtistVectorMapTest {
         deflater.end()
         val deflated = outDef.toByteArray()
 
-        val totalSize = 44 + ymPairs.size * 8 + hashPairs.size * 12 + 3 * 32 + 3 * 2 + 8 + deflated.size
+        val totalSize = 44 + ymPairs.size * 8 + hashPairs.size * 12 + 3 * 32 + 3 * ArtistVectorMap.META_STRIDE + 8 + deflated.size
         val buf = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put('Y'.code.toByte()).put('A'.code.toByte()).put('V'.code.toByte()).put(1.toByte())
+        buf.put('Y'.code.toByte()).put('A'.code.toByte()).put('V'.code.toByte()).put(2.toByte())
         buf.putInt(1) // version
         buf.putInt(1) // basis_epoch
         buf.putInt(3) // S
@@ -248,10 +305,13 @@ class ArtistVectorMapTest {
         vecs[64] = 127
         buf.put(vecs)
 
-        // Meta bytes: [family | ai<<4 | pop<<6, yearCode]
-        buf.put((7 or (0 shl 4) or (3 shl 6)).toByte()).put(90.toByte())
-        buf.put((3 or (0 shl 4) or (2 shl 6)).toByte()).put(111.toByte())
-        buf.put((1 or (2 shl 4) or (1 shl 6)).toByte()).put(126.toByte())
+        // Meta bytes: [family | ai<<4 | pop<<6, yearCode, localScaleU8]
+        val scale0 = ArtistVectorMap.encodeLocalScale(0.05f)
+        val scale1 = ArtistVectorMap.encodeLocalScale(0.10f)
+        val scale2 = ArtistVectorMap.encodeLocalScale(0.05f)
+        buf.put((7 or (0 shl 4) or (3 shl 6)).toByte()).put(90.toByte()).put(scale0)
+        buf.put((3 or (0 shl 4) or (2 shl 6)).toByte()).put(111.toByte()).put(scale1)
+        buf.put((1 or (2 shl 4) or (1 shl 6)).toByte()).put(126.toByte()).put(scale2)
 
         buf.putInt(rawNames.size)
         buf.putInt(deflated.size)

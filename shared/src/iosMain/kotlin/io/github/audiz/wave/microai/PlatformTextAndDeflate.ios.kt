@@ -22,6 +22,7 @@ internal actual fun normalizeUnicodeNfc(input: String): String =
 internal actual fun inflateRawDeflate(compressed: ByteArray, expectedUncompressedSize: Int): ByteArray {
     require(expectedUncompressedSize >= 0) { "Negative uncompressed size: $expectedUncompressedSize" }
     if (expectedUncompressedSize == 0) return ByteArray(0)
+    require(compressed.isNotEmpty()) { "Empty raw DEFLATE payload for expected size $expectedUncompressedSize" }
     // NSDataCompressionAlgorithmZlib decodes raw DEFLATE (RFC 1951, wbits=-15) without zlib headers.
     val nsData = compressed.usePinned { pinned ->
         NSData.create(bytes = pinned.addressOf(0), length = compressed.size.toULong())
