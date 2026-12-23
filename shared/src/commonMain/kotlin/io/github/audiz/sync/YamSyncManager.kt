@@ -47,6 +47,7 @@ class YamSyncManager(
     internal var trackLoudnessStore: io.github.audiz.player.TrackLoudnessStore? = null
     internal var artistSimilarityStore: io.github.audiz.wave.ArtistSimilarityStore? = null
     internal var trackPlayStatsStore: io.github.audiz.player.TrackPlayStatsStore? = null
+    internal var tasteModelStore: io.github.audiz.wave.microai.TasteModelStore? = null
     internal var getLocalAccountFingerprint: (() -> String?)? = null
     var connectionState by mutableStateOf<YamSyncConnectionState>(YamSyncConnectionState.Disconnected)
         private set
@@ -1468,6 +1469,7 @@ class YamSyncManager(
             try {
                 artistSimilarityStore?.awaitLoaded()
                 trackPlayStatsStore?.awaitLoaded()
+                tasteModelStore?.awaitLoaded()
                 val outgoing = if (mode == WAVE_SYNC_PULL_ONLY) {
                     YamSyncWaveProfilePayload(mode = WAVE_SYNC_PULL_ONLY)
                 } else {
@@ -1483,6 +1485,7 @@ class YamSyncManager(
                         if (mode == WAVE_SYNC_MERGE || mode == WAVE_SYNC_PULL_ONLY) {
                             mergedEdges = artistSimilarityStore?.mergeEdges(remote.similarityEdges) ?: 0
                             mergedStats = trackPlayStatsStore?.mergeEntries(remote.trackStats.map { it.toStoreEntry() }) ?: 0
+                            tasteModelStore?.mergeReplicas(remote.microAiReplicas.mapValues { it.value.toStoreReplica() })
                         }
                         val totalArtists = artistSimilarityStore?.artistCount() ?: 0
                         waveProfileSyncMessage = when (mode) {
@@ -1514,6 +1517,7 @@ class YamSyncManager(
         if (incoming.mode != WAVE_SYNC_PULL_ONLY) {
             val mergedEdges = artistSimilarityStore?.mergeEdges(incoming.similarityEdges) ?: 0
             val mergedStats = trackPlayStatsStore?.mergeEntries(incoming.trackStats.map { it.toStoreEntry() }) ?: 0
+            tasteModelStore?.mergeReplicas(incoming.microAiReplicas.mapValues { it.value.toStoreReplica() })
             val totalArtists = artistSimilarityStore?.artistCount() ?: 0
             scope.launch(Dispatchers.Main) {
                 waveProfileSyncMessage = "Получен профиль волны: граф $totalArtists артистов (+$mergedEdges связей, +$mergedStats треков)"
@@ -1532,7 +1536,46 @@ class YamSyncManager(
         mode = mode,
         similarityEdges = artistSimilarityStore?.exportEdges().orEmpty(),
         trackStats = trackPlayStatsStore?.exportEntries().orEmpty().map { it.toSyncStat() },
+        microAiReplicas = tasteModelStore?.exportReplicas().orEmpty().mapValues { it.value.toSyncReplica() },
     )
+
+    private fun io.github.audiz.wave.microai.MicroAiDeviceReplica.toSyncReplica(): YamSyncMicroAiReplica =
+        YamSyncMicroAiReplica(
+            seq = seq,
+            stepCount = stepCount,
+            playCount = playCount,
+            skipCount = skipCount,
+            deltaBias = deltaBias,
+            deltaWeights = deltaWeights,
+            artistDeltas = artistDeltas.mapValues { (_, d) ->
+                YamSyncMicroAiArtistDelta(
+                    posW = d.posW,
+                    negW = d.negW,
+                    alpha = d.alpha,
+                    beta = d.beta,
+                    hourHist = d.hourHist,
+                )
+            },
+        )
+
+    private fun YamSyncMicroAiReplica.toStoreReplica(): io.github.audiz.wave.microai.MicroAiDeviceReplica =
+        io.github.audiz.wave.microai.MicroAiDeviceReplica(
+            seq = seq,
+            stepCount = stepCount,
+            playCount = playCount,
+            skipCount = skipCount,
+            deltaBias = deltaBias,
+            deltaWeights = deltaWeights,
+            artistDeltas = artistDeltas.mapValues { (_, d) ->
+                io.github.audiz.wave.microai.MicroAiArtistDelta(
+                    posW = d.posW,
+                    negW = d.negW,
+                    alpha = d.alpha,
+                    beta = d.beta,
+                    hourHist = d.hourHist,
+                )
+            },
+        )
 
     private fun io.github.audiz.player.TrackPlayStatEntry.toSyncStat(): YamSyncTrackPlayStat = YamSyncTrackPlayStat(
         key = key,

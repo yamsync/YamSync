@@ -174,6 +174,29 @@ internal class OurWaveSessionMood {
         }
     }
 
+    /** Pure in-session mood rejection ("Не в настроение сейчас"): cools artist & genre without long-term penalty. */
+    fun onNotInMood(track: FullTrackInfo): SessionMoodAction = synchronized(lock) {
+        _generation++
+        val artist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
+        if (artist.isNotEmpty()) {
+            cooledArtistWeights[artist] = maxOf(cooledArtistWeights[artist] ?: 0f, 1.5f)
+        }
+        val genre = track.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart).orEmpty()
+        if (genre.isNotEmpty()) {
+            genreWeights[genre] = minOf((genreWeights[genre] ?: 0f) - 0.8f, -0.8f)
+        }
+        val normTrack = normalizeCanonicalTrackId(track.id)
+        val originSeed = if (normTrack.isNotEmpty()) trackOriginSeeds[normTrack] else null
+        if (originSeed != null) {
+            rejectedSeedIds.add(originSeed)
+        }
+        SessionMoodAction(
+            shouldRebuildTail = true,
+            dropOriginSeedId = originSeed,
+            reason = "not_in_mood",
+        )
+    }
+
     fun registerBatchOrigins(origins: Map<String, String>) = synchronized(lock) {
         if (origins.isEmpty()) return@synchronized
         for ((trackId, seedId) in origins) {

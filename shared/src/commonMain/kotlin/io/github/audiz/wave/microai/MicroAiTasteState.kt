@@ -1,0 +1,516 @@
+package io.github.audiz.wave.microai
+
+import io.github.audiz.likes.LikedTrackEntry
+import kotlinx.serialization.Serializable
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+@Serializable
+internal data class MicroAiArtistDelta(
+    val posW: Float = 0f,
+    val negW: Float = 0f,
+    val alpha: Float = 0f,
+    val beta: Float = 0f,
+    val hourHist: List<Float> = emptyList(), // 8 floats: weekday[0..3] + weekend[4..7]
+)
+
+@Serializable
+internal data class MicroAiDeviceReplica(
+    val seq: Long = 0L,
+    val stepCount: Long = 0L,
+    val playCount: Long = 0L,
+    val skipCount: Long = 0L,
+    val deltaBias: Float = 0f,
+    val deltaWeights: List<Float> = List(MicroAiWeightSpec.FEATURE_COUNT) { 0f },
+    val artistDeltas: Map<String, MicroAiArtistDelta> = emptyMap(),
+)
+
+@Serializable
+internal data class MicroAiTasteModelFile(
+    val version: Int = 1,
+    val localDeviceId: String = "",
+    val replicas: Map<String, MicroAiDeviceReplica> = emptyMap(),
+)
+
+internal data class AggregatedArtistTaste(
+    val posW: Float,
+    val negW: Float,
+    val alpha: Float,
+    val beta: Float,
+    val hourHist: FloatArray, // length 8
+)
+
+internal data class AggregatedTasteModel(
+    val bias: Float,
+    val deltaWeights: FloatArray,
+    val totalSteps: Long,
+    val totalPlays: Long,
+    val totalSkips: Long,
+    val artistTaste: Map<String, AggregatedArtistTaste>,
+) {
+    val userSkipRate: Float
+        get() = ((totalSkips.toFloat() + 10f * 0.35f) / (totalPlays.toFloat() + 10f)).coerceIn(0.05f, 0.90f)
+}
+
+internal data class TasteCluster(
+    val index: Int,
+    val medoidSlot: Int,
+    val anchorSlots: IntArray,
+    val label: String,
+    val weight: Float,
+    val alpha: Float,
+    val beta: Float,
+    val hourHist: FloatArray, // normalized probability across 8 weekday/weekend x 4-part buckets
+) {
+    val meanPreference: Float get() = alpha / (alpha + beta)
+}
+
+internal data class TasteClusterSnapshot(
+    val basisEpoch: Int,
+    val clusters: List<TasteCluster>,
+    val dislikedSlots: IntArray,
+    val scriptComfortByClass: Map<ScriptClass, Float>,
+) {
+    companion object {
+        val EMPTY = TasteClusterSnapshot(
+            basisEpoch = 0,
+            clusters = emptyList(),
+            dislikedSlots = IntArray(0),
+            scriptComfortByClass = emptyMap(),
+        )
+    }
+}
+
+internal data class ThompsonClusterPick(
+    val cluster: TasteCluster,
+    val sampledValue: Float,
+    val propensity: Float,
+)
+
+internal object MicroAiCrdt {
+    const val HOUR_HIST_BUCKETS: Int = 8
+    const val MAX_CLUSTERS: Int = 8
+    private const val MAX_TRACKED_ARTISTS_PER_REPLICA: Int = 1_500
+
+    fun mergeReplicas(
+        local: Map<String, MicroAiDeviceReplica>,
+        incoming: Map<String, MicroAiDeviceReplica>,
+    ): Pair<Map<String, MicroAiDeviceReplica>, Int> {
+        val merged = LinkedHashMap<String, MicroAiDeviceReplica>(local.size + incoming.size)
+        merged.putAll(local)
+        var updatedCount = 0
+        for ((deviceId, remoteReplica) in incoming) {
+            if (deviceId.isBlank()) continue
+            val current = merged[deviceId]
+            if (current == null || remoteReplica.seq > current.seq) {
+                merged[deviceId] = sanitizeReplica(remoteReplica)
+                updatedCount++
+            }
+        }
+        return merged to updatedCount
+    }
+
+    fun sanitizeReplica(replica: MicroAiDeviceReplica): MicroAiDeviceReplica {
+        val fixedW = List(MicroAiWeightSpec.FEATURE_COUNT) { idx ->
+            replica.deltaWeights.getOrNull(idx)?.takeIf { it.isFinite() } ?: 0f
+        }
+        val fixedBias = replica.deltaBias.takeIf { it.isFinite() } ?: 0f
+        val trimmedArtists = if (replica.artistDeltas.size > MAX_TRACKED_ARTISTS_PER_REPLICA) {
+            replica.artistDeltas.entries
+                .sortedByDescending { it.value.posW + it.value.negW + it.value.alpha + it.value.beta }
+                .take(MAX_TRACKED_ARTISTS_PER_REPLICA)
+                .associate { it.key to sanitizeArtistDelta(it.value) }
+        } else {
+            replica.artistDeltas.mapValues { sanitizeArtistDelta(it.value) }
+        }
+        return replica.copy(
+            seq = replica.seq.coerceAtLeast(0L),
+            stepCount = replica.stepCount.coerceAtLeast(0L),
+            playCount = replica.playCount.coerceAtLeast(0L),
+            skipCount = replica.skipCount.coerceAtLeast(0L),
+            deltaBias = fixedBias,
+            deltaWeights = fixedW,
+            artistDeltas = trimmedArtists,
+        )
+    }
+
+    private fun sanitizeArtistDelta(d: MicroAiArtistDelta): MicroAiArtistDelta {
+        val hist = if (d.hourHist.isEmpty()) emptyList() else List(HOUR_HIST_BUCKETS) { idx ->
+            (d.hourHist.getOrNull(idx)?.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f)
+        }
+        return MicroAiArtistDelta(
+            posW = (d.posW.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f),
+            negW = (d.negW.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f),
+            alpha = (d.alpha.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f),
+            beta = (d.beta.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f),
+            hourHist = hist,
+        )
+    }
+
+    fun aggregate(replicas: Map<String, MicroAiDeviceReplica>): AggregatedTasteModel {
+        var sumBias = 0f
+        val sumW = FloatArray(MicroAiWeightSpec.FEATURE_COUNT)
+        var totalSteps = 0L
+        var totalPlays = 0L
+        var totalSkips = 0L
+        val artistAcc = HashMap<String, AggregatedArtistTaste>()
+
+        for (rep in replicas.values) {
+            sumBias += rep.deltaBias
+            for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
+                sumW[k] += rep.deltaWeights.getOrNull(k) ?: 0f
+            }
+            totalSteps += rep.stepCount
+            totalPlays += rep.playCount
+            totalSkips += rep.skipCount
+            for ((artistKey, delta) in rep.artistDeltas) {
+                val prev = artistAcc[artistKey]
+                if (prev == null) {
+                    val hist = FloatArray(HOUR_HIST_BUCKETS) { idx -> delta.hourHist.getOrNull(idx) ?: 0f }
+                    artistAcc[artistKey] = AggregatedArtistTaste(
+                        posW = delta.posW,
+                        negW = delta.negW,
+                        alpha = 1f + delta.alpha,
+                        beta = 1f + delta.beta,
+                        hourHist = hist,
+                    )
+                } else {
+                    val hist = prev.hourHist
+                    for (b in 0 until HOUR_HIST_BUCKETS) {
+                        hist[b] += delta.hourHist.getOrNull(b) ?: 0f
+                    }
+                    artistAcc[artistKey] = prev.copy(
+                        posW = prev.posW + delta.posW,
+                        negW = prev.negW + delta.negW,
+                        alpha = prev.alpha + delta.alpha,
+                        beta = prev.beta + delta.beta,
+                    )
+                }
+            }
+        }
+
+        val clampedBias = sumBias.coerceIn(-MicroAiWeightSpec.MAX_BIAS, MicroAiWeightSpec.MAX_BIAS)
+        for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
+            sumW[k] = sumW[k].coerceIn(-MicroAiWeightSpec.MAX_DELTA_WEIGHT, MicroAiWeightSpec.MAX_DELTA_WEIGHT)
+        }
+        return AggregatedTasteModel(
+            bias = clampedBias,
+            deltaWeights = sumW,
+            totalSteps = totalSteps,
+            totalPlays = totalPlays,
+            totalSkips = totalSkips,
+            artistTaste = artistAcc,
+        )
+    }
+
+    /**
+     * Anti-windup G-counter update: adds only the actually applied clamped delta to the local replica
+     * so repeated saturated gradients never accumulate runaway windup.
+     */
+    fun applyWeightStepWithAntiWindup(
+        localReplica: MicroAiDeviceReplica,
+        aggregated: AggregatedTasteModel,
+        stepBias: Float,
+        stepWeights: FloatArray,
+        activeMask: BooleanArray,
+    ): MicroAiDeviceReplica {
+        val appliedBias = (aggregated.bias + stepBias)
+            .coerceIn(-MicroAiWeightSpec.MAX_BIAS, MicroAiWeightSpec.MAX_BIAS) - aggregated.bias
+        val nextW = MutableList(MicroAiWeightSpec.FEATURE_COUNT) { k ->
+            val curLocal = localReplica.deltaWeights.getOrNull(k) ?: 0f
+            if (!activeMask[k]) {
+                curLocal
+            } else {
+                val applied = (aggregated.deltaWeights[k] + stepWeights[k])
+                    .coerceIn(-MicroAiWeightSpec.MAX_DELTA_WEIGHT, MicroAiWeightSpec.MAX_DELTA_WEIGHT) -
+                    aggregated.deltaWeights[k]
+                curLocal + applied
+            }
+        }
+        return localReplica.copy(
+            seq = localReplica.seq + 1L,
+            stepCount = localReplica.stepCount + 1L,
+            deltaBias = localReplica.deltaBias + appliedBias,
+            deltaWeights = nextW,
+        )
+    }
+
+    fun updateArtistDelta(
+        localReplica: MicroAiDeviceReplica,
+        artistKey: String,
+        addPosW: Float = 0f,
+        addNegW: Float = 0f,
+        addAlpha: Float = 0f,
+        addBeta: Float = 0f,
+        hourBucketIndex: Int = -1,
+        hourWeight: Float = 0f,
+        addPlay: Boolean = false,
+        addSkip: Boolean = false,
+    ): MicroAiDeviceReplica {
+        val nextPlays = localReplica.playCount + if (addPlay) 1L else 0L
+        val nextSkips = localReplica.skipCount + if (addSkip) 1L else 0L
+        if (artistKey.isBlank()) {
+            return localReplica.copy(seq = localReplica.seq + 1L, playCount = nextPlays, skipCount = nextSkips)
+        }
+        val map = LinkedHashMap(localReplica.artistDeltas)
+        val prev = map[artistKey] ?: MicroAiArtistDelta()
+        val nextHist = MutableList(HOUR_HIST_BUCKETS) { idx -> prev.hourHist.getOrNull(idx) ?: 0f }
+        if (hourBucketIndex in 0 until HOUR_HIST_BUCKETS && hourWeight > 0f) {
+            nextHist[hourBucketIndex] += hourWeight
+        }
+        val hasHist = nextHist.any { it > 0f }
+        map[artistKey] = MicroAiArtistDelta(
+            posW = (prev.posW + addPosW).coerceAtLeast(0f),
+            negW = (prev.negW + addNegW).coerceAtLeast(0f),
+            alpha = (prev.alpha + addAlpha).coerceAtLeast(0f),
+            beta = (prev.beta + addBeta).coerceAtLeast(0f),
+            hourHist = if (hasHist) nextHist else emptyList(),
+        )
+        return sanitizeReplica(
+            localReplica.copy(
+                seq = localReplica.seq + 1L,
+                playCount = nextPlays,
+                skipCount = nextSkips,
+                artistDeltas = map,
+            )
+        )
+    }
+
+    /**
+     * Rebuilds coherent medoid taste clusters M1..M8 and V_dislike from `artist_vectors.bin`
+     * plus deterministic liked-track warm-start and sparse CRDT artist deltas.
+     */
+    fun rebuildClusters(
+        map: ArtistVectorMap,
+        aggregated: AggregatedTasteModel,
+        likes: List<LikedTrackEntry>,
+        hiddenArtistNames: Collection<String> = emptyList(),
+        nowMs: Long = 0L,
+    ): TasteClusterSnapshot {
+        data class SlotSignal(
+            val slot: Int,
+            var posW: Float = 0f,
+            var negW: Float = 0f,
+            var alpha: Float = 1f,
+            var beta: Float = 1f,
+            val hourHist: FloatArray = FloatArray(HOUR_HIST_BUCKETS),
+        )
+
+        val bySlot = LinkedHashMap<Int, SlotSignal>()
+        val scriptWeights = HashMap<ScriptClass, Float>()
+
+        for (entry in likes) {
+            val ageDays = if (nowMs > 0L && entry.likedAt > 0L) {
+                ((nowMs - entry.likedAt).coerceAtLeast(0L) / 86_400_000f)
+            } else {
+                0f
+            }
+            val freshness = if (entry.likedAt > 0L && nowMs > 0L) 0.7f + 1.3f / (1f + ageDays / 45f) else 1.0f
+            val script = MicroAiTextClassifier.detectScript("${entry.artist} ${entry.title}")
+            scriptWeights[script] = (scriptWeights[script] ?: 0f) + freshness
+
+            val artistNames = entry.artist.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            for ((idx, rawName) in artistNames.withIndex()) {
+                val slot = map.findSlotByName(rawName)
+                if (slot < 0) continue
+                val mult = if (idx == 0) 1.0f else 0.45f
+                val sig = bySlot.getOrPut(slot) { SlotSignal(slot) }
+                sig.posW += freshness * mult
+                sig.alpha += 0.5f * mult
+            }
+        }
+
+        for ((artistKey, taste) in aggregated.artistTaste) {
+            val slot = map.findSlotByName(artistKey)
+            if (slot < 0) continue
+            val sig = bySlot.getOrPut(slot) { SlotSignal(slot) }
+            sig.posW += taste.posW
+            sig.negW += taste.negW
+            sig.alpha += (taste.alpha - 1f).coerceAtLeast(0f)
+            sig.beta += (taste.beta - 1f).coerceAtLeast(0f)
+            for (b in 0 until HOUR_HIST_BUCKETS) {
+                sig.hourHist[b] += taste.hourHist[b]
+            }
+            if (taste.posW > taste.negW) {
+                val script = MicroAiTextClassifier.detectScript(artistKey)
+                scriptWeights[script] = (scriptWeights[script] ?: 0f) + (taste.posW - taste.negW)
+            }
+        }
+
+        val dislikedSet = LinkedHashSet<Int>()
+        for (name in hiddenArtistNames) {
+            val slot = map.findSlotByName(name)
+            if (slot >= 0) dislikedSet.add(slot)
+        }
+        for (sig in bySlot.values) {
+            if (sig.negW >= 2.0f && sig.negW > sig.posW * 1.5f) {
+                dislikedSet.add(sig.slot)
+            }
+        }
+
+        val positivePool = bySlot.values
+            .filter { it.posW > it.negW && it.slot !in dislikedSet }
+            .sortedByDescending { it.posW - it.negW }
+            .take(120)
+
+        // Greedy medoid clustering using density-normalized localSimilarity (no cross-scene averaging).
+        val medoids = ArrayList<SlotSignal>(MAX_CLUSTERS)
+        for (cand in positivePool) {
+            if (medoids.size >= MAX_CLUSTERS) break
+            val tooCloseToExisting = medoids.any { existing ->
+                map.localSimilarity(existing.slot, cand.slot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD
+            }
+            if (!tooCloseToExisting) {
+                medoids.add(cand)
+            }
+        }
+
+        val membersByCluster = Array(medoids.size) { ArrayList<SlotSignal>() }
+        for (cand in positivePool) {
+            var bestIdx = -1
+            var bestSim = -1f
+            for (ci in medoids.indices) {
+                val sim = if (medoids[ci].slot == cand.slot) 1f else map.localSimilarity(medoids[ci].slot, cand.slot)
+                if (sim > bestSim) {
+                    bestSim = sim
+                    bestIdx = ci
+                }
+            }
+            if (bestIdx >= 0 && (bestSim >= 0.05f || medoids[bestIdx].slot == cand.slot)) {
+                membersByCluster[bestIdx].add(cand)
+            }
+        }
+
+        val clusters = medoids.mapIndexed { idx, medoid ->
+            val members = membersByCluster[idx].ifEmpty { listOf(medoid) }
+            val topAnchors = members.sortedByDescending { it.posW }.take(5).map { it.slot }.toIntArray()
+            var totalW = 0f
+            var sumAlpha = 1f
+            var sumBeta = 1f
+            val hist = FloatArray(HOUR_HIST_BUCKETS)
+            for (m in members) {
+                val net = (m.posW - m.negW).coerceAtLeast(0.1f)
+                totalW += net
+                sumAlpha += (m.alpha - 1f).coerceAtLeast(0f)
+                sumBeta += (m.beta - 1f).coerceAtLeast(0f)
+                for (b in 0 until HOUR_HIST_BUCKETS) hist[b] += m.hourHist[b]
+            }
+            val histSum = hist.sum()
+            if (histSum > 0f) {
+                for (b in 0 until HOUR_HIST_BUCKETS) hist[b] /= histSum
+            }
+            TasteCluster(
+                index = idx,
+                medoidSlot = medoid.slot,
+                anchorSlots = topAnchors,
+                label = map.displayName(medoid.slot),
+                weight = totalW,
+                alpha = sumAlpha.coerceAtLeast(1f),
+                beta = sumBeta.coerceAtLeast(1f),
+                hourHist = hist,
+            )
+        }
+
+        val totalScriptW = scriptWeights.values.sum()
+        val scriptComfort = if (totalScriptW <= 0f) {
+            emptyMap()
+        } else {
+            ScriptClass.entries.associateWith { cls ->
+                val share = (scriptWeights[cls] ?: 0f) / totalScriptW
+                when {
+                    share >= 0.12f -> 1.0f
+                    share >= 0.03f -> 0.35f
+                    cls == ScriptClass.OTHER_NON_LATIN -> -1.0f
+                    else -> 0.0f
+                }
+            }
+        }
+
+        return TasteClusterSnapshot(
+            basisEpoch = map.basisEpoch,
+            clusters = clusters,
+            dislikedSlots = dislikedSet.toIntArray(),
+            scriptComfortByClass = scriptComfort,
+        )
+    }
+
+    /**
+     * Thompson Sampling over Beta(alpha_k, beta_k) for EXPLORING cluster selection.
+     * Estimates selection propensity via quick Monte-Carlo shares for off-policy IPS.
+     */
+    fun sampleExploreCluster(
+        clusters: List<TasteCluster>,
+        excludedClusterIndices: Set<Int> = emptySet(),
+        random: Random = Random.Default,
+    ): ThompsonClusterPick? {
+        val eligible = clusters.filter { it.index !in excludedClusterIndices }
+        if (eligible.isEmpty()) return null
+        if (eligible.size == 1) {
+            return ThompsonClusterPick(eligible[0], eligible[0].meanPreference, 1.0f)
+        }
+        val draws = FloatArray(eligible.size) { i ->
+            sampleBeta(eligible[i].alpha, eligible[i].beta, random)
+        }
+        var bestIdx = 0
+        for (i in 1 until draws.size) {
+            if (draws[i] > draws[bestIdx]) bestIdx = i
+        }
+        // Lightweight 32-trial Monte-Carlo propensity estimate (costs < 20 microseconds).
+        val mcTrials = 32
+        var wins = 1
+        for (t in 0 until mcTrials) {
+            var mcBest = 0
+            var mcBestVal = -1f
+            for (i in eligible.indices) {
+                val v = sampleBeta(eligible[i].alpha, eligible[i].beta, random)
+                if (v > mcBestVal) {
+                    mcBestVal = v
+                    mcBest = i
+                }
+            }
+            if (mcBest == bestIdx) wins++
+        }
+        val propensity = (wins.toFloat() / (mcTrials + 1).toFloat()).coerceIn(0.02f, 1.0f)
+        return ThompsonClusterPick(
+            cluster = eligible[bestIdx],
+            sampledValue = draws[bestIdx],
+            propensity = propensity,
+        )
+    }
+
+    internal fun sampleBeta(alpha: Float, beta: Float, random: Random): Float {
+        val a = alpha.coerceAtLeast(0.1f).toDouble()
+        val b = beta.coerceAtLeast(0.1f).toDouble()
+        val ga = sampleGamma(a, random)
+        val gb = sampleGamma(b, random)
+        val denom = ga + gb
+        return if (denom <= 1e-12) 0.5f else (ga / denom).toFloat().coerceIn(0f, 1f)
+    }
+
+    // Marsaglia & Tsang (2000) Gamma sampler for shape > 0.
+    private fun sampleGamma(shape: Double, random: Random): Double {
+        if (shape < 1.0) {
+            val u = random.nextDouble().coerceIn(1e-12, 1.0 - 1e-12)
+            return sampleGamma(shape + 1.0, random) * exp(ln(u) / shape)
+        }
+        val d = shape - 1.0 / 3.0
+        val c = 1.0 / sqrt(9.0 * d)
+        while (true) {
+            val z = nextGaussian(random)
+            val v0 = 1.0 + c * z
+            if (v0 <= 0.0) continue
+            val v = v0 * v0 * v0
+            val u = random.nextDouble().coerceIn(1e-12, 1.0 - 1e-12)
+            if (u < 1.0 - 0.0331 * z * z * z * z) return d * v
+            if (ln(u) < 0.5 * z * z + d * (1.0 - v + ln(v))) return d * v
+        }
+    }
+
+    private fun nextGaussian(random: Random): Double {
+        val u1 = random.nextDouble().coerceIn(1e-12, 1.0 - 1e-12)
+        val u2 = random.nextDouble()
+        return sqrt(-2.0 * ln(u1)) * kotlin.math.cos(2.0 * kotlin.math.PI * u2)
+    }
+}

@@ -10,6 +10,8 @@ import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.ui.BackgroundPattern
 import io.github.audiz.addons.loadBundledAiBlacklist
 import io.github.audiz.wave.microai.ArtistVectorMap
+import io.github.audiz.wave.microai.MicroAiRanker
+import io.github.audiz.wave.microai.TasteModelStore
 import io.github.audiz.wave.microai.loadBundledArtistVectorMap
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
@@ -1017,8 +1019,30 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         )
     }
 
+    internal val tasteModelStore: TasteModelStore = TasteModelStore(
+        scope = viewModelScope,
+        getMusicStoragePath = { settingsManager.musicStoragePath },
+    )
+
     @Volatile
     private var artistVectorMap: ArtistVectorMap? = null
+
+    private fun shouldSkipTrackByAi(track: FullTrackInfo): Boolean {
+        val isLiked: () -> Boolean = { playlistManager.isTrackLiked(track) }
+        if (aiFilterCoordinator.shouldSkipInWave(track, isLiked)) return true
+        val map = artistVectorMap ?: return false
+        val slots = map.resolveTrackSlots(track.artists, track.artists.firstOrNull()?.name.orEmpty()) ?: return false
+        val aiLevel = maxOf(
+            map.aiLevel(slots.primarySlot),
+            if (slots.secondarySlot >= 0) map.aiLevel(slots.secondarySlot) else 0,
+        )
+        if (aiLevel < 2) return false
+        return MicroAiRanker.shouldBlockByAiLevel(
+            aiLevel = aiLevel,
+            aiFilterMode = aiFilterCoordinator.aiFilterMode,
+            isTrackOrArtistLiked = aiFilterCoordinator.isArtistIdLiked(track.artists) || isLiked(),
+        )
+    }
 
     private val ourWaveEngine: io.github.audiz.wave.OurWaveEngine by lazy {
         io.github.audiz.wave.OurWaveEngine(
@@ -1027,7 +1051,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             recentPlaybackHistory = recentPlaybackHistory,
             getDownloadedTracks = { scanDownloadedTracks(settingsManager.musicStoragePath) },
             isTrackDisliked = { track -> playlistManager.isTrackOrArtistHidden(track) },
-            shouldSkipTrack = { track -> aiFilterCoordinator.shouldSkipInWave(track) { playlistManager.isTrackLiked(track) } },
+            shouldSkipTrack = ::shouldSkipTrackByAi,
             isRecentRepeat = { track ->
                 val limit = waveLoopHistoryLimit
                 waveLoopProtectionEnabled && recentPlaybackHistory.wasTrackPlayedRecently(track, limit)
@@ -1050,8 +1074,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         repository = repository,
         getAccessToken = { settingsManager.currentAccessToken },
         shouldSkipRecommendedTrack = { track ->
-            playlistManager.isTrackOrArtistHidden(track) ||
-                aiFilterCoordinator.shouldSkipInWave(track) { playlistManager.isTrackLiked(track) }
+            playlistManager.isTrackOrArtistHidden(track) || shouldSkipTrackByAi(track)
         },
         isRecentRepeat = { track ->
             val limit = waveLoopHistoryLimit
@@ -1273,6 +1296,16 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                     artist = dailyArtist,
                     listenedMs = details.listenedMs,
                 )
+                if (!waveManager.isWaveMode || !waveManager.isOurWaveActive) {
+                    val ratioOk = details.durationMs > 0L && details.listenedMs >= (details.durationMs * 65L) / 100L
+                    if (details.isValidCompletion || ratioOk) {
+                        val key = io.github.audiz.wave.microai.ArtistNameNormalizer.normalizeArtistMatchKey(dailyArtist)
+                        tasteModelStore.recordAppWidePositiveListen(
+                            artistKey = key,
+                            weight = if (details.isValidCompletion) 0.5f else 0.25f,
+                        )
+                    }
+                }
             }
             recentPlaybackHistory.latestCoverUri(onlyMeaningfulListens = true)?.let {
                 latestHistoryCoverUri = it
@@ -1417,6 +1450,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         trackLoudnessStore = this@SearchViewModel.trackLoudnessStore
         artistSimilarityStore = this@SearchViewModel.artistSimilarityStore
         trackPlayStatsStore = this@SearchViewModel.trackPlayStatsStore
+        tasteModelStore = this@SearchViewModel.tasteModelStore
         getLocalAccountFingerprint = {
             playlistManager.userPlaylists.firstOrNull { it.uid > 0L }?.uid?.let { uid ->
                 "uid:${uid.toString().hashCode().toUInt().toString(16)}"
@@ -1622,6 +1656,14 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             }
         }
         aiFilterCoordinator.loadBundledBlacklist()
+        tasteModelStore.preload()
+        waveManager.attachMicroAi(
+            tasteModelStore = tasteModelStore,
+            getArtistVectorMap = { artistVectorMap },
+            getLikedTracks = { playlistManager.likedTracksStore.allEntriesUnorderedSnapshot().second },
+            getHiddenArtists = { playlistManager.hiddenRecommendationsStore.allHiddenArtists().mapTo(HashSet()) { it.name } },
+            getSimilarityGraph = { artistSimilarityStore.snapshotGraph() },
+        )
         viewModelScope.launch {
             try {
                 artistVectorMap = loadBundledArtistVectorMap()
@@ -2911,6 +2953,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     override fun onCleared() {
         super.onCleared()
         artistSimilarityStore.close()
+        tasteModelStore.close()
         ourWaveTraceLogger.close()
         trackPlayStatsStore.close()
         listeningDailyStore.close()

@@ -92,6 +92,11 @@ class AiFilterCoordinator(
         }
     }
 
+    fun isArtistIdLiked(artists: List<FullArtistInfo>): Boolean {
+        val ids = likedArtistIds ?: return false
+        return artists.any { it.id > 0L && it.id in ids }
+    }
+
     fun shouldSkipInWave(track: FullTrackInfo, isTrackLiked: () -> Boolean): Boolean =
         aiFilterMode == AiFilterMode.SKIP_IN_WAVE &&
             aiBlacklist?.shouldSkipInWave(track, likedArtistIds, isTrackLiked) == true

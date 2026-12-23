@@ -135,9 +135,30 @@ data class YamSyncTrackPlayStat(
 )
 
 @Serializable
+data class YamSyncMicroAiArtistDelta(
+    val posW: Float = 0f,
+    val negW: Float = 0f,
+    val alpha: Float = 0f,
+    val beta: Float = 0f,
+    val hourHist: List<Float> = emptyList(),
+)
+
+@Serializable
+data class YamSyncMicroAiReplica(
+    val seq: Long = 0L,
+    val stepCount: Long = 0L,
+    val playCount: Long = 0L,
+    val skipCount: Long = 0L,
+    val deltaBias: Float = 0f,
+    val deltaWeights: List<Float> = emptyList(),
+    val artistDeltas: Map<String, YamSyncMicroAiArtistDelta> = emptyMap(),
+)
+
+@Serializable
 data class YamSyncWaveProfilePayload(
     val version: Int = 1,
     val mode: String = "merge",
     val similarityEdges: Map<String, Map<String, Float>> = emptyMap(),
     val trackStats: List<YamSyncTrackPlayStat> = emptyList(),
+    val microAiReplicas: Map<String, YamSyncMicroAiReplica> = emptyMap(),
 )
