@@ -9,6 +9,8 @@ import io.github.audiz.addons.AiBlacklist
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.ui.BackgroundPattern
 import io.github.audiz.addons.loadBundledAiBlacklist
+import io.github.audiz.wave.microai.ArtistVectorMap
+import io.github.audiz.wave.microai.loadBundledArtistVectorMap
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
 import io.github.audiz.models.toTrackInfo
@@ -1015,6 +1017,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         )
     }
 
+    @Volatile
+    private var artistVectorMap: ArtistVectorMap? = null
+
     private val ourWaveEngine: io.github.audiz.wave.OurWaveEngine by lazy {
         io.github.audiz.wave.OurWaveEngine(
             repository = repository,
@@ -1036,6 +1041,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             traceLogger = ourWaveTraceLogger,
             trackPlayStatsStore = trackPlayStatsStore,
             aiWaveCoordinator = aiWaveCoordinator,
+            getArtistVectorMap = { artistVectorMap },
         )
     }
 
@@ -1616,6 +1622,15 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             }
         }
         aiFilterCoordinator.loadBundledBlacklist()
+        viewModelScope.launch {
+            try {
+                artistVectorMap = loadBundledArtistVectorMap()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLogger.w("ArtistVectorMap", "Не удалось загрузить встроенную 32D-карту артистов: ${e.message}")
+            }
+        }
         io.github.audiz.ui.CoverImageLoader.repository = repository
         waveManager.attachPlayback(playbackManager)
         playbackManager.isTrackLiked = { id ->

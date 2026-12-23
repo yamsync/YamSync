@@ -1800,6 +1800,7 @@ class WaveManager(
                 confidenceAfter = kotlin.math.round(snap.moodConfidence * 100f) / 100f,
                 action = actionName,
                 reason = action.reason,
+                tdiTeam = effectiveBreakdown?.tdiTeam,
                 cooledArtists = snap.cooledArtists.toList(),
             )
         )
@@ -1832,6 +1833,9 @@ class WaveManager(
                 isLikedBeforePlay = startSnap?.isLikedBeforePlay ?: false,
                 isSoftLikedBeforePlay = startSnap?.isSoftLikedBeforePlay ?: false,
                 sessionArtistCooldownBeforePlay = startSnap?.sessionArtistCooldownBeforePlay ?: false,
+                tdiTeam = effectiveBreakdown?.tdiTeam,
+                tdiRankA = effectiveBreakdown?.tdiRankA ?: -1,
+                tdiRankB = effectiveBreakdown?.tdiRankB ?: -1,
                 scoreBreakdown = effectiveBreakdown,
             )
         )

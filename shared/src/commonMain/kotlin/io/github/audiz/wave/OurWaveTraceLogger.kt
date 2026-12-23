@@ -33,9 +33,16 @@ internal data class WaveScoreTraceItem(
     val modeW: Float = 0f,
     val freshW: Float = 0f,
     val cooldownW: Float = 0f,
+    val vecW: Float = 0f,
+    val vecPos: Float = 0f,
+    val vecRep: Float = 0f,
+    val vecMeta: Float = 0f,
     val jitter: Float = 0f,
     val propensity: Float = 1f,
     val explored: Boolean = false,
+    val tdiTeam: String? = null,
+    val tdiRankA: Int = -1,
+    val tdiRankB: Int = -1,
 )
 
 @Serializable
@@ -54,6 +61,13 @@ internal data class WaveMlPoolItem(
     val modeW: Float = 0f,
     val freshW: Float = 0f,
     val cooldownW: Float = 0f,
+    val vecW: Float = 0f,
+    val vecPos: Float = 0f,
+    val vecRep: Float = 0f,
+    val vecMeta: Float = 0f,
+    val tdiTeam: String? = null,
+    val tdiRankA: Int = -1,
+    val tdiRankB: Int = -1,
 )
 
 @Serializable
@@ -67,6 +81,7 @@ internal data class WaveMlPoolTrace(
     val moodConfidence: Float,
     val poolSize: Int,
     val epsilon: Float = 0f,
+    val experiment: String? = null,
     val topCandidates: List<WaveMlPoolItem> = emptyList(),
 )
 
@@ -100,6 +115,9 @@ internal data class WaveMlOutcomeTrace(
     val isLikedBeforePlay: Boolean = false,
     val isSoftLikedBeforePlay: Boolean = false,
     val sessionArtistCooldownBeforePlay: Boolean = false,
+    val tdiTeam: String? = null,
+    val tdiRankA: Int = -1,
+    val tdiRankB: Int = -1,
     val scoreBreakdown: WaveScoreTraceItem? = null,
 )
 
@@ -162,6 +180,7 @@ internal data class WaveOutcomeTrace(
     val confidenceAfter: Float,
     val action: String = "none",
     val reason: String? = null,
+    val tdiTeam: String? = null,
     val cooledArtists: List<String> = emptyList(),
 )
 

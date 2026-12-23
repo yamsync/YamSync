@@ -25,6 +25,11 @@ import io.github.audiz.util.AppLogger
 import io.github.audiz.wave.ai.AiTimelineEntry
 import io.github.audiz.wave.ai.AiWaveCoordinator
 import io.github.audiz.wave.ai.AiWaveSessionContext
+import io.github.audiz.wave.microai.ArtistVectorMap
+import io.github.audiz.wave.microai.TeamDraftInterleaver
+import io.github.audiz.wave.microai.Vector32dBreakdown
+import io.github.audiz.wave.microai.Vector32dScoringContext
+import io.github.audiz.wave.microai.WaveRankerExperimentMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -643,6 +648,14 @@ internal object OurWaveRanker {
         val traceItems: List<WaveScoreTraceItem>,
         val topPoolCandidates: List<WaveMlPoolItem> = emptyList(),
         val explorationEpsilon: Float = 0f,
+        val experimentName: String? = null,
+    )
+
+    private data class DiversifiedPick(
+        val candidate: RankedCandidate,
+        val effectiveScore: Float,
+        val propensity: Float,
+        val explored: Boolean,
     )
 
     private data class MoodBreakdown(
@@ -704,10 +717,23 @@ internal object OurWaveRanker {
         focusedArtist: String? = null,
         nowMs: Long = 0L,
         explorationEpsilon: Float = 0f,
+        artistVectorMap: ArtistVectorMap? = null,
+        experimentMode: WaveRankerExperimentMode = WaveRankerExperimentMode.BASELINE_ONLY,
         random: Random = Random.Default,
     ): RankedWaveResult {
         if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
         val safeEpsilon = explorationEpsilon.coerceIn(0f, 0.5f)
+        val effectiveExperiment = when {
+            artistVectorMap == null -> WaveRankerExperimentMode.BASELINE_ONLY
+            experimentMode == WaveRankerExperimentMode.TEAM_DRAFT_INTERLEAVING && focusedArtist != null ->
+                WaveRankerExperimentMode.VECTOR32D_ONLY
+            else -> experimentMode
+        }
+        val vectorContext = if (artistVectorMap != null && effectiveExperiment != WaveRankerExperimentMode.BASELINE_ONLY) {
+            Vector32dScoringContext.build(artistVectorMap, profile, sessionMood)
+        } else {
+            null
+        }
 
         val maxPerArtistInBatch = when (mode) {
             OurWaveMode.DISCOVER -> 1
@@ -845,12 +871,20 @@ internal object OurWaveRanker {
             val jitter = random.nextFloat() * 0.65f
             val baseScore = artistContribution + genreContribution + moodBreakdown.total + modeAdjustment +
                 freshnessAdjustment + sessionCooldown + jitter
+            val vecBreakdown = vectorContext?.score(
+                track = track,
+                primaryArtistKey = primaryArtist,
+                rawArtistScore = rawArtistScore,
+                mode = mode,
+                phase = sessionMood.phase,
+            ) ?: Vector32dBreakdown.ZERO
             RankedCandidate(
                 track = track,
                 primaryArtist = primaryArtist,
                 originSeed = originSeed,
                 isFamiliar = isLiked,
                 baseScore = baseScore,
+                vecScore = baseScore + vecBreakdown.total,
                 artistW = artistContribution,
                 genreW = genreContribution,
                 moodW = moodBreakdown.moodOther,
@@ -859,15 +893,187 @@ internal object OurWaveRanker {
                 modeW = modeAdjustment,
                 freshW = freshnessAdjustment,
                 cooldownW = sessionCooldown,
+                vecW = vecBreakdown.total,
+                vecPos = vecBreakdown.positive,
+                vecRep = vecBreakdown.repulsion,
+                vecMeta = vecBreakdown.metaAdj,
                 jitter = jitter,
             )
-        }.toMutableList()
+        }
 
-        val topPoolSnapshot = scored.sortedByDescending { it.baseScore }.take(ML_POOL_LOG_LIMIT)
-        val pickedMetaByTrackId = HashMap<String, Triple<Int, Float, Boolean>>(minOf(limit, scored.size) * 2)
+        val interleaveClusters = sessionMood.phase == WaveMoodPhase.EXPLORING && originSeedsByTrackId.isNotEmpty()
+        val canExplore = safeEpsilon > 0f && focusedArtist == null
+
+        fun runSelect(useVectorScore: Boolean): List<DiversifiedPick> = selectDiversified(
+            candidates = scored,
+            useVectorScore = useVectorScore,
+            limit = limit,
+            mode = mode,
+            focusedArtist = focusedArtist,
+            maxPerArtistInBatch = maxPerArtistInBatch,
+            hardMaxPerArtist = hardMaxPerArtist,
+            minArtistSpacing = minArtistSpacing,
+            recentArtistNames = recentArtistNames,
+            startsAfterFamiliar = startsAfterFamiliar,
+            interleaveClusters = interleaveClusters,
+            canExplore = canExplore,
+            safeEpsilon = safeEpsilon,
+            random = random,
+        )
 
         val selected = ArrayList<FullTrackInfo>(minOf(limit, scored.size))
         val traceItems = ArrayList<WaveScoreTraceItem>(minOf(limit, scored.size))
+        data class PickedLogMeta(
+            val pos: Int,
+            val propensity: Float,
+            val explored: Boolean,
+            val tdiTeam: String?,
+            val tdiRankA: Int,
+            val tdiRankB: Int,
+        )
+        val pickedMetaByTrackId = HashMap<String, PickedLogMeta>(minOf(limit, scored.size) * 2)
+
+        val experimentName: String?
+        val topPoolSnapshot: List<RankedCandidate>
+        val poolUsesVectorScore: Boolean
+
+        when (effectiveExperiment) {
+            WaveRankerExperimentMode.TEAM_DRAFT_INTERLEAVING -> {
+                experimentName = EXPERIMENT_TDI_V1_VEC32D
+                poolUsesVectorScore = true
+                val picksA = runSelect(useVectorScore = false)
+                val picksB = runSelect(useVectorScore = true)
+                val interleaved = TeamDraftInterleaver.interleave(
+                    listA = picksA,
+                    listB = picksB,
+                    limit = limit,
+                    idOf = { it.candidate.track.id },
+                    artistKeyOf = { it.candidate.primaryArtist },
+                    allowAdjacentSameArtist = focusedArtist != null,
+                    random = random,
+                )
+                interleaved.forEachIndexed { pos, pick ->
+                    val dp = pick.item
+                    selected.add(dp.candidate.track)
+                    traceItems.add(
+                        dp.candidate.toTraceItem(
+                            scoreOverride = dp.effectiveScore,
+                            propensity = dp.propensity,
+                            explored = dp.explored,
+                            tdiTeam = pick.team,
+                            tdiRankA = pick.rankA,
+                            tdiRankB = pick.rankB,
+                        )
+                    )
+                    pickedMetaByTrackId[dp.candidate.track.id] = PickedLogMeta(
+                        pos = pos,
+                        propensity = dp.propensity,
+                        explored = dp.explored,
+                        tdiTeam = pick.team,
+                        tdiRankA = pick.rankA,
+                        tdiRankB = pick.rankB,
+                    )
+                }
+                val topA = scored.sortedByDescending { it.baseScore }.take(ML_POOL_LOG_LIMIT)
+                val topB = scored.sortedByDescending { it.vecScore }.take(ML_POOL_LOG_LIMIT)
+                val merged = LinkedHashMap<String, RankedCandidate>(ML_POOL_LOG_LIMIT * 2)
+                for (c in topB) {
+                    if (merged.size < ML_POOL_LOG_LIMIT) merged[c.track.id] = c
+                }
+                for (c in topA) {
+                    if (merged.size < ML_POOL_LOG_LIMIT && c.track.id !in merged) merged[c.track.id] = c
+                }
+                topPoolSnapshot = merged.values.toList()
+            }
+            WaveRankerExperimentMode.VECTOR32D_ONLY -> {
+                experimentName = EXPERIMENT_VEC32D_V1
+                poolUsesVectorScore = true
+                val picks = runSelect(useVectorScore = true)
+                picks.forEachIndexed { pos, dp ->
+                    selected.add(dp.candidate.track)
+                    traceItems.add(
+                        dp.candidate.toTraceItem(
+                            scoreOverride = dp.effectiveScore,
+                            propensity = dp.propensity,
+                            explored = dp.explored,
+                        )
+                    )
+                    pickedMetaByTrackId[dp.candidate.track.id] = PickedLogMeta(
+                        pos = pos,
+                        propensity = dp.propensity,
+                        explored = dp.explored,
+                        tdiTeam = null,
+                        tdiRankA = -1,
+                        tdiRankB = pos,
+                    )
+                }
+                topPoolSnapshot = scored.sortedByDescending { it.vecScore }.take(ML_POOL_LOG_LIMIT)
+            }
+            WaveRankerExperimentMode.BASELINE_ONLY -> {
+                experimentName = null
+                poolUsesVectorScore = false
+                val picks = runSelect(useVectorScore = false)
+                picks.forEachIndexed { pos, dp ->
+                    selected.add(dp.candidate.track)
+                    traceItems.add(
+                        dp.candidate.toTraceItem(
+                            scoreOverride = dp.effectiveScore,
+                            propensity = dp.propensity,
+                            explored = dp.explored,
+                        )
+                    )
+                    pickedMetaByTrackId[dp.candidate.track.id] = PickedLogMeta(
+                        pos = pos,
+                        propensity = dp.propensity,
+                        explored = dp.explored,
+                        tdiTeam = null,
+                        tdiRankA = pos,
+                        tdiRankB = -1,
+                    )
+                }
+                topPoolSnapshot = scored.sortedByDescending { it.baseScore }.take(ML_POOL_LOG_LIMIT)
+            }
+        }
+
+        val topPoolCandidates = topPoolSnapshot.map { cand ->
+            val pickedMeta = pickedMetaByTrackId[cand.track.id]
+            cand.toMlPoolItem(
+                scoreOverride = if (poolUsesVectorScore) cand.vecScore else cand.baseScore,
+                pickedPos = pickedMeta?.pos ?: -1,
+                propensity = pickedMeta?.propensity ?: 0f,
+                explored = pickedMeta?.explored ?: false,
+                tdiTeam = pickedMeta?.tdiTeam,
+                tdiRankA = pickedMeta?.tdiRankA ?: -1,
+                tdiRankB = pickedMeta?.tdiRankB ?: -1,
+            )
+        }
+        return RankedWaveResult(
+            tracks = selected,
+            traceItems = traceItems,
+            topPoolCandidates = topPoolCandidates,
+            explorationEpsilon = safeEpsilon,
+            experimentName = experimentName,
+        )
+    }
+
+    private fun selectDiversified(
+        candidates: List<RankedCandidate>,
+        useVectorScore: Boolean,
+        limit: Int,
+        mode: OurWaveMode,
+        focusedArtist: String?,
+        maxPerArtistInBatch: Int,
+        hardMaxPerArtist: Int?,
+        minArtistSpacing: Int,
+        recentArtistNames: List<String>,
+        startsAfterFamiliar: Boolean,
+        interleaveClusters: Boolean,
+        canExplore: Boolean,
+        safeEpsilon: Float,
+        random: Random,
+    ): List<DiversifiedPick> {
+        val pool = candidates.toMutableList()
+        val pickedList = ArrayList<DiversifiedPick>(minOf(limit, pool.size))
         val recentWindow = ArrayDeque<String>()
         for (name in recentArtistNames.takeLast(minArtistSpacing)) {
             val norm = normalizeTrackTastePart(name)
@@ -878,12 +1084,10 @@ internal object OurWaveRanker {
         var lastOriginSeed: String? = null
         var lastSelectedArtist: String? = null
         var tracksSinceLastFamiliar = if (startsAfterFamiliar) 0 else FAMILIAR_MIN_SPACING
-        val interleaveClusters = sessionMood.phase == WaveMoodPhase.EXPLORING && originSeedsByTrackId.isNotEmpty()
-        val canExplore = safeEpsilon > 0f && focusedArtist == null
-        val strictEligible = if (canExplore) ArrayList<Pair<Int, Float>>(scored.size) else null
-        val fallbackEligible = if (canExplore) ArrayList<Pair<Int, Float>>(scored.size) else null
+        val strictEligible = if (canExplore) ArrayList<Pair<Int, Float>>(pool.size) else null
+        val fallbackEligible = if (canExplore) ArrayList<Pair<Int, Float>>(pool.size) else null
 
-        while (selected.size < limit && scored.isNotEmpty()) {
+        while (pickedList.size < limit && pool.isNotEmpty()) {
             var bestStrictIdx = -1
             var bestStrictScore = Float.NEGATIVE_INFINITY
             var bestFallbackIdx = -1
@@ -894,8 +1098,8 @@ internal object OurWaveRanker {
             strictEligible?.clear()
             fallbackEligible?.clear()
 
-            for (i in scored.indices) {
-                val cand = scored[i]
+            for (i in pool.indices) {
+                val cand = pool[i]
                 val artist = cand.primaryArtist
                 val isFocused = focusedArtist != null && artist == focusedArtist
                 val batchCount = if (artist.isEmpty()) 0 else artistCountsInBatch[artist] ?: 0
@@ -917,7 +1121,8 @@ internal object OurWaveRanker {
                 } else {
                     0f
                 }
-                val effectiveBase = cand.baseScore + clusterBonus
+                val candScore = if (useVectorScore) cand.vecScore else cand.baseScore
+                val effectiveBase = candScore + clusterBonus
 
                 if (satisfiesStrict) {
                     strictEligible?.add(i to effectiveBase)
@@ -957,7 +1162,7 @@ internal object OurWaveRanker {
                 preferStrongFallback -> bestFallbackIdx
                 bestStrictIdx >= 0 -> bestStrictIdx
                 bestFallbackIdx >= 0 -> bestFallbackIdx
-                selected.isEmpty() && bestAdjacentFallbackIdx >= 0 -> bestAdjacentFallbackIdx
+                pickedList.isEmpty() && bestAdjacentFallbackIdx >= 0 -> bestAdjacentFallbackIdx
                 else -> break
             }
 
@@ -986,12 +1191,16 @@ internal object OurWaveRanker {
                 }
             }
 
-            val pickedPos = selected.size
-            val picked = scored.removeAt(chosenIdx)
-            selected.add(picked.track)
-            val roundedPropensity = round4(propensity)
-            traceItems.add(picked.toTraceItem(propensity = roundedPropensity, explored = explored))
-            pickedMetaByTrackId[picked.track.id] = Triple(pickedPos, roundedPropensity, explored)
+            val picked = pool.removeAt(chosenIdx)
+            val chosenScore = if (useVectorScore) picked.vecScore else picked.baseScore
+            pickedList.add(
+                DiversifiedPick(
+                    candidate = picked,
+                    effectiveScore = chosenScore,
+                    propensity = round4(propensity),
+                    explored = explored,
+                )
+            )
             lastOriginSeed = picked.originSeed
             if (picked.originSeed != null) {
                 originCountsInBatch[picked.originSeed] = (originCountsInBatch[picked.originSeed] ?: 0) + 1
@@ -1006,20 +1215,7 @@ internal object OurWaveRanker {
                 lastSelectedArtist = null
             }
         }
-        val topPoolCandidates = topPoolSnapshot.map { cand ->
-            val pickedMeta = pickedMetaByTrackId[cand.track.id]
-            cand.toMlPoolItem(
-                pickedPos = pickedMeta?.first ?: -1,
-                propensity = pickedMeta?.second ?: 0f,
-                explored = pickedMeta?.third ?: false,
-            )
-        }
-        return RankedWaveResult(
-            tracks = selected,
-            traceItems = traceItems,
-            topPoolCandidates = topPoolCandidates,
-            explorationEpsilon = safeEpsilon,
-        )
+        return pickedList
     }
 
     private fun computeMoodAdjustment(
@@ -1120,6 +1316,7 @@ internal object OurWaveRanker {
         val originSeed: String?,
         val isFamiliar: Boolean,
         val baseScore: Float,
+        val vecScore: Float,
         val artistW: Float,
         val genreW: Float,
         val moodW: Float,
@@ -1128,9 +1325,20 @@ internal object OurWaveRanker {
         val modeW: Float,
         val freshW: Float,
         val cooldownW: Float,
+        val vecW: Float,
+        val vecPos: Float,
+        val vecRep: Float,
+        val vecMeta: Float,
         val jitter: Float,
     ) {
-        fun toTraceItem(propensity: Float = 1f, explored: Boolean = false): WaveScoreTraceItem = WaveScoreTraceItem(
+        fun toTraceItem(
+            scoreOverride: Float = baseScore,
+            propensity: Float = 1f,
+            explored: Boolean = false,
+            tdiTeam: String? = null,
+            tdiRankA: Int = -1,
+            tdiRankB: Int = -1,
+        ): WaveScoreTraceItem = WaveScoreTraceItem(
             id = track.id,
             artist = track.artists.joinToString(", ") { it.name },
             title = track.title,
@@ -1138,7 +1346,7 @@ internal object OurWaveRanker {
             year = track.albums.firstOrNull()?.year,
             originSeed = originSeed,
             isLiked = isFamiliar,
-            score = round2(baseScore),
+            score = round2(scoreOverride),
             artistW = round2(artistW),
             genreW = round2(genreW),
             moodW = round2(moodW),
@@ -1147,15 +1355,30 @@ internal object OurWaveRanker {
             modeW = round2(modeW),
             freshW = round2(freshW),
             cooldownW = round2(cooldownW),
+            vecW = round2(vecW),
+            vecPos = round2(vecPos),
+            vecRep = round2(vecRep),
+            vecMeta = round2(vecMeta),
             jitter = round2(jitter),
             propensity = propensity,
             explored = explored,
+            tdiTeam = tdiTeam,
+            tdiRankA = tdiRankA,
+            tdiRankB = tdiRankB,
         )
 
-        fun toMlPoolItem(pickedPos: Int, propensity: Float, explored: Boolean): WaveMlPoolItem = WaveMlPoolItem(
+        fun toMlPoolItem(
+            scoreOverride: Float = baseScore,
+            pickedPos: Int,
+            propensity: Float,
+            explored: Boolean,
+            tdiTeam: String? = null,
+            tdiRankA: Int = -1,
+            tdiRankB: Int = -1,
+        ): WaveMlPoolItem = WaveMlPoolItem(
             id = track.id,
             artist = track.artists.joinToString(", ") { it.name },
-            score = round2(baseScore),
+            score = round2(scoreOverride),
             propensity = propensity,
             pickedPos = pickedPos,
             explored = explored,
@@ -1167,6 +1390,13 @@ internal object OurWaveRanker {
             modeW = round2(modeW),
             freshW = round2(freshW),
             cooldownW = round2(cooldownW),
+            vecW = round2(vecW),
+            vecPos = round2(vecPos),
+            vecRep = round2(vecRep),
+            vecMeta = round2(vecMeta),
+            tdiTeam = tdiTeam,
+            tdiRankA = tdiRankA,
+            tdiRankB = tdiRankB,
         )
     }
 
@@ -1229,6 +1459,8 @@ internal object OurWaveRanker {
 
     private const val ML_POOL_LOG_LIMIT = 25
     private const val EXPLORATION_TOP_K = 5
+    private const val EXPERIMENT_TDI_V1_VEC32D = "tdi_v1_vec32d"
+    private const val EXPERIMENT_VEC32D_V1 = "vec32d_v1"
 
     fun buildCalibrationAnchors(
         seedTracks: List<FullTrackInfo>,
@@ -1301,6 +1533,8 @@ class OurWaveEngine internal constructor(
     private val traceLogger: OurWaveTraceLogger? = null,
     private val trackPlayStatsStore: TrackPlayStatsStore? = null,
     private val aiWaveCoordinator: AiWaveCoordinator? = null,
+    private val getArtistVectorMap: () -> ArtistVectorMap? = { null },
+    private val rankerExperimentMode: () -> WaveRankerExperimentMode = { WaveRankerExperimentMode.TEAM_DRAFT_INTERLEAVING },
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
     private data class CachedRadioEntry(
@@ -2057,6 +2291,8 @@ class OurWaveEngine internal constructor(
             focusedArtist = exclusiveArtist,
             nowMs = now,
             explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+            artistVectorMap = getArtistVectorMap(),
+            experimentMode = rankerExperimentMode(),
         )
         val batchId = newBatchId(now)
         val finalTracks = anchorTracks + tailResult.tracks
@@ -2122,6 +2358,7 @@ class OurWaveEngine internal constructor(
                     moodConfidence = roundedMoodConfidence,
                     poolSize = filtered.size,
                     epsilon = tailResult.explorationEpsilon,
+                    experiment = tailResult.experimentName,
                     topCandidates = tailResult.topPoolCandidates,
                 )
             )
@@ -2221,6 +2458,8 @@ class OurWaveEngine internal constructor(
             trackStats = statsView,
             nowMs = now,
             explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+            artistVectorMap = getArtistVectorMap(),
+            experimentMode = rankerExperimentMode(),
         )
         val batchId = newBatchId(now)
         val roundedMoodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f
@@ -2253,6 +2492,7 @@ class OurWaveEngine internal constructor(
                     moodConfidence = roundedMoodConfidence,
                     poolSize = filtered.size,
                     epsilon = rankedResult.explorationEpsilon,
+                    experiment = rankedResult.experimentName,
                     topCandidates = rankedResult.topPoolCandidates,
                 )
             )
