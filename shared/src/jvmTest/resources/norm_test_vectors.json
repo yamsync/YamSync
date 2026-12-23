@@ -1,0 +1,716 @@
+{
+  "schema_version": 1,
+  "hash_algorithm": "xxHash64(seed=0, signed_int64)",
+  "xxh64_sanity": [
+    {
+      "utf8": "",
+      "signed_i64": -1205034819632174695
+    },
+    {
+      "utf8": "a",
+      "signed_i64": -3292477735350538661
+    },
+    {
+      "utf8": "abc",
+      "signed_i64": 4952883123889572249
+    },
+    {
+      "utf8": "enigma",
+      "signed_i64": 5790472195554327646
+    },
+    {
+      "utf8": "кино",
+      "signed_i64": -5693306909926794777
+    },
+    {
+      "utf8": "tyler, the creator",
+      "signed_i64": -6669849547439519222
+    },
+    {
+      "utf8": "within temptation — symphonic metal test vector > 32 bytes!",
+      "signed_i64": -6934284175086890192
+    }
+  ],
+  "cases": [
+    {
+      "raw": "Enigma",
+      "display_nfc": "Enigma",
+      "unicode_key": "enigma",
+      "match_key": "enigma",
+      "match_xxh64_signed": 5790472195554327646,
+      "primary_key": "enigma",
+      "aliases": []
+    },
+    {
+      "raw": "  Robert   Miles  ",
+      "display_nfc": "Robert Miles",
+      "unicode_key": "robert miles",
+      "match_key": "robert miles",
+      "match_xxh64_signed": 8653651625137110771,
+      "primary_key": "robert miles",
+      "aliases": []
+    },
+    {
+      "raw": "ERA",
+      "display_nfc": "ERA",
+      "unicode_key": "era",
+      "match_key": "era",
+      "match_xxh64_signed": 4852110185934641998,
+      "primary_key": "era",
+      "aliases": []
+    },
+    {
+      "raw": "GUNSHIP",
+      "display_nfc": "GUNSHIP",
+      "unicode_key": "gunship",
+      "match_key": "gunship",
+      "match_xxh64_signed": -2742926540867286619,
+      "primary_key": "gunship",
+      "aliases": []
+    },
+    {
+      "raw": "Timecop1983",
+      "display_nfc": "Timecop1983",
+      "unicode_key": "timecop1983",
+      "match_key": "timecop1983",
+      "match_xxh64_signed": 7431506007624545735,
+      "primary_key": "timecop1983",
+      "aliases": []
+    },
+    {
+      "raw": "deadmau5",
+      "display_nfc": "deadmau5",
+      "unicode_key": "deadmau5",
+      "match_key": "deadmau5",
+      "match_xxh64_signed": 3029560677309685951,
+      "primary_key": "deadmau5",
+      "aliases": []
+    },
+    {
+      "raw": "t.A.T.u.",
+      "display_nfc": "t.A.T.u.",
+      "unicode_key": "t.a.t.u.",
+      "match_key": "t.a.t.u.",
+      "match_xxh64_signed": 5768112105634519860,
+      "primary_key": "t.a.t.u.",
+      "aliases": []
+    },
+    {
+      "raw": "AC/DC",
+      "display_nfc": "AC/DC",
+      "unicode_key": "ac/dc",
+      "match_key": "ac/dc",
+      "match_xxh64_signed": 6911804151390682669,
+      "primary_key": "ac/dc",
+      "aliases": []
+    },
+    {
+      "raw": "M83",
+      "display_nfc": "M83",
+      "unicode_key": "m83",
+      "match_key": "m83",
+      "match_xxh64_signed": 5005149492830655785,
+      "primary_key": "m83",
+      "aliases": []
+    },
+    {
+      "raw": "U2",
+      "display_nfc": "U2",
+      "unicode_key": "u2",
+      "match_key": "u2",
+      "match_xxh64_signed": -976186143632506765,
+      "primary_key": "u2",
+      "aliases": []
+    },
+    {
+      "raw": "Tyler, The Creator",
+      "display_nfc": "Tyler, The Creator",
+      "unicode_key": "tyler, the creator",
+      "match_key": "tyler, the creator",
+      "match_xxh64_signed": -6669849547439519222,
+      "primary_key": "tyler, the creator",
+      "aliases": []
+    },
+    {
+      "raw": "Earth, Wind & Fire",
+      "display_nfc": "Earth, Wind & Fire",
+      "unicode_key": "earth, wind & fire",
+      "match_key": "earth, wind & fire",
+      "match_xxh64_signed": 5112458221071673821,
+      "primary_key": "earth, wind & fire",
+      "aliases": [
+        "earth, wind and fire"
+      ]
+    },
+    {
+      "raw": "Crosby, Stills, Nash & Young",
+      "display_nfc": "Crosby, Stills, Nash & Young",
+      "unicode_key": "crosby, stills, nash & young",
+      "match_key": "crosby, stills, nash & young",
+      "match_xxh64_signed": -1603215087053469422,
+      "primary_key": "crosby, stills, nash & young",
+      "aliases": [
+        "crosby, stills, nash and young"
+      ]
+    },
+    {
+      "raw": "Blood, Sweat & Tears",
+      "display_nfc": "Blood, Sweat & Tears",
+      "unicode_key": "blood, sweat & tears",
+      "match_key": "blood, sweat & tears",
+      "match_xxh64_signed": 4008118603169904805,
+      "primary_key": "blood, sweat & tears",
+      "aliases": [
+        "blood, sweat and tears"
+      ]
+    },
+    {
+      "raw": "Emerson, Lake & Palmer",
+      "display_nfc": "Emerson, Lake & Palmer",
+      "unicode_key": "emerson, lake & palmer",
+      "match_key": "emerson, lake & palmer",
+      "match_xxh64_signed": -1973019689295625873,
+      "primary_key": "emerson, lake & palmer",
+      "aliases": [
+        "emerson, lake and palmer"
+      ]
+    },
+    {
+      "raw": "Simon & Garfunkel",
+      "display_nfc": "Simon & Garfunkel",
+      "unicode_key": "simon & garfunkel",
+      "match_key": "simon & garfunkel",
+      "match_xxh64_signed": 8563163016871607992,
+      "primary_key": "simon & garfunkel",
+      "aliases": [
+        "simon and garfunkel"
+      ]
+    },
+    {
+      "raw": "Blank & Jones",
+      "display_nfc": "Blank & Jones",
+      "unicode_key": "blank & jones",
+      "match_key": "blank & jones",
+      "match_xxh64_signed": -8041348598372505632,
+      "primary_key": "blank & jones",
+      "aliases": [
+        "blank and jones"
+      ]
+    },
+    {
+      "raw": "Above & Beyond",
+      "display_nfc": "Above & Beyond",
+      "unicode_key": "above & beyond",
+      "match_key": "above & beyond",
+      "match_xxh64_signed": -2170424417682796187,
+      "primary_key": "above & beyond",
+      "aliases": [
+        "above and beyond"
+      ]
+    },
+    {
+      "raw": "Florence + The Machine",
+      "display_nfc": "Florence + The Machine",
+      "unicode_key": "florence + the machine",
+      "match_key": "florence + the machine",
+      "match_xxh64_signed": -1629913708249173519,
+      "primary_key": "florence + the machine",
+      "aliases": []
+    },
+    {
+      "raw": "P!nk",
+      "display_nfc": "P!nk",
+      "unicode_key": "p!nk",
+      "match_key": "p!nk",
+      "match_xxh64_signed": 5123276499404253726,
+      "primary_key": "p!nk",
+      "aliases": []
+    },
+    {
+      "raw": "Within Temptation - Topic",
+      "display_nfc": "Within Temptation",
+      "unicode_key": "within temptation - topic",
+      "match_key": "within temptation",
+      "match_xxh64_signed": 5209657149467198013,
+      "primary_key": "within temptation",
+      "aliases": []
+    },
+    {
+      "raw": "Hooverphonic — Topic",
+      "display_nfc": "Hooverphonic",
+      "unicode_key": "hooverphonic — topic",
+      "match_key": "hooverphonic",
+      "match_xxh64_signed": 9006459727008025175,
+      "primary_key": "hooverphonic",
+      "aliases": []
+    },
+    {
+      "raw": "Schiller – Topic",
+      "display_nfc": "Schiller",
+      "unicode_key": "schiller – topic",
+      "match_key": "schiller",
+      "match_xxh64_signed": -7137368732380209388,
+      "primary_key": "schiller",
+      "aliases": []
+    },
+    {
+      "raw": "Daft Punk VEVO",
+      "display_nfc": "Daft Punk",
+      "unicode_key": "daft punk vevo",
+      "match_key": "daft punk",
+      "match_xxh64_signed": 2288770670179295279,
+      "primary_key": "daft punk",
+      "aliases": []
+    },
+    {
+      "raw": "Linkin Park - topic",
+      "display_nfc": "Linkin Park",
+      "unicode_key": "linkin park - topic",
+      "match_key": "linkin park",
+      "match_xxh64_signed": -2158764665989760387,
+      "primary_key": "linkin park",
+      "aliases": []
+    },
+    {
+      "raw": "Miyagi & Эндшпиль",
+      "display_nfc": "Miyagi & Эндшпиль",
+      "unicode_key": "miyagi & эндшпиль",
+      "match_key": "miyagi & эндшпиль",
+      "match_xxh64_signed": -6403846359320124771,
+      "primary_key": "miyagi & эндшпиль",
+      "aliases": [
+        "miyagi and эндшпиль",
+        "miyagi и эндшпиль",
+        "miyagi & endshpil"
+      ]
+    },
+    {
+      "raw": "Daft Punk feat. Pharrell Williams",
+      "display_nfc": "Daft Punk feat. Pharrell Williams",
+      "unicode_key": "daft punk feat. pharrell williams",
+      "match_key": "daft punk feat. pharrell williams",
+      "match_xxh64_signed": 973084281091902020,
+      "primary_key": "daft punk feat. pharrell williams",
+      "aliases": [
+        "daft punk"
+      ]
+    },
+    {
+      "raw": "Calvin Harris ft. Dua Lipa",
+      "display_nfc": "Calvin Harris ft. Dua Lipa",
+      "unicode_key": "calvin harris ft. dua lipa",
+      "match_key": "calvin harris ft. dua lipa",
+      "match_xxh64_signed": 7937217299755952144,
+      "primary_key": "calvin harris ft. dua lipa",
+      "aliases": [
+        "calvin harris"
+      ]
+    },
+    {
+      "raw": "Tiësto featuring Jes",
+      "display_nfc": "Tiësto featuring Jes",
+      "unicode_key": "tiësto featuring jes",
+      "match_key": "tiësto featuring jes",
+      "match_xxh64_signed": -8892751791489020152,
+      "primary_key": "tiësto featuring jes",
+      "aliases": [
+        "tiësto"
+      ]
+    },
+    {
+      "raw": "Armin van Buuren with Sharon den Adel",
+      "display_nfc": "Armin van Buuren with Sharon den Adel",
+      "unicode_key": "armin van buuren with sharon den adel",
+      "match_key": "armin van buuren with sharon den adel",
+      "match_xxh64_signed": 4870939564252452182,
+      "primary_key": "armin van buuren with sharon den adel",
+      "aliases": [
+        "armin van buuren"
+      ]
+    },
+    {
+      "raw": "Leaves’ Eyes",
+      "display_nfc": "Leaves’ Eyes",
+      "unicode_key": "leaves’ eyes",
+      "match_key": "leaves' eyes",
+      "match_xxh64_signed": -3481189150513212890,
+      "primary_key": "leaves' eyes",
+      "aliases": []
+    },
+    {
+      "raw": "Guns N’ Roses",
+      "display_nfc": "Guns N’ Roses",
+      "unicode_key": "guns n’ roses",
+      "match_key": "guns n' roses",
+      "match_xxh64_signed": 892211034295095694,
+      "primary_key": "guns n' roses",
+      "aliases": []
+    },
+    {
+      "raw": "Destiny's Child",
+      "display_nfc": "Destiny's Child",
+      "unicode_key": "destiny's child",
+      "match_key": "destiny's child",
+      "match_xxh64_signed": -9117180388670995955,
+      "primary_key": "destiny's child",
+      "aliases": []
+    },
+    {
+      "raw": "SOUL'd OUT",
+      "display_nfc": "SOUL'd OUT",
+      "unicode_key": "soul'd out",
+      "match_key": "soul'd out",
+      "match_xxh64_signed": 834828910492473569,
+      "primary_key": "soul'd out",
+      "aliases": []
+    },
+    {
+      "raw": "O'Jays",
+      "display_nfc": "O'Jays",
+      "unicode_key": "o'jays",
+      "match_key": "o'jays",
+      "match_xxh64_signed": -912628590845609747,
+      "primary_key": "o'jays",
+      "aliases": []
+    },
+    {
+      "raw": "A–ha",
+      "display_nfc": "A–ha",
+      "unicode_key": "a–ha",
+      "match_key": "a-ha",
+      "match_xxh64_signed": 4237390757658416356,
+      "primary_key": "a-ha",
+      "aliases": []
+    },
+    {
+      "raw": "Би—2",
+      "display_nfc": "Би—2",
+      "unicode_key": "би—2",
+      "match_key": "би-2",
+      "match_xxh64_signed": 9094948125321038620,
+      "primary_key": "би-2",
+      "aliases": [
+        "bi-2"
+      ]
+    },
+    {
+      "raw": "FM−84",
+      "display_nfc": "FM−84",
+      "unicode_key": "fm−84",
+      "match_key": "fm-84",
+      "match_xxh64_signed": 2809003595744489597,
+      "primary_key": "fm-84",
+      "aliases": []
+    },
+    {
+      "raw": "a-ha",
+      "display_nfc": "a-ha",
+      "unicode_key": "a-ha",
+      "match_key": "a-ha",
+      "match_xxh64_signed": 4237390757658416356,
+      "primary_key": "a-ha",
+      "aliases": []
+    },
+    {
+      "raw": "The Prodigy",
+      "display_nfc": "The Prodigy",
+      "unicode_key": "the prodigy",
+      "match_key": "the prodigy",
+      "match_xxh64_signed": 6941419896791558789,
+      "primary_key": "the prodigy",
+      "aliases": [
+        "prodigy"
+      ]
+    },
+    {
+      "raw": "The Weeknd",
+      "display_nfc": "The Weeknd",
+      "unicode_key": "the weeknd",
+      "match_key": "the weeknd",
+      "match_xxh64_signed": -3933212077698808157,
+      "primary_key": "the weeknd",
+      "aliases": [
+        "weeknd"
+      ]
+    },
+    {
+      "raw": "The Chemical Brothers",
+      "display_nfc": "The Chemical Brothers",
+      "unicode_key": "the chemical brothers",
+      "match_key": "the chemical brothers",
+      "match_xxh64_signed": -2421954287956725693,
+      "primary_key": "the chemical brothers",
+      "aliases": [
+        "chemical brothers"
+      ]
+    },
+    {
+      "raw": "The Smashing Pumpkins",
+      "display_nfc": "The Smashing Pumpkins",
+      "unicode_key": "the smashing pumpkins",
+      "match_key": "the smashing pumpkins",
+      "match_xxh64_signed": 4922311183563277426,
+      "primary_key": "the smashing pumpkins",
+      "aliases": [
+        "smashing pumpkins"
+      ]
+    },
+    {
+      "raw": "The M",
+      "display_nfc": "The M",
+      "unicode_key": "the m",
+      "match_key": "the m",
+      "match_xxh64_signed": 5731298095850179377,
+      "primary_key": "the m",
+      "aliases": []
+    },
+    {
+      "raw": "Король и Шут",
+      "display_nfc": "Король и Шут",
+      "unicode_key": "король и шут",
+      "match_key": "король и шут",
+      "match_xxh64_signed": -2114216295399081740,
+      "primary_key": "король и шут",
+      "aliases": [
+        "король & шут",
+        "korol i shut"
+      ]
+    },
+    {
+      "raw": "Ёлка",
+      "display_nfc": "Ёлка",
+      "unicode_key": "елка",
+      "match_key": "елка",
+      "match_xxh64_signed": 1028374517390885912,
+      "primary_key": "елка",
+      "aliases": [
+        "elka"
+      ]
+    },
+    {
+      "raw": "Елка",
+      "display_nfc": "Елка",
+      "unicode_key": "елка",
+      "match_key": "елка",
+      "match_xxh64_signed": 1028374517390885912,
+      "primary_key": "елка",
+      "aliases": [
+        "elka"
+      ]
+    },
+    {
+      "raw": "Семён Слепаков",
+      "display_nfc": "Семён Слепаков",
+      "unicode_key": "семен слепаков",
+      "match_key": "семен слепаков",
+      "match_xxh64_signed": -4212443517100212693,
+      "primary_key": "семен слепаков",
+      "aliases": [
+        "semen slepakov"
+      ]
+    },
+    {
+      "raw": "Weißglut",
+      "display_nfc": "Weißglut",
+      "unicode_key": "weissglut",
+      "match_key": "weissglut",
+      "match_xxh64_signed": 7080185888232772135,
+      "primary_key": "weissglut",
+      "aliases": []
+    },
+    {
+      "raw": "STRAßE",
+      "display_nfc": "STRAßE",
+      "unicode_key": "strasse",
+      "match_key": "strasse",
+      "match_xxh64_signed": 9014260819209066652,
+      "primary_key": "strasse",
+      "aliases": []
+    },
+    {
+      "raw": "İstanbul Attack",
+      "display_nfc": "İstanbul Attack",
+      "unicode_key": "istanbul attack",
+      "match_key": "istanbul attack",
+      "match_xxh64_signed": 4494188896720447878,
+      "primary_key": "istanbul attack",
+      "aliases": []
+    },
+    {
+      "raw": "Μάριος",
+      "display_nfc": "Μάριος",
+      "unicode_key": "μάριοσ",
+      "match_key": "μάριοσ",
+      "match_xxh64_signed": -1751235501611351896,
+      "primary_key": "μάριοσ",
+      "aliases": []
+    },
+    {
+      "raw": "Ólafur Arnalds",
+      "display_nfc": "Ólafur Arnalds",
+      "unicode_key": "ólafur arnalds",
+      "match_key": "ólafur arnalds",
+      "match_xxh64_signed": -9062614911489387172,
+      "primary_key": "ólafur arnalds",
+      "aliases": []
+    },
+    {
+      "raw": "Björk",
+      "display_nfc": "Björk",
+      "unicode_key": "björk",
+      "match_key": "björk",
+      "match_xxh64_signed": 5833501256442948856,
+      "primary_key": "björk",
+      "aliases": []
+    },
+    {
+      "raw": "Tiësto",
+      "display_nfc": "Tiësto",
+      "unicode_key": "tiësto",
+      "match_key": "tiësto",
+      "match_xxh64_signed": -230654016422143859,
+      "primary_key": "tiësto",
+      "aliases": []
+    },
+    {
+      "raw": "Mötley Crüe",
+      "display_nfc": "Mötley Crüe",
+      "unicode_key": "mötley crüe",
+      "match_key": "mötley crüe",
+      "match_xxh64_signed": 2607943721703433508,
+      "primary_key": "mötley crüe",
+      "aliases": []
+    },
+    {
+      "raw": "Skáld",
+      "display_nfc": "Skáld",
+      "unicode_key": "skáld",
+      "match_key": "skáld",
+      "match_xxh64_signed": 4110973367997703095,
+      "primary_key": "skáld",
+      "aliases": []
+    },
+    {
+      "raw": "Eivør",
+      "display_nfc": "Eivør",
+      "unicode_key": "eivør",
+      "match_key": "eivør",
+      "match_xxh64_signed": 1134396487000960447,
+      "primary_key": "eivør",
+      "aliases": []
+    },
+    {
+      "raw": "Måneskin",
+      "display_nfc": "Måneskin",
+      "unicode_key": "måneskin",
+      "match_key": "måneskin",
+      "match_xxh64_signed": -5981024610554626107,
+      "primary_key": "måneskin",
+      "aliases": []
+    },
+    {
+      "raw": "Ｖａｐｏｒｗａｖｅ",
+      "display_nfc": "Ｖａｐｏｒｗａｖｅ",
+      "unicode_key": "vaporwave",
+      "match_key": "vaporwave",
+      "match_xxh64_signed": 6354181225685935216,
+      "primary_key": "vaporwave",
+      "aliases": []
+    },
+    {
+      "raw": "Ado (JP)",
+      "display_nfc": "Ado (JP)",
+      "unicode_key": "ado (jp)",
+      "match_key": "ado (jp)",
+      "match_xxh64_signed": 4393183466058600542,
+      "primary_key": "ado (jp)",
+      "aliases": []
+    },
+    {
+      "raw": "Café del Mar",
+      "display_nfc": "Café del Mar",
+      "unicode_key": "café del mar",
+      "match_key": "café del mar",
+      "match_xxh64_signed": 5885470594554837521,
+      "primary_key": "café del mar",
+      "aliases": []
+    },
+    {
+      "raw": "Кино",
+      "display_nfc": "Кино",
+      "unicode_key": "кино",
+      "match_key": "кино",
+      "match_xxh64_signed": -5693306909926794777,
+      "primary_key": "кино",
+      "aliases": [
+        "kino"
+      ]
+    },
+    {
+      "raw": "Земфира",
+      "display_nfc": "Земфира",
+      "unicode_key": "земфира",
+      "match_key": "земфира",
+      "match_xxh64_signed": 2366207646520695157,
+      "primary_key": "земфира",
+      "aliases": [
+        "zemfira"
+      ]
+    },
+    {
+      "raw": "Наутилус Помпилиус",
+      "display_nfc": "Наутилус Помпилиус",
+      "unicode_key": "наутилус помпилиус",
+      "match_key": "наутилус помпилиус",
+      "match_xxh64_signed": 1675353886962069148,
+      "primary_key": "наутилус помпилиус",
+      "aliases": [
+        "nautilus pompilius"
+      ]
+    },
+    {
+      "raw": "Агата Кристи",
+      "display_nfc": "Агата Кристи",
+      "unicode_key": "агата кристи",
+      "match_key": "агата кристи",
+      "match_xxh64_signed": -6137369630109310304,
+      "primary_key": "агата кристи",
+      "aliases": [
+        "agata kristi"
+      ]
+    },
+    {
+      "raw": "ДДТ",
+      "display_nfc": "ДДТ",
+      "unicode_key": "ддт",
+      "match_key": "ддт",
+      "match_xxh64_signed": 5507923620477241625,
+      "primary_key": "ддт",
+      "aliases": [
+        "ddt"
+      ]
+    },
+    {
+      "raw": "Сплин",
+      "display_nfc": "Сплин",
+      "unicode_key": "сплин",
+      "match_key": "сплин",
+      "match_xxh64_signed": 6890812373237308814,
+      "primary_key": "сплин",
+      "aliases": [
+        "splin"
+      ]
+    },
+    {
+      "raw": "Скриптонит",
+      "display_nfc": "Скриптонит",
+      "unicode_key": "скриптонит",
+      "match_key": "скриптонит",
+      "match_xxh64_signed": 8146540724987093029,
+      "primary_key": "скриптонит",
+      "aliases": [
+        "skriptonit"
+      ]
+    }
+  ]
+}
