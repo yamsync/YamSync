@@ -2863,12 +2863,6 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         aiWaveCoordinator.clearCooldowns()
     }
 
-    fun toggleAiBatchSanitizer(enabled: Boolean) = settingsManager.toggleAiBatchSanitizer(enabled)
-
-    fun toggleAiSkipRecovery(enabled: Boolean) = settingsManager.toggleAiSkipRecovery(enabled)
-
-    fun toggleAiDailyWaves(enabled: Boolean) = settingsManager.toggleAiDailyWaves(enabled)
-
     fun upsertAiProvider(provider: io.github.audiz.ai.AiProviderConfig) {
         settingsManager.upsertAiProvider(provider)
         aiWaveCoordinator.clearCooldowns()

@@ -81,7 +81,7 @@ internal fun WaveAiSettings(state: SettingsState, actions: SettingsActions) {
                     text = if (ai.isReady) {
                         "Активно провайдеров: ${ai.activeProviders.size} · запросы идут по порядку с авто-fallback"
                     } else {
-                        "Запуск волны по тексту и истории, отсев оффтопа и подборки дня (BYOK)"
+                        "Запуск волны по тексту и истории (BYOK)"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -174,31 +174,6 @@ internal fun WaveAiSettings(state: SettingsState, actions: SettingsActions) {
                 )
             },
         )
-
-        if (ai.providers.isNotEmpty()) {
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 4.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-            )
-            AiFeatureToggleRow(
-                title = "AI-санитар пула",
-                description = "В обычной волне включается только при подозрительных треках (ремиксы, каверы, оффтоп), в ИИ-волне проверяет каждый батч",
-                checked = ai.enableBatchSanitizer,
-                onCheckedChange = actions.onToggleAiBatchSanitizer,
-            )
-            AiFeatureToggleRow(
-                title = "Коррекция ИИ-волны после 3 скипов",
-                description = "Только для волн по запросу: после 3 скипов подряд ИИ уточняет подборку. Обычная Наша Волна меняет кластеры локально",
-                checked = ai.enableSkipRecovery,
-                onCheckedChange = actions.onToggleAiSkipRecovery,
-            )
-            AiFeatureToggleRow(
-                title = "4 ИИ-волны дня",
-                description = "Персональные карточки подборок в выборе волн (обновляются раз в 24 ч)",
-                checked = ai.enableDailyWaves,
-                onCheckedChange = actions.onToggleAiDailyWaves,
-            )
-        }
     }
 
     editingProvider?.let { draft ->
@@ -209,39 +184,6 @@ internal fun WaveAiSettings(state: SettingsState, actions: SettingsActions) {
                 actions.onUpsertAiProvider(saved)
                 editingProvider = null
             },
-        )
-    }
-}
-
-@Composable
-private fun AiFeatureToggleRow(
-    title: String,
-    description: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
         )
     }
 }

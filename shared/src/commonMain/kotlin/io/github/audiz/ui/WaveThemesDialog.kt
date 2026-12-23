@@ -94,7 +94,7 @@ internal data class WaveThemesUiState(
     val genreAffinity: Map<String, Int>,
     val isAiWaveReady: Boolean = false,
     val hasAiCloudStt: Boolean = false,
-    val isAiDailyWavesEnabled: Boolean = true,
+    val isAiDailyWavesEnabled: Boolean = false,
     val isAiPlanningWave: Boolean = false,
     val aiDailyWaves: List<AiDailyWaveCard> = emptyList(),
     val isAiDailyWavesLoading: Boolean = false,

@@ -427,21 +427,6 @@ class SettingsManager(
         saveAiWaveSettings(aiWaveSettings.copy(enabled = enabled))
     }
 
-    fun toggleAiBatchSanitizer(enabled: Boolean) {
-        if (aiWaveSettings.enableBatchSanitizer == enabled) return
-        saveAiWaveSettings(aiWaveSettings.copy(enableBatchSanitizer = enabled))
-    }
-
-    fun toggleAiSkipRecovery(enabled: Boolean) {
-        if (aiWaveSettings.enableSkipRecovery == enabled) return
-        saveAiWaveSettings(aiWaveSettings.copy(enableSkipRecovery = enabled))
-    }
-
-    fun toggleAiDailyWaves(enabled: Boolean) {
-        if (aiWaveSettings.enableDailyWaves == enabled) return
-        saveAiWaveSettings(aiWaveSettings.copy(enableDailyWaves = enabled))
-    }
-
     fun upsertAiProvider(provider: AiProviderConfig) {
         val clean = provider.normalized()
         val list = aiWaveSettings.providers.toMutableList()

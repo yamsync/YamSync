@@ -83,7 +83,7 @@ internal class AiWaveCoordinator(
 
     fun isReady(): Boolean = getSettings().isReady
 
-    fun isSkipRecoveryReady(): Boolean = getSettings().let { it.isReady && it.enableSkipRecovery }
+    fun isSkipRecoveryReady(): Boolean = SKIP_RECOVERY_ENABLED && getSettings().isReady
 
     suspend fun planWaveFromPrompt(userPrompt: String): Result<AiWaveSessionContext> {
         val cleanPrompt = userPrompt.trim()
@@ -247,7 +247,7 @@ internal class AiWaveCoordinator(
         likedKeys: Set<String> = emptySet(),
     ): AiSanitizeOutcome {
         val settings = getSettings()
-        if (!settings.isReady || !settings.enableBatchSanitizer || candidates.size < 6) {
+        if (!BATCH_SANITIZER_ENABLED || !settings.isReady || candidates.size < 6) {
             return AiSanitizeOutcome(candidates, droppedCount = 0, pickedCount = 0, applied = false)
         }
         // Save tokens when a regular OurWave session is already LOCKED and playing smoothly.
@@ -359,7 +359,7 @@ internal class AiWaveCoordinator(
         cooledArtists: Set<String> = emptySet(),
     ): AiRecoveryOutcome? {
         val settings = getSettings()
-        if (aiContext == null || !settings.isReady || !settings.enableSkipRecovery || timeline.size < 3) return null
+        if (!SKIP_RECOVERY_ENABLED || aiContext == null || !settings.isReady || timeline.size < 3) return null
 
         val avoidArtists = LinkedHashSet<String>(cooledArtists.size + recentRecoveryPivotArtists.size).apply {
             for (artist in cooledArtists) {
@@ -466,7 +466,7 @@ internal class AiWaveCoordinator(
 
     suspend fun loadDailyWaves(forceRefresh: Boolean = false) {
         val settings = getSettings()
-        if (!settings.isReady || !settings.enableDailyWaves) {
+        if (!DAILY_WAVES_ENABLED || !settings.isReady) {
             dailyWaves = emptyList()
             dailyWavesError = null
             return
@@ -679,6 +679,10 @@ internal class AiWaveCoordinator(
 
     internal companion object {
         private const val TAG = "AiWaveCoordinator"
+        // Временно отключены в пользу локального RecSys; оставить код для возможного возврата.
+        private const val BATCH_SANITIZER_ENABLED = false
+        private const val SKIP_RECOVERY_ENABLED = false
+        private const val DAILY_WAVES_ENABLED = false
         private const val DAILY_CACHE_FILE = "ai_daily_waves_cache.json"
         private const val DAILY_CACHE_TTL_MS = 24 * 60 * 60_000L
         private const val MAX_SANITIZE_CANDIDATES = 35
