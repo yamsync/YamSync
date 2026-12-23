@@ -31,11 +31,22 @@ internal class TasteModelStore(
     private val loadedSignal = CompletableDeferred<Unit>()
     private val pendingSaves = Channel<Unit>(Channel.CONFLATED)
 
+    private data class ClusterCacheKey(
+        val basisEpoch: Int,
+        val mapVersion: Int,
+        val replicaGeneration: Long,
+        val likesVersion: Long,
+        val hiddenVersion: Long,
+    )
+
     private var localDeviceId: String = ""
     private var replicas = LinkedHashMap<String, MicroAiDeviceReplica>()
+    private var pendingBeforeLoadReplica: MicroAiDeviceReplica? = null
     private var aggregatedCache: AggregatedTasteModel = MicroAiCrdt.aggregate(emptyMap())
+    private var replicaGeneration: Long = 0L
+    private var likesWarmStartCache: LikesWarmStartBase? = null
     private var clusterCache: TasteClusterSnapshot = TasteClusterSnapshot.EMPTY
-    private var clusterCacheKey: Long = -1L
+    private var clusterCacheKey: ClusterCacheKey? = null
     private var autoplayStreak: Int = 0
     private var loadedFromPath: String? = null
     private var writerStarted = false
@@ -65,9 +76,9 @@ internal class TasteModelStore(
         repulsionRing: SessionRepulsionRing,
     ): MicroAiLearnResult {
         startWriterIfNeeded()
+        var shouldSave = false
         val result = synchronized(lock) {
-            val devId = ensureDeviceIdLocked()
-            val localRep = replicas[devId] ?: MicroAiDeviceReplica()
+            val localRep = currentMutableLocalReplicaLocked()
             val res = MicroAiLearner.processOutcome(
                 localReplica = localRep,
                 aggregated = aggregatedCache,
@@ -77,13 +88,12 @@ internal class TasteModelStore(
             )
             autoplayStreak = res.autoplayStreakAfter
             if (res.updatedReplica !== localRep) {
-                replicas[devId] = res.updatedReplica
-                aggregatedCache = MicroAiCrdt.aggregate(replicas)
-                clusterCacheKey = -1L
+                commitLocalReplicaUpdateLocked(res.updatedReplica)
+                shouldSave = true
             }
             res
         }
-        if (result.updatedReplica.seq > 0L) {
+        if (shouldSave) {
             pendingSaves.trySend(Unit)
         }
         return result
@@ -98,8 +108,7 @@ internal class TasteModelStore(
         startWriterIfNeeded()
         val timeCtx = LocalTimeContext.fromEpochMs(nowMs(), tzOffsetMs())
         synchronized(lock) {
-            val devId = ensureDeviceIdLocked()
-            val localRep = replicas[devId] ?: MicroAiDeviceReplica()
+            val localRep = currentMutableLocalReplicaLocked()
             val updated = if (positive) {
                 MicroAiCrdt.updateArtistDelta(
                     localReplica = localRep,
@@ -117,9 +126,7 @@ internal class TasteModelStore(
                     addBeta = weight,
                 )
             }
-            replicas[devId] = updated
-            aggregatedCache = MicroAiCrdt.aggregate(replicas)
-            clusterCacheKey = -1L
+            commitLocalReplicaUpdateLocked(updated)
             autoplayStreak = 0
         }
         pendingSaves.trySend(Unit)
@@ -131,8 +138,7 @@ internal class TasteModelStore(
         startWriterIfNeeded()
         val timeCtx = LocalTimeContext.fromEpochMs(nowMs(), tzOffsetMs())
         synchronized(lock) {
-            val devId = ensureDeviceIdLocked()
-            val localRep = replicas[devId] ?: MicroAiDeviceReplica()
+            val localRep = currentMutableLocalReplicaLocked()
             val updated = MicroAiCrdt.updateArtistDelta(
                 localReplica = localRep,
                 artistKey = artistKey,
@@ -141,11 +147,63 @@ internal class TasteModelStore(
                 hourBucketIndex = timeCtx.hourHistIndex,
                 hourWeight = weight,
             )
-            replicas[devId] = updated
-            aggregatedCache = MicroAiCrdt.aggregate(replicas)
-            clusterCacheKey = -1L
+            commitLocalReplicaUpdateLocked(updated)
         }
         pendingSaves.trySend(Unit)
+    }
+
+    fun clustersFor(
+        map: ArtistVectorMap?,
+        likesVersion: Long,
+        getLikes: () -> List<LikedTrackEntry>,
+        hiddenVersion: Long,
+        getHiddenArtists: () -> Collection<String>,
+    ): TasteClusterSnapshot {
+        if (map == null) return TasteClusterSnapshot.EMPTY
+        val now = nowMs()
+        val dayBucket = if (now > 0L) now / 86_400_000L else 0L
+        val (key, cachedCluster, cachedLikesBase, agg) = synchronized(lock) {
+            val k = ClusterCacheKey(
+                basisEpoch = map.basisEpoch,
+                mapVersion = map.version,
+                replicaGeneration = replicaGeneration,
+                likesVersion = likesVersion,
+                hiddenVersion = hiddenVersion,
+            )
+            val hit = if (clusterCacheKey == k && clusterCache.basisEpoch == map.basisEpoch) clusterCache else null
+            val warm = likesWarmStartCache?.takeIf {
+                likesVersion >= 0L &&
+                    it.basisEpoch == map.basisEpoch &&
+                    it.mapVersion == map.version &&
+                    it.likesVersion == likesVersion &&
+                    it.dayBucket == dayBucket
+            }
+            Quad(k, hit, warm, aggregatedCache)
+        }
+        if (cachedCluster != null) return cachedCluster
+
+        val likesBase = cachedLikesBase ?: MicroAiCrdt.buildLikesWarmStart(
+            map = map,
+            likes = getLikes(),
+            nowMs = now,
+            likesVersion = likesVersion,
+        )
+        val rebuilt = MicroAiCrdt.rebuildClusters(
+            map = map,
+            aggregated = agg,
+            likes = emptyList(),
+            hiddenArtistNames = getHiddenArtists(),
+            nowMs = now,
+            precomputedLikesBase = likesBase,
+        )
+        synchronized(lock) {
+            if (likesVersion >= 0L) {
+                likesWarmStartCache = likesBase
+            }
+            clusterCache = rebuilt
+            clusterCacheKey = key
+        }
+        return rebuilt
     }
 
     fun clustersFor(
@@ -154,29 +212,25 @@ internal class TasteModelStore(
         hiddenArtistNames: Collection<String> = emptyList(),
     ): TasteClusterSnapshot {
         if (map == null) return TasteClusterSnapshot.EMPTY
-        val key = computeClusterCacheKey(map.basisEpoch, map.version, likes.size, hiddenArtistNames.size)
-        synchronized(lock) {
-            if (clusterCacheKey == key && clusterCache.basisEpoch == map.basisEpoch) {
-                return clusterCache
-            }
-        }
         val agg = snapshotAggregated()
-        val rebuilt = MicroAiCrdt.rebuildClusters(
+        return MicroAiCrdt.rebuildClusters(
             map = map,
             aggregated = agg,
             likes = likes,
             hiddenArtistNames = hiddenArtistNames,
             nowMs = nowMs(),
         )
-        synchronized(lock) {
-            clusterCache = rebuilt
-            clusterCacheKey = key
-        }
-        return rebuilt
     }
 
     fun exportReplicas(): Map<String, MicroAiDeviceReplica> = synchronized(lock) {
-        LinkedHashMap(replicas)
+        val out = LinkedHashMap(replicas)
+        val pending = pendingBeforeLoadReplica
+        if (pending != null && pending.seq > 0L) {
+            val devId = ensureDeviceIdLocked()
+            val prev = out[devId] ?: MicroAiDeviceReplica()
+            out[devId] = MicroAiCrdt.mergeLocalPendingIntoLoaded(prev, pending)
+        }
+        out
     }
 
     fun mergeReplicas(incoming: Map<String, MicroAiDeviceReplica>): Int {
@@ -186,8 +240,9 @@ internal class TasteModelStore(
             val (merged, updatedCount) = MicroAiCrdt.mergeReplicas(replicas, incoming)
             if (updatedCount > 0) {
                 replicas = LinkedHashMap(merged)
-                aggregatedCache = MicroAiCrdt.aggregate(replicas)
-                clusterCacheKey = -1L
+                recomputeAggregatedLocked()
+                replicaGeneration++
+                clusterCacheKey = null
             }
             updatedCount
         }
@@ -198,6 +253,7 @@ internal class TasteModelStore(
     }
 
     suspend fun flushNowForTest() {
+        loadIfNeeded()
         saveNow()
     }
 
@@ -205,20 +261,45 @@ internal class TasteModelStore(
         pendingSaves.close()
     }
 
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    private fun currentMutableLocalReplicaLocked(): MicroAiDeviceReplica {
+        if (loadedFromPath == null && localDeviceId.isBlank()) {
+            return pendingBeforeLoadReplica ?: MicroAiDeviceReplica()
+        }
+        val devId = ensureDeviceIdLocked()
+        return replicas[devId] ?: MicroAiDeviceReplica()
+    }
+
+    private fun commitLocalReplicaUpdateLocked(updated: MicroAiDeviceReplica) {
+        if (loadedFromPath == null && localDeviceId.isBlank()) {
+            pendingBeforeLoadReplica = updated
+        } else {
+            val devId = ensureDeviceIdLocked()
+            replicas[devId] = updated
+        }
+        recomputeAggregatedLocked()
+        replicaGeneration++
+        clusterCacheKey = null
+    }
+
+    private fun recomputeAggregatedLocked() {
+        val pending = pendingBeforeLoadReplica
+        aggregatedCache = if (pending != null && pending.seq > 0L) {
+            val view = LinkedHashMap<String, MicroAiDeviceReplica>(replicas.size + 1)
+            view.putAll(replicas)
+            view[PENDING_LOCAL_KEY] = pending
+            MicroAiCrdt.aggregate(view)
+        } else {
+            MicroAiCrdt.aggregate(replicas)
+        }
+    }
+
     private fun ensureDeviceIdLocked(): String {
         if (localDeviceId.isBlank()) {
             localDeviceId = "dev_${generateRandomSessionToken().take(12)}"
         }
         return localDeviceId
-    }
-
-    private fun computeClusterCacheKey(epoch: Int, version: Int, likesCount: Int, hiddenCount: Int): Long {
-        val agg = synchronized(lock) { aggregatedCache }
-        return (epoch.toLong() shl 40) xor
-            (version.toLong() shl 32) xor
-            (agg.totalPlays shl 16) xor
-            (likesCount.toLong() shl 8) xor
-            hiddenCount.toLong()
     }
 
     private fun startWriterIfNeeded() {
@@ -230,6 +311,7 @@ internal class TasteModelStore(
             loadIfNeeded()
             for (signal in pendingSaves) {
                 if (debounceMs > 0L) delay(debounceMs)
+                loadIfNeeded()
                 saveNow()
             }
         }
@@ -248,6 +330,7 @@ internal class TasteModelStore(
                 return
             }
         }
+        var foldedPending = false
         try {
             val raw = withContext(DispatcherIO) { readStorage(filePath) }
             if (!raw.isNullOrBlank()) {
@@ -256,15 +339,33 @@ internal class TasteModelStore(
                     if (localDeviceId.isBlank() && parsed.localDeviceId.isNotBlank()) {
                         localDeviceId = parsed.localDeviceId
                     }
-                    val (merged, _) = MicroAiCrdt.mergeReplicas(replicas, parsed.replicas)
-                    replicas = LinkedHashMap(merged)
-                    aggregatedCache = MicroAiCrdt.aggregate(replicas)
-                    clusterCacheKey = -1L
+                    val devId = ensureDeviceIdLocked()
+                    val (mergedMap, _) = MicroAiCrdt.mergeReplicas(replicas, parsed.replicas)
+                    val nextReplicas = LinkedHashMap(mergedMap)
+                    val pending = pendingBeforeLoadReplica
+                    if (pending != null && pending.seq > 0L) {
+                        val base = nextReplicas[devId] ?: MicroAiDeviceReplica()
+                        nextReplicas[devId] = MicroAiCrdt.mergeLocalPendingIntoLoaded(base, pending)
+                        pendingBeforeLoadReplica = null
+                        foldedPending = true
+                    }
+                    replicas = nextReplicas
+                    recomputeAggregatedLocked()
+                    replicaGeneration++
+                    clusterCacheKey = null
                     loadedFromPath = filePath
                 }
             } else {
                 synchronized(lock) {
-                    ensureDeviceIdLocked()
+                    val devId = ensureDeviceIdLocked()
+                    val pending = pendingBeforeLoadReplica
+                    if (pending != null && pending.seq > 0L) {
+                        val base = replicas[devId] ?: MicroAiDeviceReplica()
+                        replicas[devId] = MicroAiCrdt.mergeLocalPendingIntoLoaded(base, pending)
+                        pendingBeforeLoadReplica = null
+                        foldedPending = true
+                    }
+                    recomputeAggregatedLocked()
                     loadedFromPath = filePath
                 }
             }
@@ -273,11 +374,22 @@ internal class TasteModelStore(
         } catch (e: Throwable) {
             AppLogger.w(TAG, "Не удалось загрузить $filePath: ${e.message}")
             synchronized(lock) {
-                ensureDeviceIdLocked()
+                val devId = ensureDeviceIdLocked()
+                val pending = pendingBeforeLoadReplica
+                if (pending != null && pending.seq > 0L) {
+                    val base = replicas[devId] ?: MicroAiDeviceReplica()
+                    replicas[devId] = MicroAiCrdt.mergeLocalPendingIntoLoaded(base, pending)
+                    pendingBeforeLoadReplica = null
+                    foldedPending = true
+                }
+                recomputeAggregatedLocked()
                 loadedFromPath = filePath
             }
         } finally {
             loadedSignal.complete(Unit)
+        }
+        if (foldedPending) {
+            pendingSaves.trySend(Unit)
         }
     }
 
@@ -305,6 +417,7 @@ internal class TasteModelStore(
     companion object {
         private const val TAG = "TasteModelStore"
         private const val DEFAULT_DEBOUNCE_MS = 2_500L
+        private const val PENDING_LOCAL_KEY = "__pending_local__"
         private val json = Json {
             ignoreUnknownKeys = true
             encodeDefaults = true

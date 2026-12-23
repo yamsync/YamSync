@@ -454,7 +454,7 @@ internal fun AppDialogsHost(
         is AppDialog.PlayerTrackRemoval -> PlayerTrackRemovalDialog(
             track = current.track,
             loadOptions = { searchViewModel.playerTrackRemovalCoordinator.prepare(current.track) },
-            onNotInMoodNow = if (searchViewModel.waveManager.isWaveMode && searchViewModel.waveManager.isOurWaveActive) {
+            onNotInMoodNow = if (searchViewModel.waveManager.canMarkTrackNotInMoodNow(current.track)) {
                 {
                     onDialogChange(null)
                     searchViewModel.waveManager.markTrackNotInMoodNow(current.track)

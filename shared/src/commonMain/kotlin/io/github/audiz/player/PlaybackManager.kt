@@ -244,6 +244,15 @@ class PlaybackManager(
         playNextTrack(prevId, source = TrackPlaySource.PLAY, crossfadeMs = crossfadeMs)
     }
 
+    internal fun flushNotInMoodOutcome(targetTrackId: String, stopAudio: Boolean = false) {
+        if (confirmedPlayTrackId != null && PlaybackQueueManager.isSameTrackId(confirmedPlayTrackId, targetTrackId)) {
+            flushPlaybackOutcome(completed = false, endReason = PlaybackEndReason.NOT_IN_MOOD)
+        }
+        if (stopAudio) {
+            stopActiveAudioForTrackSwitch()
+        }
+    }
+
     private fun stopActiveAudioForTrackSwitch() {
         progressJob?.cancel()
         audioPlayer.stop()

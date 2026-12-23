@@ -39,7 +39,7 @@ internal class SessionRepulsionRing(
         artistAffinity: Float,
         explicitNotInMood: Boolean = false,
     ): Boolean = synchronized(lock) {
-        val normKey = artistKey.trim().lowercase()
+        val normKey = ArtistNameNormalizer.normalizeArtistMatchKey(artistKey)
         if (normKey.isEmpty() && artistSlot < 0) return@synchronized false
 
         // Protect familiar liked artists on 1st accidental skip unless explicitly marked not-in-mood.
@@ -73,10 +73,16 @@ internal class SessionRepulsionRing(
         map: ArtistVectorMap?,
         candSlots: TrackSlotMatch?,
         candArtistKey: String,
+        candAllArtistKeys: List<String> = emptyList(),
     ): RepulsionSignals {
         val (snap, currentStep) = snapshot()
         if (snap.isEmpty()) return RepulsionSignals(0f, 0f)
-        val normCand = candArtistKey.trim().lowercase()
+        val normCand = ArtistNameNormalizer.normalizeArtistMatchKey(candArtistKey)
+        val normExtras = if (candAllArtistKeys.size > 1) {
+            candAllArtistKeys.map(ArtistNameNormalizer::normalizeArtistMatchKey).filter { it.isNotEmpty() }
+        } else {
+            emptyList()
+        }
         var twinHit = 0f
         var maxSubgenre = 0f
 
@@ -85,9 +91,13 @@ internal class SessionRepulsionRing(
             val decay = DECAY_BASE.pow(age) * entry.strength
             if (decay < 0.05f) continue
 
+            val exactNameMatch = entry.artistKey.isNotEmpty() && (
+                normCand == entry.artistKey || normExtras.any { it == entry.artistKey }
+            )
             val sim = when {
-                normCand.isNotEmpty() && normCand == entry.artistKey -> 1.0f
-                map != null && candSlots != null && entry.slot >= 0 -> map.trackToAnchorLocalSimilarity(candSlots, entry.slot)
+                exactNameMatch -> 1.0f
+                map != null && candSlots != null && entry.slot >= 0 ->
+                    map.trackToAnchorMaxLocalSimilarity(candSlots, entry.slot)
                 else -> 0f
             }
             if (sim >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD) {
@@ -104,17 +114,25 @@ internal class SessionRepulsionRing(
     }
 
     fun isImmediateTwinOf(
-        map: ArtistVectorMap,
+        map: ArtistVectorMap?,
         skippedSlot: Int,
         skippedArtistKey: String,
         candidateSlots: TrackSlotMatch?,
         candidateArtistKey: String,
+        candidateAllArtistKeys: List<String> = emptyList(),
     ): Boolean {
-        val normSkip = skippedArtistKey.trim().lowercase()
-        val normCand = candidateArtistKey.trim().lowercase()
-        if (normSkip.isNotEmpty() && normSkip == normCand) return true
-        if (skippedSlot < 0 || candidateSlots == null) return false
-        return map.trackToAnchorLocalSimilarity(candidateSlots, skippedSlot) >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD
+        val normSkip = ArtistNameNormalizer.normalizeArtistMatchKey(skippedArtistKey)
+        val normCand = ArtistNameNormalizer.normalizeArtistMatchKey(candidateArtistKey)
+        if (normSkip.isNotEmpty()) {
+            if (normSkip == normCand) return true
+            if (candidateAllArtistKeys.size > 1 &&
+                candidateAllArtistKeys.any { ArtistNameNormalizer.normalizeArtistMatchKey(it) == normSkip }
+            ) {
+                return true
+            }
+        }
+        if (map == null || skippedSlot < 0 || candidateSlots == null) return false
+        return map.trackToAnchorMaxLocalSimilarity(candidateSlots, skippedSlot) >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD
     }
 
     companion object {

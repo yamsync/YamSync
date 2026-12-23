@@ -92,6 +92,7 @@ class PlaybackOutcomeModelsTest {
                 PlaybackEndReason.STOPPED_OR_CLOSED,
                 PlaybackEndReason.FOCUS_LOSS,
                 PlaybackEndReason.USER_PICKED_OTHER,
+                PlaybackEndReason.NOT_IN_MOOD,
             )
             ignoredReasons.forEachIndexed { idx, reason ->
                 val id = "yt:err$idx"
@@ -100,7 +101,7 @@ class PlaybackOutcomeModelsTest {
                 now += 10_000L
             }
             val ignoredEntries = store.exportEntries()
-            assertEquals(4, ignoredEntries.size)
+            assertEquals(5, ignoredEntries.size)
             assertTrue(ignoredEntries.all { it.skipCount == 0 && it.completedCount == 0 })
 
             store.recordPlay("yt:skip", title = "Skipped", artist = "Artist", durationMs = 200_000L)

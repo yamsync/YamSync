@@ -22,6 +22,7 @@ internal data class MicroAiRankingContext(
     val recentCooldownArtists: Set<String>,
     val timeContext: LocalTimeContext,
     val positiveAnchorSlots: IntArray,
+    val positiveAnchorArtists: List<String>,
     val dominantFamilyIds: Set<Int>,
     val anchorYears: IntArray,
 ) {
@@ -37,22 +38,37 @@ internal data class MicroAiRankingContext(
             focusedArtist: String?,
             recentArtistNames: List<String>,
             timeContext: LocalTimeContext,
+            seedAnchorTracks: List<FullTrackInfo> = emptyList(),
         ): MicroAiRankingContext {
+            val effectiveAnchors = when {
+                sessionMood.positiveAnchors.isNotEmpty() -> sessionMood.positiveAnchors
+                mode == OurWaveMode.TRACK || mode == OurWaveMode.AI_PROMPT -> seedAnchorTracks
+                else -> emptyList()
+            }
             val posSlots = LinkedHashSet<Int>()
+            val anchorArtists = ArrayList<String>(effectiveAnchors.size)
+            val seenAnchorNorm = HashSet<String>(effectiveAnchors.size * 2)
             val domFams = HashSet<Int>()
-            val years = ArrayList<Int>(sessionMood.positiveAnchors.size + sessionMood.lockedYears.size)
+            val years = ArrayList<Int>(effectiveAnchors.size + sessionMood.lockedYears.size)
             for (y in sessionMood.lockedYears) {
                 if (y in 1900..2150) years.add(y)
             }
-            if (map != null) {
-                for (anchor in sessionMood.positiveAnchors) {
-                    val slots = map.resolveTrackSlots(anchor.artists, anchor.artists.firstOrNull()?.name.orEmpty())
-                        ?: continue
+            for (anchor in effectiveAnchors) {
+                val rawAnchorArtist = anchor.artists.firstOrNull()?.name?.trim().orEmpty()
+                val normAnchorArtist = normalizeTrackTastePart(rawAnchorArtist)
+                if (normAnchorArtist.isNotEmpty() && seenAnchorNorm.add(normAnchorArtist)) {
+                    anchorArtists.add(rawAnchorArtist)
+                }
+                if (map != null) {
+                    val slots = map.resolveTrackSlots(anchor.artists, rawAnchorArtist) ?: continue
                     posSlots.add(slots.primarySlot)
                     val fam = map.familyId(slots.primarySlot)
                     if (fam > 0) domFams.add(fam)
                     val yr = anchor.albums.firstOrNull()?.year?.takeIf { it in 1900..2150 }
                         ?: map.canonicalYear(slots.primarySlot).takeIf { it > 0 }
+                    if (yr != null) years.add(yr)
+                } else {
+                    val yr = anchor.albums.firstOrNull()?.year?.takeIf { it in 1900..2150 }
                     if (yr != null) years.add(yr)
                 }
             }
@@ -73,6 +89,7 @@ internal data class MicroAiRankingContext(
                 recentCooldownArtists = recentCooldown,
                 timeContext = timeContext,
                 positiveAnchorSlots = posSlots.toIntArray(),
+                positiveAnchorArtists = anchorArtists,
                 dominantFamilyIds = domFams,
                 anchorYears = years.distinct().toIntArray(),
             )
@@ -130,22 +147,25 @@ internal object MicroAiRanker {
 
         // 1: best_cluster_sim = max_k (s_loc(cand, M_k) * p_hat_k) over medoid clusters M1..M8.
         var bestClusterScore = 0f
-        var bestClusterIdx = -1
+        var bestClusterRawSim = 0f
+        var bestCluster: TasteCluster? = null
         if (map != null && candSlots != null) {
             for (cluster in context.clusters.clusters) {
                 val sim = map.trackToAnchorLocalSimilarity(candSlots, cluster.medoidSlot)
                 val weighted = sim * cluster.meanPreference
                 if (weighted > bestClusterScore) {
                     bestClusterScore = weighted
-                    bestClusterIdx = cluster.index
+                    bestClusterRawSim = sim
+                    bestCluster = cluster
                 }
             }
         }
+        val bestClusterIdx = bestCluster?.index ?: -1
         x[MicroAiWeightSpec.IDX_BEST_CLUSTER_SIM] = bestClusterScore.coerceIn(0f, 1f)
 
         // 2 & 3: repulsion_twin & repulsion_subgenre from SessionRepulsionRing.
-        val primaryArtistMatchKey = ArtistNameNormalizer.normalizeArtistMatchKey(primaryArtistRaw)
-        val rep = context.repulsionRing.evaluate(map, candSlots, primaryArtistMatchKey)
+        val allArtistNames = if (track.artists.size > 1) track.artists.map { it.name } else emptyList()
+        val rep = context.repulsionRing.evaluate(map, candSlots, primaryArtistRaw, allArtistNames)
         if (rep.twinHit > 0f || rep.subgenreRamp > 0f) {
             x[MicroAiWeightSpec.IDX_REPULSION_TWIN] = rep.twinHit
             x[MicroAiWeightSpec.IDX_REPULSION_SUBGENRE] = rep.subgenreRamp
@@ -154,11 +174,11 @@ internal object MicroAiRanker {
             x[MicroAiWeightSpec.IDX_REPULSION_SUBGENRE] = 1f
         }
 
-        // 4: dislike_sim against V_dislike slots.
+        // 4: dislike_sim against V_dislike slots (unattenuated across collaboration participants).
         var maxDislikeRamp = 0f
         if (map != null && candSlots != null && context.clusters.dislikedSlots.isNotEmpty()) {
             for (dSlot in context.clusters.dislikedSlots) {
-                val s = map.trackToAnchorLocalSimilarity(candSlots, dSlot)
+                val s = map.trackToAnchorMaxLocalSimilarity(candSlots, dSlot)
                 if (s > ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD) {
                     val ramp = ((s - ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD) /
                         (1f - ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD)).coerceIn(0f, 1f)
@@ -170,11 +190,10 @@ internal object MicroAiRanker {
 
         // 5: direct_graph_pos from local ArtistSimilarityGraph.
         var bestDirectGraph = 0f
-        if (!context.similarityGraph.isEmpty() && primaryArtistNorm.isNotEmpty()) {
-            for (anchor in context.sessionMood.positiveAnchors) {
-                val ancNorm = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
-                if (ancNorm.isEmpty() || ancNorm == primaryArtistNorm) continue
-                val s = context.similarityGraph.directSimilarity(ancNorm, primaryArtistNorm)
+        if (!context.similarityGraph.isEmpty() && primaryArtistRaw.isNotEmpty()) {
+            for (anchorArtistRaw in context.positiveAnchorArtists) {
+                if (normalizeTrackTastePart(anchorArtistRaw) == primaryArtistNorm) continue
+                val s = context.similarityGraph.directSimilarity(anchorArtistRaw, primaryArtistRaw)
                 if (s > bestDirectGraph) bestDirectGraph = s
             }
         }
@@ -251,12 +270,11 @@ internal object MicroAiRanker {
         val effectiveAiLevel = maxOf(mapAiLevel, externalAiLevel).coerceIn(0, 2)
         x[MicroAiWeightSpec.IDX_AI_LEVEL_NORM] = effectiveAiLevel * 0.5f
 
-        // 15: time_of_day_affinity from best-matching cluster's hour_hist[2][4].
-        if (bestClusterIdx >= 0) {
-            val cluster = context.clusters.clusters[bestClusterIdx]
-            val bucketProb = cluster.hourHist.getOrElse(context.timeContext.hourHistIndex) { 0f }
-            // Uniform baseline across 8 buckets is 0.125; scale excess density cleanly to [0, 1].
-            x[MicroAiWeightSpec.IDX_TIME_OF_DAY_AFFINITY] = (bucketProb * 4.0f).coerceIn(0f, 1f)
+        // 15: time_of_day_affinity from best-matching cluster's smoothed hour_hist[2][4], scaled by cluster similarity.
+        if (bestCluster != null && bestClusterRawSim > 0f) {
+            val bucketProb = bestCluster.hourHist.getOrElse(context.timeContext.hourHistIndex) { 0f }
+            val excess = ((bucketProb - 0.125f) / 0.375f).coerceIn(0f, 1f)
+            x[MicroAiWeightSpec.IDX_TIME_OF_DAY_AFFINITY] = (excess * bestClusterRawSim).coerceIn(0f, 1f)
         }
 
         val contributions = FloatArray(MicroAiWeightSpec.FEATURE_COUNT)

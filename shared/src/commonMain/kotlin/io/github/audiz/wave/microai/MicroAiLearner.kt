@@ -64,13 +64,16 @@ internal object MicroAiLearner {
         phase: WaveMoodPhase,
         userSkipRate: Float,
         autoplayStreak: Int,
+        endReason: PlaybackEndReason = PlaybackEndReason.NATURAL_END,
     ): SoftTarget {
         val safeListened = listenedMs.coerceAtLeast(0L)
         val wPos = 0.55f + 1.35f * userSkipRate
         val gammaPhase = if (phase == WaveMoodPhase.EXPLORING) 0.5f else 1.0f
         val alphaSkip = (0.20f + 1.10f * (1f - userSkipRate)) * gammaPhase
-        val fgMult = if (isForeground) 1.0f else 0.70f
+        val isPassiveNaturalEnd = endReason == PlaybackEndReason.NATURAL_END
+        val fgMult = if (!isPassiveNaturalEnd || isForeground) 1.0f else 0.70f
         val autoplayMult = when {
+            !isPassiveNaturalEnd -> 1.0f
             autoplayStreak > AUTOPLAY_HEAVY_DECAY_START -> 0.15f
             autoplayStreak > AUTOPLAY_DECAY_START -> 0.50f
             else -> 1.0f
@@ -117,11 +120,15 @@ internal object MicroAiLearner {
             event.endReason == PlaybackEndReason.NATURAL_END &&
                 !event.liked &&
                 event.seekBackCount == 0 &&
+                event.seekForwardCount == 0 &&
                 event.replayCount == 0 -> autoplayStreakBefore + 1
             event.endReason == PlaybackEndReason.USER_SKIP ||
                 event.endReason == PlaybackEndReason.USER_PICKED_OTHER ||
+                event.endReason == PlaybackEndReason.NOT_IN_MOOD ||
                 event.liked ||
-                event.seekBackCount > 0 -> 0
+                event.seekBackCount > 0 ||
+                event.seekForwardCount > 0 ||
+                event.replayCount > 0 -> 0
             else -> autoplayStreakBefore
         }
 
@@ -168,6 +175,7 @@ internal object MicroAiLearner {
             phase = event.phaseAtStart,
             userSkipRate = aggregated.userSkipRate,
             autoplayStreak = autoplayStreakBefore,
+            endReason = event.endReason,
         )
 
         var replica = localReplica
@@ -247,8 +255,20 @@ internal object MicroAiLearner {
         val stepW = FloatArray(MicroAiWeightSpec.FEATURE_COUNT)
         for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
             if (!activeMask[k]) continue
-            // Soft-target BCE gradient + L2 spring pulling deltaW gently back toward prior.
-            stepW[k] = -eta * (soft.sampleWeight * err * x[k] + L2_LAMBDA * aggregated.deltaWeights[k])
+            // Project loss gradient at invariant clamp boundaries so dead-zone windup cannot accumulate,
+            // while keeping the L2 spring gently pulling deltaW back toward prior.
+            val rawLossStep = -eta * soft.sampleWeight * err * x[k]
+            val projectedLossStep = MicroAiWeightSpec.projectLossStep(
+                index = k,
+                mode = event.mode,
+                phase = event.phaseAtStart,
+                isFocusedArtist = event.isFocusedArtist,
+                curDelta = aggregated.deltaWeights[k],
+                lossStep = rawLossStep,
+                featureValue = x[k],
+            )
+            val l2Step = -eta * L2_LAMBDA * aggregated.deltaWeights[k]
+            stepW[k] = projectedLossStep + l2Step
         }
 
         replica = MicroAiCrdt.applyWeightStepWithAntiWindup(

@@ -60,7 +60,7 @@ internal data class LocalTimeContext(
 
 internal object MicroAiTextClassifier {
     private val HOLIDAY_REGEX = Regex(
-        """\b(?:jingle\s+bells|merry\s+christmas|silent\s+night|feliz\s+navidad|last\s+christmas|santa\s+claus|sleigh\s+ride|winter\s+wonderland|white\s+christmas|all\s+i\s+want\s+for\s+christmas|we\s+wish\s+you\s+a\s+merry|deck\s+the\s+halls|frosty\s+the\s+snowman|rudolph\s+the\s+red|happy\s+new\s+year)\b|новый\s+год|новогодн|рождеств|в\s+лесу\s+родилась\s+елочк|дед\s+мороз|снегурочк|с\s+новым\s+годом""",
+        """\b(?:jingle\s+bells|merry\s+christmas|silent\s+night|feliz\s+navidad|last\s+christmas|santa\s+claus|sleigh\s+ride|winter\s+wonderland|white\s+christmas|all\s+i\s+want\s+for\s+christmas|we\s+wish\s+you\s+a\s+merry|deck\s+the\s+halls|frosty\s+the\s+snowman|rudolph\s+the\s+red|happy\s+new\s+year|let\s+it\s+snow|rockin'?\s+around\s+the\s+christmas\s+tree|carol\s+of\s+the\s+bells|holly\s+jolly\s+christmas|it'?s\s+beginning\s+to\s+look\s+a\s+lot\s+like\s+christmas|driving\s+home\s+for\s+christmas|wonderful\s+christmastime)\b|новый\s+год|новогодн|рождеств|в\s+лесу\s+родилась\s+елочк|дед\s+мороз|снегурочк|с\s+новым\s+годом""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -85,8 +85,15 @@ internal object MicroAiTextClassifier {
     fun isWinterHolidayTrack(track: FullTrackInfo): Boolean {
         val title = track.title.replace('ё', 'е').replace('Ё', 'Е')
         if (HOLIDAY_REGEX.containsMatchIn(title)) return true
-        val album = track.albums.firstOrNull()?.title?.replace('ё', 'е')?.replace('Ё', 'Е').orEmpty()
-        return album.isNotEmpty() && HOLIDAY_REGEX.containsMatchIn(album)
+        val rawAlbum = track.albums.firstOrNull()?.title?.trim().orEmpty()
+        if (rawAlbum.isEmpty()) return false
+        // Avoid false-positive "-3.0" penalty on self-titled albums of bands like «Рождество».
+        val isSelfTitledArtistAlbum = track.artists.any { artist ->
+            artist.name.trim().equals(rawAlbum, ignoreCase = true)
+        }
+        if (isSelfTitledArtistAlbum) return false
+        val album = rawAlbum.replace('ё', 'е').replace('Ё', 'Е')
+        return HOLIDAY_REGEX.containsMatchIn(album)
     }
 
     fun seasonalAdjustment(track: FullTrackInfo, timeContext: LocalTimeContext): Float {
@@ -196,6 +203,42 @@ internal object MicroAiWeightSpec {
             IDX_SESSION_COOLDOWN -> raw.coerceAtMost(-0.80f)
             IDX_TIME_OF_DAY_AFFINITY -> raw.coerceAtLeast(0.00f)
             else -> raw
+        }
+    }
+
+    /**
+     * Chain-rule projection for loss gradient steps: stops pushing deltaW deeper into a dead zone
+     * once effectiveWeight hits an active mode-aware invariant floor or ceiling.
+     */
+    fun projectLossStep(
+        index: Int,
+        mode: OurWaveMode,
+        phase: WaveMoodPhase,
+        isFocusedArtist: Boolean,
+        curDelta: Float,
+        lossStep: Float,
+        featureValue: Float = 0f,
+    ): Float {
+        if (!isFeatureActive(index, mode, phase, isFocusedArtist) || lossStep == 0f) return 0f
+        val clampedCur = curDelta.coerceIn(-MAX_DELTA_WEIGHT, MAX_DELTA_WEIGHT)
+        val prior = priorWeight(index, mode, phase, featureValue)
+        val rawCur = prior + clampedCur
+        val effCur = effectiveWeight(index, mode, phase, isFocusedArtist, clampedCur, featureValue)
+        if (lossStep < 0f && rawCur <= effCur) {
+            val effNext = effectiveWeight(index, mode, phase, isFocusedArtist, clampedCur + lossStep, featureValue)
+            if (effNext == effCur) return 0f
+        }
+        if (lossStep > 0f && rawCur >= effCur) {
+            val effNext = effectiveWeight(index, mode, phase, isFocusedArtist, clampedCur + lossStep, featureValue)
+            if (effNext == effCur) return 0f
+        }
+        val nextClamped = (clampedCur + lossStep).coerceIn(-MAX_DELTA_WEIGHT, MAX_DELTA_WEIGHT)
+        val rawNext = prior + nextClamped
+        val effNext = effectiveWeight(index, mode, phase, isFocusedArtist, nextClamped, featureValue)
+        return when {
+            lossStep < 0f && rawCur >= effCur && rawNext < effNext -> (effNext - prior) - clampedCur
+            lossStep > 0f && rawCur <= effCur && rawNext > effNext -> (effNext - prior) - clampedCur
+            else -> nextClamped - clampedCur
         }
     }
 }

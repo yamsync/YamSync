@@ -119,6 +119,8 @@ internal data class WaveMlOutcomeTrace(
     val tdiRankA: Int = -1,
     val tdiRankB: Int = -1,
     val scoreBreakdown: WaveScoreTraceItem? = null,
+    val microAiLogit: Float? = null,
+    val microAiFeatures: List<Float>? = null,
 )
 
 @Serializable

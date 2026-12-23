@@ -91,9 +91,12 @@ class WaveManager(
     private var ourWaveTraceLogger: OurWaveTraceLogger? = null
     private var microAiTasteModelStore: TasteModelStore? = null
     private var getArtistVectorMap: () -> ArtistVectorMap? = { null }
+    private var getLikedTracksVersion: () -> Long = { -1L }
     private var getLikedTracksSnapshot: () -> List<LikedTrackEntry> = { emptyList() }
+    private var getHiddenArtistsVersion: () -> Long = { -1L }
     private var getHiddenArtistsSnapshot: () -> Set<String> = { emptySet() }
     private var getSimilarityGraphSnapshot: () -> ArtistSimilarityGraph = { ArtistSimilarityGraph.EMPTY }
+    private var isTrackCurrentlyLiked: (FullTrackInfo) -> Boolean = { true }
     private var aiWaveCoordinatorProvider: (() -> AiWaveCoordinator)? = null
     private val aiWaveCoordinator: AiWaveCoordinator?
         get() = aiWaveCoordinatorProvider?.invoke()
@@ -127,6 +130,7 @@ class WaveManager(
         val isSoftLikedBeforePlay: Boolean,
         val sessionArtistCooldownBeforePlay: Boolean,
         val scoreBreakdown: WaveScoreTraceItem?,
+        val microAiLogit: Float? = null,
         val microAiFeatures: FloatArray? = null,
         val microAiMode: OurWaveMode = OurWaveMode.PERSONAL,
         val microAiArtistKey: String = "",
@@ -149,15 +153,21 @@ class WaveManager(
     internal fun attachMicroAi(
         tasteModelStore: TasteModelStore,
         getArtistVectorMap: () -> ArtistVectorMap?,
+        getLikedTracksVersion: () -> Long = { -1L },
         getLikedTracks: () -> List<LikedTrackEntry>,
+        getHiddenArtistsVersion: () -> Long = { -1L },
         getHiddenArtists: () -> Set<String>,
         getSimilarityGraph: () -> ArtistSimilarityGraph,
+        isTrackLiked: (FullTrackInfo) -> Boolean = { true },
     ) {
         this.microAiTasteModelStore = tasteModelStore
         this.getArtistVectorMap = getArtistVectorMap
+        this.getLikedTracksVersion = getLikedTracksVersion
         this.getLikedTracksSnapshot = getLikedTracks
+        this.getHiddenArtistsVersion = getHiddenArtistsVersion
         this.getHiddenArtistsSnapshot = getHiddenArtists
         this.getSimilarityGraphSnapshot = getSimilarityGraph
+        this.isTrackCurrentlyLiked = isTrackLiked
     }
 
     internal fun attachAiWaveCoordinator(provider: () -> AiWaveCoordinator) {
@@ -1379,12 +1389,23 @@ class WaveManager(
             ?.takeIf { it.isNotEmpty() }
         val isFocused = focusedArtistRaw != null && primaryArtist == focusedArtistRaw
 
-        val microAiFeatures = if (current != null && microAiTasteModelStore != null) {
+        val microAiBreakdown = if (current != null && microAiTasteModelStore != null) {
             val store = microAiTasteModelStore!!
             val agg = store.snapshotAggregated()
-            val clusters = store.clustersFor(vectorMap, getLikedTracksSnapshot(), getHiddenArtistsSnapshot())
+            val clusters = store.clustersFor(
+                map = vectorMap,
+                likesVersion = getLikedTracksVersion(),
+                getLikes = getLikedTracksSnapshot,
+                hiddenVersion = getHiddenArtistsVersion(),
+                getHiddenArtists = getHiddenArtistsSnapshot,
+            )
             val timeCtx = LocalTimeContext.fromEpochMs(currentTimeMillis(), localTimezoneOffsetMs())
             val recentNames = wavePastTracks.takeLast(6).mapNotNull { it.artists.firstOrNull()?.name }
+            val seedAnchorTracks = when (mode) {
+                OurWaveMode.TRACK -> listOfNotNull(ourWaveAnchorTrack)
+                OurWaveMode.AI_PROMPT -> activeAiWaveContext?.resolvedSeeds.orEmpty()
+                else -> emptyList()
+            }
             val rankingCtx = MicroAiRankingContext.build(
                 map = vectorMap,
                 aggregated = agg,
@@ -1396,6 +1417,7 @@ class WaveManager(
                 focusedArtist = focusedArtistRaw,
                 recentArtistNames = recentNames,
                 timeContext = timeCtx,
+                seedAnchorTracks = seedAnchorTracks,
             )
             val originSeed = ourWaveSessionMood.originSeedFor(current.id)
             val isAnchorOrigin = snap.phase == WaveMoodPhase.LOCKED &&
@@ -1412,7 +1434,7 @@ class WaveManager(
                 isAnchorOrigin = isAnchorOrigin,
                 isLiked = isLikedBeforePlay,
                 isSoftLiked = isSoftLikedBeforePlay,
-            ).features
+            )
         } else {
             null
         }
@@ -1430,7 +1452,8 @@ class WaveManager(
             isSoftLikedBeforePlay = isSoftLikedBeforePlay,
             sessionArtistCooldownBeforePlay = cooledByRecentWindow,
             scoreBreakdown = meta?.traceItem,
-            microAiFeatures = microAiFeatures,
+            microAiLogit = microAiBreakdown?.logit,
+            microAiFeatures = microAiBreakdown?.features,
             microAiMode = mode,
             microAiArtistKey = matchArtistKey,
             microAiArtistSlot = artistSlot,
@@ -1448,6 +1471,8 @@ class WaveManager(
         if (ourWaveSessionMood.phase != WaveMoodPhase.EXPLORING) return
         preLockedTrackId = current.id
         val interaction = playbackManager?.currentTrackInteractionSnapshot()
+        // Pre-lock session mood and tail ahead of track end, while deferring Micro-AI training
+        // and ML outcome logging until the single final playback outcome.
         val moodAction = evaluateOurWaveOutcome(
             track = current,
             listenedMs = listenedMs,
@@ -1459,6 +1484,8 @@ class WaveManager(
             replayCount = interaction?.replayCount ?: 0,
             isForeground = interaction?.isForeground ?: true,
             consumeStartSnapshot = false,
+            updateSessionMood = true,
+            trainMicroAiAndLogMl = false,
         )
         if (moodAction.shouldRebuildTail) {
             rebuildOurWaveTail(
@@ -1666,16 +1693,17 @@ class WaveManager(
 
     /** 0-ms reaction on skip / "Not in mood now": prunes immediate local twins from upcoming queue. */
     private fun pruneVectorTwinsFromTail(skippedSlot: Int, skippedArtistKey: String) {
-        val map = getArtistVectorMap() ?: return
+        val map = getArtistVectorMap()
+        if (map == null && skippedArtistKey.isBlank()) return
         val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
         if (start >= waveTracks.size) return
         var removed = 0
         for (i in waveTracks.lastIndex downTo start) {
             val cand = waveTracks[i]
             val rawName = cand.artists.firstOrNull()?.name.orEmpty()
-            val candKey = ArtistNameNormalizer.normalizeArtistMatchKey(rawName)
-            val candSlots = map.resolveTrackSlots(cand.artists, rawName)
-            if (sessionRepulsionRing.isImmediateTwinOf(map, skippedSlot, skippedArtistKey, candSlots, candKey)) {
+            val allNames = if (cand.artists.size > 1) cand.artists.map { it.name } else emptyList()
+            val candSlots = map?.resolveTrackSlots(cand.artists, rawName)
+            if (sessionRepulsionRing.isImmediateTwinOf(map, skippedSlot, skippedArtistKey, candSlots, rawName, allNames)) {
                 waveTracks.removeAt(i)
                 removed++
             }
@@ -1686,12 +1714,26 @@ class WaveManager(
         }
     }
 
+    fun canMarkTrackNotInMoodNow(track: FullTrackInfo): Boolean {
+        if (!isWaveMode || !isOurWaveActive) return false
+        val isPlayingWaveCurrent = playbackManager?.isPlayingUpNextTrack != true &&
+            currentWaveTrack?.let { PlaybackQueueManager.isSameTrack(it, track.id) } == true
+        if (isPlayingWaveCurrent) return true
+        val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
+        for (i in start until waveTracks.size) {
+            if (PlaybackQueueManager.isSameTrack(waveTracks[i], track.id)) return true
+        }
+        return false
+    }
+
     /**
      * Pure in-session mood rejection ("Не в настроение сейчас"): adds artist to SessionRepulsionRing,
      * prunes local twins from upcoming wave tail and skips forward WITHOUT penalizing long-term taste.
      */
     fun markTrackNotInMoodNow(track: FullTrackInfo) {
-        if (!isWaveMode || !isOurWaveActive) return
+        if (!canMarkTrackNotInMoodNow(track)) return
+        val isStillCurrent = playbackManager?.isPlayingUpNextTrack != true &&
+            currentWaveTrack?.let { PlaybackQueueManager.isSameTrack(it, track.id) } == true
         val rawArtist = track.artists.firstOrNull()?.name.orEmpty()
         val artistKey = ArtistNameNormalizer.normalizeArtistMatchKey(rawArtist)
         val map = getArtistVectorMap()
@@ -1709,32 +1751,40 @@ class WaveManager(
         val action = ourWaveSessionMood.onNotInMood(track)
         pruneVectorTwinsFromTail(artistSlot, artistKey)
         pruneRejectedTracksFromTail(dropRejectedSeeds = true)
-
-        val interaction = playbackManager?.currentTrackInteractionSnapshot()
-        recordOurWaveOutcomeTrace(
-            track = track,
-            listenedMs = interaction?.listenedMs ?: 0L,
-            durationMs = track.durationMs,
-            completed = false,
-            liked = false,
-            verdict = "NOT_IN_MOOD",
-            endReason = "NOT_IN_MOOD",
-            isForeground = interaction?.isForeground ?: true,
-            seekBackCount = interaction?.seekBackCount ?: 0,
-            seekForwardCount = interaction?.seekForwardCount ?: 0,
-            replayCount = interaction?.replayCount ?: 0,
-            phaseBefore = snapBefore.phase,
-            confBefore = snapBefore.moodConfidence,
-            action = action,
-            consumeStartSnapshot = true,
-        )
-
-        val isStillCurrent = currentWaveTrack?.let { PlaybackQueueManager.isSameTrack(it, track.id) } == true
-        if (preLockedTrackId == track.id) preLockedTrackId = null
-        if (likedDuringCurrentPlayTrackId?.let { PlaybackQueueManager.isSameTrack(track, it) } == true) {
-            likedDuringCurrentPlayTrackId = null
+        if (!isStillCurrent) {
+            val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
+            for (i in waveTracks.lastIndex downTo start) {
+                if (PlaybackQueueManager.isSameTrack(waveTracks[i], track.id)) {
+                    waveTracks.removeAt(i)
+                }
+            }
+            playbackManager?.onQueueUpdated()
         }
+
         if (isStillCurrent) {
+            val interaction = playbackManager?.currentTrackInteractionSnapshot()
+            recordOurWaveOutcomeTrace(
+                track = track,
+                listenedMs = interaction?.listenedMs ?: 0L,
+                durationMs = track.durationMs,
+                completed = false,
+                liked = false,
+                verdict = "NOT_IN_MOOD",
+                endReason = PlaybackEndReason.NOT_IN_MOOD.name,
+                isForeground = interaction?.isForeground ?: true,
+                seekBackCount = interaction?.seekBackCount ?: 0,
+                seekForwardCount = interaction?.seekForwardCount ?: 0,
+                replayCount = interaction?.replayCount ?: 0,
+                phaseBefore = snapBefore.phase,
+                confBefore = snapBefore.moodConfidence,
+                action = action,
+                consumeStartSnapshot = true,
+                recordMlOutcome = true,
+            )
+            if (preLockedTrackId == track.id) preLockedTrackId = null
+            if (likedDuringCurrentPlayTrackId?.let { PlaybackQueueManager.isSameTrack(track, it) } == true) {
+                likedDuringCurrentPlayTrackId = null
+            }
             if (wavePastTracks.lastOrNull()?.id != track.id) {
                 wavePastTracks.add(track)
                 if (wavePastTracks.size > MAX_WAVE_PAST_TRACKS) {
@@ -1742,9 +1792,10 @@ class WaveManager(
                 }
             }
             waveFutureTracks.clear()
-            // Advance directly rather than via playNextWaveTrack()/skipWaveTrack() so evaluateOurWaveOutcome
-            // does not run a second time as a regular skip and penalize long-term taste weights.
             val nextIndex = recommendedIndex(waveCurrentIndex + 1, track.id)
+            // Flush NOT_IN_MOOD before track switch so PlaybackManager does not emit a USER_SKIP penalty
+            // into TrackPlayStatsStore / RecentPlaybackHistory, and stop audio immediately if tail is empty.
+            playbackManager?.flushNotInMoodOutcome(track.id, stopAudio = nextIndex == null)
             if (nextIndex != null) {
                 playWaveTrackInternal(nextIndex, TrackPlaySource.NEXT, 0L, triggerReplenish = false)
                 val nextTrack = waveTracks[waveCurrentIndex]
@@ -1785,7 +1836,14 @@ class WaveManager(
         outcomesSinceLastAiRecovery++
     }
 
-    fun onOurWaveTrackLiked(track: FullTrackInfo) {
+    fun onOurWaveTrackLikeChanged(track: FullTrackInfo, liked: Boolean) {
+        val isCurrent = currentWaveTrack?.let { PlaybackQueueManager.isSameTrack(it, track.id) } == true
+        if (!liked) {
+            if (isCurrent && likedDuringCurrentPlayTrackId?.let { PlaybackQueueManager.isSameTrack(track, it) } == true) {
+                likedDuringCurrentPlayTrackId = null
+            }
+            return
+        }
         if (!isWaveMode || !isOurWaveActive) return
         appendAiTimeline(track, AiTimelineVerdict.DONE)
         val snapBefore = ourWaveSessionMood.snapshot()
@@ -1797,21 +1855,12 @@ class WaveManager(
             markTrackReinforcedOnceInSession(track)
         }
         val action = ourWaveSessionMood.onTrackLiked(track)
-        val isCurrent = currentWaveTrack?.let { PlaybackQueueManager.isSameTrack(it, track.id) } == true
         if (isCurrent) {
+            // Defer G-counter artist delta to final track outcome so accidental like->unlike does not pollute taste,
+            // and avoid triple-counting on top of LikedTracksStore warm-start + outcome learning.
             likedDuringCurrentPlayTrackId = track.id
         }
-        val likedArtistKey = track.artists.firstOrNull()?.name
-            ?.let(ArtistNameNormalizer::normalizeArtistMatchKey)
-            .orEmpty()
-        if (likedArtistKey.isNotEmpty()) {
-            microAiTasteModelStore?.recordExplicitArtistPreference(
-                artistKey = likedArtistKey,
-                positive = true,
-                weight = if (isCurrent) 0.5f else 1.0f,
-            )
-        }
-        val interaction = playbackManager?.currentTrackInteractionSnapshot()
+        val interaction = playbackManager?.currentTrackInteractionSnapshot().takeIf { isCurrent }
         recordOurWaveOutcomeTrace(
             track = track,
             listenedMs = interaction?.listenedMs ?: 0L,
@@ -1828,11 +1877,16 @@ class WaveManager(
             confBefore = confBefore,
             action = action,
             consumeStartSnapshot = false,
+            recordMlOutcome = false,
         )
         if (action.shouldRebuildTail) {
             val current = currentWaveTrack ?: track
             rebuildOurWaveTail(track, current, action.reason)
         }
+    }
+
+    fun onOurWaveTrackLiked(track: FullTrackInfo) {
+        onOurWaveTrackLikeChanged(track, liked = true)
     }
 
     private fun maybeReinforceLockedVibe(
@@ -1878,13 +1932,17 @@ class WaveManager(
         replayCount: Int = 0,
         isForeground: Boolean = true,
         consumeStartSnapshot: Boolean = true,
+        updateSessionMood: Boolean = true,
+        trainMicroAiAndLogMl: Boolean = true,
     ): SessionMoodAction {
         val snapBefore = ourWaveSessionMood.snapshot()
         val phaseBefore = snapBefore.phase
         val confBefore = snapBefore.moodConfidence
         if (endReason == PlaybackEndReason.STREAM_ERROR ||
             endReason == PlaybackEndReason.STOPPED_OR_CLOSED ||
-            endReason == PlaybackEndReason.FOCUS_LOSS
+            endReason == PlaybackEndReason.FOCUS_LOSS ||
+            endReason == PlaybackEndReason.NOT_IN_MOOD ||
+            endReason == PlaybackEndReason.USER_PICKED_OTHER
         ) {
             recordOurWaveOutcomeTrace(
                 track = track,
@@ -1902,6 +1960,7 @@ class WaveManager(
                 confBefore = confBefore,
                 action = SessionMoodAction(),
                 consumeStartSnapshot = consumeStartSnapshot,
+                recordMlOutcome = trainMicroAiAndLogMl,
             )
             return SessionMoodAction()
         }
@@ -1911,81 +1970,89 @@ class WaveManager(
             completed = completed,
             seekForwardCount = seekForwardCount,
         )
-        appendAiTimeline(
-            track = track,
-            verdict = when (verdict) {
-                TrackListenVerdict.POSITIVE_VIBE -> AiTimelineVerdict.DONE
-                TrackListenVerdict.SKIP_NOT_IN_MOOD -> AiTimelineVerdict.SKIP
-                TrackListenVerdict.NEUTRAL -> AiTimelineVerdict.PARTIAL
-            },
-        )
-        // Обучаем граф вкуса на реальных исходах пользователя только внутри подтверждённого вайба (LOCKED),
-        // чтобы в фазе EXPLORING не склеивать разножанровые пробные кластеры.
-        if (phaseBefore == WaveMoodPhase.LOCKED && snapBefore.positiveAnchors.isNotEmpty()) {
-            if (verdict == TrackListenVerdict.SKIP_NOT_IN_MOOD && listenedMs < 20_000L) {
-                val skippedArtist = track.artists.firstOrNull()?.name?.trim().orEmpty()
-                if (skippedArtist.isNotEmpty()) {
-                    val anchors = snapBefore.positiveAnchors
-                        .mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
-                        .distinct()
-                    if (anchors.isNotEmpty()) {
-                        onWaveAnchorSkip?.invoke(anchors, skippedArtist)
+        val action = if (updateSessionMood) {
+            appendAiTimeline(
+                track = track,
+                verdict = when (verdict) {
+                    TrackListenVerdict.POSITIVE_VIBE -> AiTimelineVerdict.DONE
+                    TrackListenVerdict.SKIP_NOT_IN_MOOD -> AiTimelineVerdict.SKIP
+                    TrackListenVerdict.NEUTRAL -> AiTimelineVerdict.PARTIAL
+                },
+            )
+            // Обучаем граф вкуса на реальных исходах пользователя только внутри подтверждённого вайба (LOCKED),
+            // чтобы в фазе EXPLORING не склеивать разножанровые пробные кластеры.
+            if (phaseBefore == WaveMoodPhase.LOCKED && snapBefore.positiveAnchors.isNotEmpty()) {
+                if (verdict == TrackListenVerdict.SKIP_NOT_IN_MOOD && listenedMs < 20_000L) {
+                    val skippedArtist = track.artists.firstOrNull()?.name?.trim().orEmpty()
+                    if (skippedArtist.isNotEmpty()) {
+                        val anchors = snapBefore.positiveAnchors
+                            .mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
+                            .distinct()
+                        if (anchors.isNotEmpty()) {
+                            onWaveAnchorSkip?.invoke(anchors, skippedArtist)
+                        }
                     }
+                } else if (verdict == TrackListenVerdict.POSITIVE_VIBE) {
+                    maybeReinforceLockedVibe(snapBefore, track, liked = false)
                 }
-            } else if (verdict == TrackListenVerdict.POSITIVE_VIBE) {
-                maybeReinforceLockedVibe(snapBefore, track, liked = false)
             }
-        }
-        val action = ourWaveSessionMood.onTrackOutcome(
-            track = track,
-            listenedMs = listenedMs,
-            durationMs = durationMs,
-            completed = completed,
-            seekForwardCount = seekForwardCount,
-        )
-        // Train on-device Micro-AI from the pre-play 16-feature snapshot (1 update per finished wave track).
-        val startSnap = activeWaveStartSnapshot?.takeIf { PlaybackQueueManager.isSameTrack(track, it.trackId) }
-        val rawArtist = track.artists.firstOrNull()?.name.orEmpty()
-        val artistKey = startSnap?.microAiArtistKey?.takeIf { it.isNotEmpty() }
-            ?: ArtistNameNormalizer.normalizeArtistMatchKey(rawArtist)
-        val artistSlot = startSnap?.microAiArtistSlot?.takeIf { it >= 0 }
-            ?: getArtistVectorMap()?.resolveTrackSlots(track.artists, rawArtist)?.primarySlot
-            ?: -1
-        val likedDuringPlay = likedDuringCurrentPlayTrackId?.let { PlaybackQueueManager.isSameTrack(track, it) } == true
-        if (consumeStartSnapshot && likedDuringPlay) {
-            likedDuringCurrentPlayTrackId = null
-        }
-        val learnRes = microAiTasteModelStore?.recordOutcome(
-            event = MicroAiTrainingEvent(
-                artistKey = artistKey,
-                artistSlot = artistSlot,
-                artistAffinityBeforePlay = startSnap?.microAiArtistAffinity ?: 0f,
-                featuresBeforePlay = startSnap?.microAiFeatures,
-                mode = startSnap?.microAiMode ?: OurWaveSeeds.modeForSeeds(currentWaveSeeds),
-                phaseAtStart = startSnap?.phaseAtStart ?: phaseBefore,
-                isFocusedArtist = startSnap?.microAiFocusedArtist ?: false,
-                endReason = endReason,
+            ourWaveSessionMood.onTrackOutcome(
+                track = track,
                 listenedMs = listenedMs,
                 durationMs = durationMs,
                 completed = completed,
-                liked = likedDuringPlay,
-                isForeground = isForeground,
-                seekBackCount = seekBackCount,
                 seekForwardCount = seekForwardCount,
-                replayCount = replayCount,
-                timeContext = LocalTimeContext.fromEpochMs(currentTimeMillis(), localTimezoneOffsetMs()),
-            ),
-            repulsionRing = sessionRepulsionRing,
-        )
-        if (learnRes?.enteredRepulsionRing == true) {
-            pruneVectorTwinsFromTail(artistSlot, artistKey)
+            )
+        } else {
+            SessionMoodAction()
+        }
+
+        val likedFlag = likedDuringCurrentPlayTrackId?.let { PlaybackQueueManager.isSameTrack(track, it) } == true &&
+            isTrackCurrentlyLiked(track)
+        if (consumeStartSnapshot && likedDuringCurrentPlayTrackId?.let { PlaybackQueueManager.isSameTrack(track, it) } == true) {
+            likedDuringCurrentPlayTrackId = null
+        }
+
+        if (trainMicroAiAndLogMl) {
+            val startSnap = activeWaveStartSnapshot?.takeIf { PlaybackQueueManager.isSameTrack(track, it.trackId) }
+            val rawArtist = track.artists.firstOrNull()?.name.orEmpty()
+            val artistKey = startSnap?.microAiArtistKey?.takeIf { it.isNotEmpty() }
+                ?: ArtistNameNormalizer.normalizeArtistMatchKey(rawArtist)
+            val artistSlot = startSnap?.microAiArtistSlot?.takeIf { it >= 0 }
+                ?: getArtistVectorMap()?.resolveTrackSlots(track.artists, rawArtist)?.primarySlot
+                ?: -1
+            val learnRes = microAiTasteModelStore?.recordOutcome(
+                event = MicroAiTrainingEvent(
+                    artistKey = artistKey,
+                    artistSlot = artistSlot,
+                    artistAffinityBeforePlay = startSnap?.microAiArtistAffinity ?: 0f,
+                    featuresBeforePlay = startSnap?.microAiFeatures,
+                    mode = startSnap?.microAiMode ?: OurWaveSeeds.modeForSeeds(currentWaveSeeds),
+                    phaseAtStart = startSnap?.phaseAtStart ?: phaseBefore,
+                    isFocusedArtist = startSnap?.microAiFocusedArtist ?: false,
+                    endReason = endReason,
+                    listenedMs = listenedMs,
+                    durationMs = durationMs,
+                    completed = completed,
+                    liked = likedFlag,
+                    isForeground = isForeground,
+                    seekBackCount = seekBackCount,
+                    seekForwardCount = seekForwardCount,
+                    replayCount = replayCount,
+                    timeContext = LocalTimeContext.fromEpochMs(currentTimeMillis(), localTimezoneOffsetMs()),
+                ),
+                repulsionRing = sessionRepulsionRing,
+            )
+            if (learnRes?.enteredRepulsionRing == true) {
+                pruneVectorTwinsFromTail(artistSlot, artistKey)
+            }
         }
         recordOurWaveOutcomeTrace(
             track = track,
             listenedMs = listenedMs,
             durationMs = durationMs,
             completed = completed,
-            liked = false,
+            liked = likedFlag,
             verdict = verdict.name,
             endReason = endReason.name,
             isForeground = isForeground,
@@ -1996,6 +2063,7 @@ class WaveManager(
             confBefore = confBefore,
             action = action,
             consumeStartSnapshot = consumeStartSnapshot,
+            recordMlOutcome = trainMicroAiAndLogMl,
         )
         return action
     }
@@ -2016,6 +2084,7 @@ class WaveManager(
         confBefore: Float,
         action: SessionMoodAction,
         consumeStartSnapshot: Boolean = true,
+        recordMlOutcome: Boolean = true,
     ) {
         val startSnap = activeWaveStartSnapshot?.takeIf { PlaybackQueueManager.isSameTrack(track, it.trackId) }
         if (consumeStartSnapshot && startSnap != null) {
@@ -2069,6 +2138,13 @@ class WaveManager(
                 cooledArtists = snap.cooledArtists.toList(),
             )
         )
+        if (!recordMlOutcome) return
+        val roundedFeatures = startSnap?.microAiFeatures?.map { v ->
+            kotlin.math.round(v * 10_000f) / 10_000f
+        }
+        val roundedLogit = startSnap?.microAiLogit?.let { v ->
+            kotlin.math.round(v * 10_000f) / 10_000f
+        }
         logger.recordMlOutcome(
             WaveMlOutcomeTrace(
                 ts = now,
@@ -2102,6 +2178,8 @@ class WaveManager(
                 tdiRankA = effectiveBreakdown?.tdiRankA ?: -1,
                 tdiRankB = effectiveBreakdown?.tdiRankB ?: -1,
                 scoreBreakdown = effectiveBreakdown,
+                microAiLogit = roundedLogit,
+                microAiFeatures = roundedFeatures,
             )
         )
     }
@@ -2134,11 +2212,15 @@ class WaveManager(
                     weight = 1.5f,
                 )
             }
+            val map = getArtistVectorMap()
+            val hiddenSlot = map?.findSlotByName(hiddenArtistName) ?: -1
+            pruneVectorTwinsFromTail(hiddenSlot, hiddenKey)
         }
         if (isOurWaveActive) {
-            val dur = track.durationMs.coerceAtLeast(180_000L)
-            val action = evaluateOurWaveOutcome(track, listenedMs = 0L, durationMs = dur, completed = false)
-            action.dropOriginSeedId?.let(::dropOriginSeedFromTail)
+            // Do not call evaluateOurWaveOutcome here: if `track` is currently playing,
+            // PlayerTrackRemovalCoordinator immediately invokes onPlayNextTrack() -> skipWaveTrack(),
+            // which records the single final outcome with actual listenedMs without double-counting.
+            ourWaveSessionMood.originSeedFor(track.id)?.let(::dropOriginSeedFromTail)
         }
     }
 
@@ -2485,7 +2567,7 @@ class WaveManager(
                 ?: (interaction?.durationMs ?: 0L)
             val wasPreLocked = oldTrack != null && preLockedTrackId == oldTrack.id
             preLockedTrackId = null
-            val moodAction = if (oldTrack != null && !wasPreLocked) {
+            val moodAction = if (oldTrack != null) {
                 evaluateOurWaveOutcome(
                     track = oldTrack,
                     listenedMs = oldListenedMs,
@@ -2496,6 +2578,8 @@ class WaveManager(
                     seekForwardCount = flushedStreamError?.seekForwardCount ?: interaction?.seekForwardCount ?: 0,
                     replayCount = flushedStreamError?.replayCount ?: interaction?.replayCount ?: 0,
                     isForeground = flushedStreamError?.isForeground ?: interaction?.isForeground ?: true,
+                    updateSessionMood = !wasPreLocked,
+                    trainMicroAiAndLogMl = true,
                 )
             } else {
                 SessionMoodAction()
@@ -2762,6 +2846,11 @@ class WaveManager(
 
         val current = currentWaveTrack
         if (current != null) recordWaveTrackFinished(current)
+        val finishedMoodAction = if (isOurWaveActive && current != null) {
+            evaluateNaturalCompletionForOurWave(current)
+        } else {
+            SessionMoodAction()
+        }
 
         while (waveFutureTracks.firstOrNull()?.id?.let { it == current?.id } == true) {
             waveFutureTracks.removeAt(0)
@@ -2780,39 +2869,17 @@ class WaveManager(
             playWaveTrackInternal(nextIndex, TrackPlaySource.PLAY, crossfadeMs, triggerReplenish = false)
             val nextTrack = waveTracks[waveCurrentIndex]
             if (isOurWaveActive && current != null) {
-                val wasPreLocked = preLockedTrackId == current.id
-                preLockedTrackId = null
-                val flushed = playbackManager?.lastFlushedOutcomeFor(current.id)
-                val dur = flushed?.durationMs?.takeIf { it > 0L }
-                    ?: current.durationMs.takeIf { it > 0L }
-                    ?: (playbackManager?.durationMs ?: 0L)
-                val actualListened = flushed?.listenedMs ?: dur
-                val moodAction = if (wasPreLocked) {
-                    SessionMoodAction()
-                } else {
-                    evaluateOurWaveOutcome(
-                        track = current,
-                        listenedMs = actualListened,
-                        durationMs = dur,
-                        completed = flushed?.completed ?: true,
-                        endReason = flushed?.endReason ?: PlaybackEndReason.NATURAL_END,
-                        seekBackCount = flushed?.seekBackCount ?: 0,
-                        seekForwardCount = flushed?.seekForwardCount ?: 0,
-                        replayCount = flushed?.replayCount ?: 0,
-                        isForeground = flushed?.isForeground ?: true,
-                    )
-                }
                 val shouldRecoverYouTube = isWaveFallback &&
                     OurWaveSeeds.modeForSeeds(currentWaveSeeds) != OurWaveMode.OFFLINE &&
                     canReprobeYouTubeNow?.invoke() == true
                 if (shouldRecoverYouTube) {
                     ourWaveEngine?.clearYouTubeFailureCaches()
                 }
-                if (moodAction.shouldRebuildTail || shouldRecoverYouTube) {
+                if (finishedMoodAction.shouldRebuildTail || shouldRecoverYouTube) {
                     rebuildOurWaveTail(
                         current,
                         nextTrack,
-                        if (shouldRecoverYouTube) "восстановление YouTube" else moodAction.reason,
+                        if (shouldRecoverYouTube) "восстановление YouTube" else finishedMoodAction.reason,
                     )
                     return
                 }
@@ -2832,12 +2899,38 @@ class WaveManager(
         loadNextWaveBatchAfterNaturalCompletion(current, crossfadeMs = crossfadeMs)
     }
 
+    private fun evaluateNaturalCompletionForOurWave(current: FullTrackInfo): SessionMoodAction {
+        val wasPreLocked = preLockedTrackId == current.id
+        preLockedTrackId = null
+        val flushed = playbackManager?.lastFlushedOutcomeFor(current.id)
+        val dur = flushed?.durationMs?.takeIf { it > 0L }
+            ?: current.durationMs.takeIf { it > 0L }
+            ?: (playbackManager?.durationMs ?: 0L)
+        val actualListened = flushed?.listenedMs ?: dur
+        return evaluateOurWaveOutcome(
+            track = current,
+            listenedMs = actualListened,
+            durationMs = dur,
+            completed = flushed?.completed ?: true,
+            endReason = flushed?.endReason ?: PlaybackEndReason.NATURAL_END,
+            seekBackCount = flushed?.seekBackCount ?: 0,
+            seekForwardCount = flushed?.seekForwardCount ?: 0,
+            replayCount = flushed?.replayCount ?: 0,
+            isForeground = flushed?.isForeground ?: true,
+            updateSessionMood = !wasPreLocked,
+            trainMicroAiAndLogMl = true,
+        )
+    }
+
     /** Следующим играет трек очереди «Далее»: учитываем завершение текущего трека Волны без перехода. */
     override fun reportWaveTrackFinished(trackId: String?) {
         if (!isWaveMode) return
         val current = currentWaveTrack ?: return
         if (trackId != null && !PlaybackQueueManager.isSameTrack(current, trackId)) return
         recordWaveTrackFinished(current)
+        if (isOurWaveActive) {
+            evaluateNaturalCompletionForOurWave(current)
+        }
     }
 
     private var lastFinishedPlayId: String? = null

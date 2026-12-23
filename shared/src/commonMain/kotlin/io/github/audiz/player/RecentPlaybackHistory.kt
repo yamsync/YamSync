@@ -42,6 +42,7 @@ data class PlaybackHistoryEntry(
     val durationMs: Long = 0L,
     val listenedMs: Long = 0L,
     val completed: Boolean = false,
+    val skipIgnored: Boolean = false,
     val playedAt: Long = 0L,
     val origin: String? = null,
 ) {
@@ -183,6 +184,7 @@ internal class RecentPlaybackHistory(
         listenedMs: Long,
         durationMs: Long = 0L,
         completed: Boolean = false,
+        skipIgnored: Boolean = false,
     ) {
         val cleanId = canonicalId(trackId)
         if (cleanId.isBlank()) return
@@ -193,13 +195,19 @@ internal class RecentPlaybackHistory(
             val newDuration = if (durationMs > 0L) durationMs else current.durationMs
             val safeListened = listenedMs.coerceAtLeast(current.listenedMs)
             val newCompleted = current.completed || completed
-            if (safeListened == current.listenedMs && newDuration == current.durationMs && newCompleted == current.completed) {
+            val newSkipIgnored = current.skipIgnored || skipIgnored
+            if (safeListened == current.listenedMs &&
+                newDuration == current.durationMs &&
+                newCompleted == current.completed &&
+                newSkipIgnored == current.skipIgnored
+            ) {
                 return@synchronized false
             }
             plays[targetIdx] = current.copy(
                 durationMs = newDuration,
                 listenedMs = safeListened,
                 completed = newCompleted,
+                skipIgnored = newSkipIgnored,
             )
             true
         }
@@ -305,8 +313,10 @@ internal class RecentPlaybackHistory(
                         (entry.listenedMs == 0L && entry.playedAt > 0L && currentNowMs - entry.playedAt >= DUPLICATE_WINDOW_MS)
                     )
             val isFatiguedSkip = (isInstantFlick || isEarlySkip) && entry.key.isNotBlank() && entry.key in fatiguedTrackKeys
+            val isPositiveListen = entry.completed || (entry.durationMs > 0L && entry.listenedMs >= entry.durationMs * 0.75)
+            if (entry.skipIgnored && !isPositiveListen) continue
             val delta = when {
-                entry.completed || (entry.durationMs > 0L && entry.listenedMs >= entry.durationMs * 0.75) -> 0.5f
+                isPositiveListen -> 0.5f
                 isFatiguedSkip -> 0f
                 isInstantFlick -> -0.15f
                 isEarlySkip -> -0.45f
@@ -344,6 +354,7 @@ internal class RecentPlaybackHistory(
             if (entry.artist.isBlank()) continue
             if (entry.playedAt > 0L && currentNowMs > 0L && currentNowMs - entry.playedAt > windowMs) continue
             val isPositive = entry.completed || (entry.durationMs > 0L && entry.listenedMs >= entry.durationMs * 0.65)
+            if (entry.skipIgnored && !isPositive) continue
             val skipCutoffMs = minOf(65_000L, (entry.durationMs * 0.40).toLong().coerceAtLeast(15_000L))
             val isSkip = !entry.completed &&
                 entry.durationMs > 45_000L &&

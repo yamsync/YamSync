@@ -206,6 +206,16 @@ internal class ArtistVectorMap private constructor(
         return maxOf(s1, COLLAB_PRIMARY_WEIGHT * s1 + COLLAB_SECONDARY_WEIGHT * s2)
     }
 
+    /**
+     * Unattenuated max similarity across primary and featured artist slots for repulsion/dislike checks,
+     * so collaborations featuring a rejected artist are not diluted to 0.30 below LOCAL_TWIN_THRESHOLD (0.35).
+     */
+    fun trackToAnchorMaxLocalSimilarity(trackSlots: TrackSlotMatch, anchorSlot: Int): Float {
+        val s1 = localSimilarity(trackSlots.primarySlot, anchorSlot)
+        if (trackSlots.secondarySlot < 0) return s1
+        return maxOf(s1, localSimilarity(trackSlots.secondarySlot, anchorSlot))
+    }
+
     fun cosineNormalized(normalizedQuery: FloatArray, slot: Int): Float {
         if (slot < 0 || slot >= artistCount) return 0f
         val base = slot * DIM
@@ -487,5 +497,5 @@ internal class ArtistVectorMap private constructor(
 }
 
 internal suspend fun loadBundledArtistVectorMap(): ArtistVectorMap = withContext(DispatcherIO) {
-    ArtistVectorMap.parse(Res.readBytes("files/artist_vectors.bin"))
+    ArtistVectorMap.parse(Res.readBytes("files/artist_vectors.bin"), validateNames = true)
 }

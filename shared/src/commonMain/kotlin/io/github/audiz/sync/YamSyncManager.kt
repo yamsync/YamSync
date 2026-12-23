@@ -1482,16 +1482,18 @@ class YamSyncManager(
                     onSuccess = { remote ->
                         var mergedEdges = 0
                         var mergedStats = 0
+                        var mergedReplicas = 0
                         if (mode == WAVE_SYNC_MERGE || mode == WAVE_SYNC_PULL_ONLY) {
                             mergedEdges = artistSimilarityStore?.mergeEdges(remote.similarityEdges) ?: 0
                             mergedStats = trackPlayStatsStore?.mergeEntries(remote.trackStats.map { it.toStoreEntry() }) ?: 0
-                            tasteModelStore?.mergeReplicas(remote.microAiReplicas.mapValues { it.value.toStoreReplica() })
+                            mergedReplicas = tasteModelStore?.mergeReplicas(remote.microAiReplicas.mapValues { it.value.toStoreReplica() }) ?: 0
                         }
                         val totalArtists = artistSimilarityStore?.artistCount() ?: 0
+                        val replicaSuffix = if (mergedReplicas > 0) ", +$mergedReplicas реплик ИИ" else ""
                         waveProfileSyncMessage = when (mode) {
                             WAVE_SYNC_PUSH_ONLY -> "Профиль отправлен на ${connected.peer.name} (артистов в графе: $totalArtists)"
-                            WAVE_SYNC_PULL_ONLY -> "Получено с ${connected.peer.name}: +$mergedEdges связей, +$mergedStats треков"
-                            else -> "Синхронизировано: граф $totalArtists артистов (+$mergedEdges связей, +$mergedStats треков)"
+                            WAVE_SYNC_PULL_ONLY -> "Получено с ${connected.peer.name}: +$mergedEdges связей, +$mergedStats треков$replicaSuffix"
+                            else -> "Синхронизировано: граф $totalArtists артистов (+$mergedEdges связей, +$mergedStats треков$replicaSuffix)"
                         }
                         statusMessage = waveProfileSyncMessage
                     },
@@ -1517,10 +1519,11 @@ class YamSyncManager(
         if (incoming.mode != WAVE_SYNC_PULL_ONLY) {
             val mergedEdges = artistSimilarityStore?.mergeEdges(incoming.similarityEdges) ?: 0
             val mergedStats = trackPlayStatsStore?.mergeEntries(incoming.trackStats.map { it.toStoreEntry() }) ?: 0
-            tasteModelStore?.mergeReplicas(incoming.microAiReplicas.mapValues { it.value.toStoreReplica() })
+            val mergedReplicas = tasteModelStore?.mergeReplicas(incoming.microAiReplicas.mapValues { it.value.toStoreReplica() }) ?: 0
             val totalArtists = artistSimilarityStore?.artistCount() ?: 0
+            val replicaSuffix = if (mergedReplicas > 0) ", +$mergedReplicas реплик ИИ" else ""
             scope.launch(Dispatchers.Main) {
-                waveProfileSyncMessage = "Получен профиль волны: граф $totalArtists артистов (+$mergedEdges связей, +$mergedStats треков)"
+                waveProfileSyncMessage = "Получен профиль волны: граф $totalArtists артистов (+$mergedEdges связей, +$mergedStats треков$replicaSuffix)"
                 statusMessage = waveProfileSyncMessage
             }
         }

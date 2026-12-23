@@ -4,6 +4,7 @@ enum class PlaybackEndReason {
     USER_SKIP,
     NATURAL_END,
     USER_PICKED_OTHER,
+    NOT_IN_MOOD,
     STREAM_ERROR,
     STOPPED_OR_CLOSED,
     FOCUS_LOSS,

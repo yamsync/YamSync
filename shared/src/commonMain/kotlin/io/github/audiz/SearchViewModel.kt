@@ -615,17 +615,15 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             )
         }
         playbackManager.systemMediaControls.updateLikedState(isCurrentTrackLiked)
-        if (isCurrentTrackLiked && actionTrack != null) {
-            waveManager.onOurWaveTrackLiked(actionTrack)
+        if (actionTrack != null) {
+            waveManager.onOurWaveTrackLikeChanged(actionTrack, liked = isCurrentTrackLiked)
         }
     }
 
     fun toggleLikeTrack(track: FullTrackInfo) {
         playlistManager.toggleLikeTrack(track)
         val likedNow = playlistManager.isTrackLiked(track)
-        if (likedNow) {
-            waveManager.onOurWaveTrackLiked(track)
-        }
+        waveManager.onOurWaveTrackLikeChanged(track, liked = likedNow)
         val currentId = playerTrackId ?: currentWaveTrack?.id
         if (currentId != null && PlaybackQueueManager.isSameTrack(track, currentId)) {
             playbackManager.systemMediaControls.updateLikedState(likedNow)
@@ -1274,11 +1272,14 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             }
         },
         onPlaybackOutcomeDetails = { details ->
+            val skipIgnored = details.endReason != io.github.audiz.player.PlaybackEndReason.USER_SKIP &&
+                details.endReason != io.github.audiz.player.PlaybackEndReason.NATURAL_END
             recentPlaybackHistory.recordOutcome(
                 trackId = details.trackId,
                 listenedMs = details.listenedMs,
                 durationMs = details.durationMs,
                 completed = details.isValidCompletion,
+                skipIgnored = skipIgnored,
             )
             trackPlayStatsStore.recordOutcome(
                 trackId = details.trackId,
@@ -1296,13 +1297,18 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                     artist = dailyArtist,
                     listenedMs = details.listenedMs,
                 )
-                if (!waveManager.isWaveMode || !waveManager.isOurWaveActive) {
+                val isNonOurWavePlay = !waveManager.isWaveMode ||
+                    !waveManager.isOurWaveActive ||
+                    playbackManager.isPlayingUpNextTrack
+                if (isNonOurWavePlay) {
                     val ratioOk = details.durationMs > 0L && details.listenedMs >= (details.durationMs * 65L) / 100L
                     if (details.isValidCompletion || ratioOk) {
                         val key = io.github.audiz.wave.microai.ArtistNameNormalizer.normalizeArtistMatchKey(dailyArtist)
+                        val baseWeight = if (details.isValidCompletion) 0.5f else 0.25f
+                        val fgMult = if (details.isForeground) 1.0f else 0.7f
                         tasteModelStore.recordAppWidePositiveListen(
                             artistKey = key,
-                            weight = if (details.isValidCompletion) 0.5f else 0.25f,
+                            weight = baseWeight * fgMult,
                         )
                     }
                 }
@@ -1660,9 +1666,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         waveManager.attachMicroAi(
             tasteModelStore = tasteModelStore,
             getArtistVectorMap = { artistVectorMap },
+            getLikedTracksVersion = { playlistManager.likedTracksStore.currentMutationVersion },
             getLikedTracks = { playlistManager.likedTracksStore.allEntriesUnorderedSnapshot().second },
+            getHiddenArtistsVersion = { playlistManager.hiddenRecommendationsStore.revision },
             getHiddenArtists = { playlistManager.hiddenRecommendationsStore.allHiddenArtists().mapTo(HashSet()) { it.name } },
             getSimilarityGraph = { artistSimilarityStore.snapshotGraph() },
+            isTrackLiked = { track -> playlistManager.isTrackLiked(track) },
         )
         viewModelScope.launch {
             try {

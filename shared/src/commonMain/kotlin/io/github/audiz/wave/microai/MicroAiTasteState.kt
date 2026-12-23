@@ -89,6 +89,21 @@ internal data class ThompsonClusterPick(
     val propensity: Float,
 )
 
+internal data class LikesWarmStartSlot(
+    val slot: Int,
+    val posW: Float,
+    val alphaDelta: Float,
+)
+
+internal data class LikesWarmStartBase(
+    val basisEpoch: Int,
+    val mapVersion: Int,
+    val likesVersion: Long,
+    val dayBucket: Long,
+    val slots: List<LikesWarmStartSlot>,
+    val scriptWeights: Map<ScriptClass, Float>,
+)
+
 internal object MicroAiCrdt {
     const val HOUR_HIST_BUCKETS: Int = 8
     const val MAX_CLUSTERS: Int = 8
@@ -237,6 +252,57 @@ internal object MicroAiCrdt {
         )
     }
 
+    /**
+     * Additively folds mutations recorded in memory before `taste_model.json` finished loading
+     * onto the loaded local replica, avoiding phantom device IDs and max(seq) data loss.
+     */
+    fun mergeLocalPendingIntoLoaded(
+        loaded: MicroAiDeviceReplica,
+        pending: MicroAiDeviceReplica,
+    ): MicroAiDeviceReplica {
+        if (pending.seq <= 0L) return sanitizeReplica(loaded)
+        val combinedWeights = List(MicroAiWeightSpec.FEATURE_COUNT) { k ->
+            val a = loaded.deltaWeights.getOrNull(k) ?: 0f
+            val b = pending.deltaWeights.getOrNull(k) ?: 0f
+            (a + b).coerceIn(-MicroAiWeightSpec.MAX_DELTA_WEIGHT, MicroAiWeightSpec.MAX_DELTA_WEIGHT)
+        }
+        val combinedArtists = LinkedHashMap<String, MicroAiArtistDelta>(
+            loaded.artistDeltas.size + pending.artistDeltas.size,
+        )
+        combinedArtists.putAll(loaded.artistDeltas)
+        for ((artistKey, delta) in pending.artistDeltas) {
+            val prev = combinedArtists[artistKey]
+            if (prev == null) {
+                combinedArtists[artistKey] = sanitizeArtistDelta(delta)
+            } else {
+                val hist = MutableList(HOUR_HIST_BUCKETS) { idx ->
+                    (prev.hourHist.getOrNull(idx) ?: 0f) + (delta.hourHist.getOrNull(idx) ?: 0f)
+                }
+                combinedArtists[artistKey] = sanitizeArtistDelta(
+                    MicroAiArtistDelta(
+                        posW = prev.posW + delta.posW,
+                        negW = prev.negW + delta.negW,
+                        alpha = prev.alpha + delta.alpha,
+                        beta = prev.beta + delta.beta,
+                        hourHist = if (hist.any { it > 0f }) hist else emptyList(),
+                    ),
+                )
+            }
+        }
+        return sanitizeReplica(
+            MicroAiDeviceReplica(
+                seq = loaded.seq.coerceAtLeast(0L) + pending.seq.coerceAtLeast(0L),
+                stepCount = loaded.stepCount.coerceAtLeast(0L) + pending.stepCount.coerceAtLeast(0L),
+                playCount = loaded.playCount.coerceAtLeast(0L) + pending.playCount.coerceAtLeast(0L),
+                skipCount = loaded.skipCount.coerceAtLeast(0L) + pending.skipCount.coerceAtLeast(0L),
+                deltaBias = (loaded.deltaBias + pending.deltaBias)
+                    .coerceIn(-MicroAiWeightSpec.MAX_BIAS, MicroAiWeightSpec.MAX_BIAS),
+                deltaWeights = combinedWeights,
+                artistDeltas = combinedArtists,
+            ),
+        )
+    }
+
     fun updateArtistDelta(
         localReplica: MicroAiDeviceReplica,
         artistKey: String,
@@ -257,24 +323,85 @@ internal object MicroAiCrdt {
         val map = LinkedHashMap(localReplica.artistDeltas)
         val prev = map[artistKey] ?: MicroAiArtistDelta()
         val nextHist = MutableList(HOUR_HIST_BUCKETS) { idx -> prev.hourHist.getOrNull(idx) ?: 0f }
-        if (hourBucketIndex in 0 until HOUR_HIST_BUCKETS && hourWeight > 0f) {
+        if (hourBucketIndex in 0 until HOUR_HIST_BUCKETS && hourWeight > 0f && hourWeight.isFinite()) {
             nextHist[hourBucketIndex] += hourWeight
         }
         val hasHist = nextHist.any { it > 0f }
-        map[artistKey] = MicroAiArtistDelta(
-            posW = (prev.posW + addPosW).coerceAtLeast(0f),
-            negW = (prev.negW + addNegW).coerceAtLeast(0f),
-            alpha = (prev.alpha + addAlpha).coerceAtLeast(0f),
-            beta = (prev.beta + addBeta).coerceAtLeast(0f),
-            hourHist = if (hasHist) nextHist else emptyList(),
+        map[artistKey] = sanitizeArtistDelta(
+            MicroAiArtistDelta(
+                posW = prev.posW + addPosW,
+                negW = prev.negW + addNegW,
+                alpha = prev.alpha + addAlpha,
+                beta = prev.beta + addBeta,
+                hourHist = if (hasHist) nextHist else emptyList(),
+            ),
         )
-        return sanitizeReplica(
-            localReplica.copy(
-                seq = localReplica.seq + 1L,
-                playCount = nextPlays,
-                skipCount = nextSkips,
-                artistDeltas = map,
-            )
+        val boundedMap = if (map.size > MAX_TRACKED_ARTISTS_PER_REPLICA) {
+            map.entries
+                .sortedByDescending { it.value.posW + it.value.negW + it.value.alpha + it.value.beta }
+                .take(MAX_TRACKED_ARTISTS_PER_REPLICA)
+                .associateTo(LinkedHashMap(MAX_TRACKED_ARTISTS_PER_REPLICA)) { it.key to it.value }
+        } else {
+            map
+        }
+        return localReplica.copy(
+            seq = localReplica.seq + 1L,
+            playCount = nextPlays,
+            skipCount = nextSkips,
+            artistDeltas = boundedMap,
+        )
+    }
+
+    fun buildLikesWarmStart(
+        map: ArtistVectorMap,
+        likes: List<LikedTrackEntry>,
+        nowMs: Long = 0L,
+        likesVersion: Long = 0L,
+    ): LikesWarmStartBase {
+        class Acc(var posW: Float = 0f, var alphaDelta: Float = 0f)
+        val bySlot = LinkedHashMap<Int, Acc>()
+        val scriptWeights = HashMap<ScriptClass, Float>()
+        for (entry in likes) {
+            val ageDays = if (nowMs > 0L && entry.likedAt > 0L) {
+                ((nowMs - entry.likedAt).coerceAtLeast(0L) / 86_400_000f)
+            } else {
+                0f
+            }
+            val freshness = if (entry.likedAt > 0L && nowMs > 0L) 0.7f + 1.3f / (1f + ageDays / 45f) else 1.0f
+            val script = MicroAiTextClassifier.detectScript("${entry.artist} ${entry.title}")
+            scriptWeights[script] = (scriptWeights[script] ?: 0f) + freshness
+
+            val rawArtistField = entry.artist.trim()
+            if (rawArtistField.isEmpty()) continue
+            // Try matching the full string first so band/artist names containing commas
+            // (e.g. "Tyler, The Creator", "Earth, Wind & Fire") do not get split into bogus tokens.
+            val wholeSlot = map.findSlotByName(rawArtistField)
+            if (wholeSlot >= 0) {
+                val acc = bySlot.getOrPut(wholeSlot) { Acc() }
+                acc.posW += freshness
+                acc.alphaDelta += 0.5f
+                continue
+            }
+            val artistNames = rawArtistField.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            for ((idx, rawName) in artistNames.withIndex()) {
+                val slot = map.findSlotByName(rawName)
+                if (slot < 0) continue
+                val mult = if (idx == 0) 1.0f else 0.45f
+                val acc = bySlot.getOrPut(slot) { Acc() }
+                acc.posW += freshness * mult
+                acc.alphaDelta += 0.5f * mult
+            }
+        }
+        val slots = bySlot.entries.map { (slot, acc) ->
+            LikesWarmStartSlot(slot = slot, posW = acc.posW, alphaDelta = acc.alphaDelta)
+        }
+        return LikesWarmStartBase(
+            basisEpoch = map.basisEpoch,
+            mapVersion = map.version,
+            likesVersion = likesVersion,
+            dayBucket = if (nowMs > 0L) nowMs / 86_400_000L else 0L,
+            slots = slots,
+            scriptWeights = scriptWeights,
         )
     }
 
@@ -288,7 +415,12 @@ internal object MicroAiCrdt {
         likes: List<LikedTrackEntry>,
         hiddenArtistNames: Collection<String> = emptyList(),
         nowMs: Long = 0L,
+        precomputedLikesBase: LikesWarmStartBase? = null,
     ): TasteClusterSnapshot {
+        val likesBase = precomputedLikesBase?.takeIf {
+            it.basisEpoch == map.basisEpoch && it.mapVersion == map.version
+        } ?: buildLikesWarmStart(map, likes, nowMs)
+
         data class SlotSignal(
             val slot: Int,
             var posW: Float = 0f,
@@ -298,28 +430,13 @@ internal object MicroAiCrdt {
             val hourHist: FloatArray = FloatArray(HOUR_HIST_BUCKETS),
         )
 
-        val bySlot = LinkedHashMap<Int, SlotSignal>()
-        val scriptWeights = HashMap<ScriptClass, Float>()
+        val bySlot = LinkedHashMap<Int, SlotSignal>(likesBase.slots.size + aggregated.artistTaste.size)
+        val scriptWeights = HashMap<ScriptClass, Float>(likesBase.scriptWeights)
 
-        for (entry in likes) {
-            val ageDays = if (nowMs > 0L && entry.likedAt > 0L) {
-                ((nowMs - entry.likedAt).coerceAtLeast(0L) / 86_400_000f)
-            } else {
-                0f
-            }
-            val freshness = if (entry.likedAt > 0L && nowMs > 0L) 0.7f + 1.3f / (1f + ageDays / 45f) else 1.0f
-            val script = MicroAiTextClassifier.detectScript("${entry.artist} ${entry.title}")
-            scriptWeights[script] = (scriptWeights[script] ?: 0f) + freshness
-
-            val artistNames = entry.artist.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-            for ((idx, rawName) in artistNames.withIndex()) {
-                val slot = map.findSlotByName(rawName)
-                if (slot < 0) continue
-                val mult = if (idx == 0) 1.0f else 0.45f
-                val sig = bySlot.getOrPut(slot) { SlotSignal(slot) }
-                sig.posW += freshness * mult
-                sig.alpha += 0.5f * mult
-            }
+        for (item in likesBase.slots) {
+            val sig = bySlot.getOrPut(item.slot) { SlotSignal(item.slot) }
+            sig.posW += item.posW
+            sig.alpha += item.alphaDelta
         }
 
         for ((artistKey, taste) in aggregated.artistTaste) {
@@ -399,7 +516,13 @@ internal object MicroAiCrdt {
             }
             val histSum = hist.sum()
             if (histSum > 0f) {
-                for (b in 0 until HOUR_HIST_BUCKETS) hist[b] /= histSum
+                // Smooth with a symmetric Dirichlet(0.25) prior (total concentration 2.0 across 8 buckets)
+                // so a single accidental play does not jump straight to 100% bucket probability.
+                val priorPerBucket = 0.25f
+                val denom = histSum + priorPerBucket * HOUR_HIST_BUCKETS
+                for (b in 0 until HOUR_HIST_BUCKETS) {
+                    hist[b] = (hist[b] + priorPerBucket) / denom
+                }
             }
             TasteCluster(
                 index = idx,

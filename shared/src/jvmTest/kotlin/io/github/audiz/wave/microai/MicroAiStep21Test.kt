@@ -217,6 +217,7 @@ class MicroAiStep21Test {
             PlaybackEndReason.FOCUS_LOSS,
             PlaybackEndReason.STOPPED_OR_CLOSED,
             PlaybackEndReason.USER_PICKED_OTHER,
+            PlaybackEndReason.NOT_IN_MOOD,
         )) {
             val ring = SessionRepulsionRing()
             val rep = MicroAiDeviceReplica()
@@ -528,5 +529,201 @@ class MicroAiStep21Test {
             scopeA.cancel()
             scopeB.cancel()
         }
+    }
+
+    @Test
+    fun `TasteModelStore folds pre-load startup deltas into existing disk deviceId without phantom replicas`() = runBlocking {
+        val existingJson = """
+            {
+              "version": 1,
+              "localDeviceId": "dev_existing_pc",
+              "replicas": {
+                "dev_existing_pc": {
+                  "seq": 10,
+                  "stepCount": 5,
+                  "playCount": 10,
+                  "skipCount": 2,
+                  "deltaBias": 0.12,
+                  "deltaWeights": [0.20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                  "artistDeltas": {
+                    "enigma": { "posW": 3.0, "negW": 0.0, "alpha": 2.0, "beta": 0.0, "hourHist": [] }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val storage = HashMap<String, String>().apply {
+            put("/mem/playlists/taste_model.json", existingJson)
+        }
+        var currentPath = ""
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = TasteModelStore(
+                scope = scope,
+                getMusicStoragePath = { currentPath },
+                readStorage = { storage[it] },
+                writeStorage = { p, content -> storage[p] = content; true },
+                debounceMs = 0L,
+            )
+            // Simulate cold start while musicStoragePath is still blank.
+            store.preload()
+            store.recordAppWidePositiveListen("enigma", weight = 0.5f)
+            store.recordAppWidePositiveListen("daft punk", weight = 0.5f)
+
+            // Storage path resolves later; flush must load existing file first and fold deltas into dev_existing_pc.
+            currentPath = "/mem"
+            store.flushNowForTest()
+
+            assertEquals("dev_existing_pc", store.localDeviceId())
+            val replicas = store.exportReplicas()
+            assertEquals(setOf("dev_existing_pc"), replicas.keys, "Must not fork a phantom dev_* replica")
+            val mergedLocal = replicas.getValue("dev_existing_pc")
+            assertEquals(12L, mergedLocal.seq)
+            assertEquals(3.5f, mergedLocal.artistDeltas["enigma"]?.posW ?: 0f, 1e-4f)
+            assertEquals(0.5f, mergedLocal.artistDeltas["daft punk"]?.posW ?: 0f, 1e-4f)
+            assertEquals(0.20f, store.snapshotAggregated().deltaWeights[0], 1e-4f)
+            store.close()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `audit regressions - invariant dead-zone projection, TRACK seed anchors, collab repulsion, comma names, holiday & time scaling`() {
+        val map = loadBundledMap()
+
+        // 1. Invariant dead-zone anti-windup: time_of_day_affinity (prior +0.30, floor 0.00) never winds below -0.30.
+        var rep = MicroAiDeviceReplica()
+        val ring = SessionRepulsionRing()
+        val todFeatures = FloatArray(MicroAiWeightSpec.FEATURE_COUNT).apply {
+            this[MicroAiWeightSpec.IDX_TIME_OF_DAY_AFFINITY] = 1.0f
+        }
+        val ctxTime = LocalTimeContext(month = 4, dayOfMonth = 10, isWeekend = false, dayBucket = 3)
+        repeat(25) {
+            val agg = MicroAiCrdt.aggregate(mapOf("d" to rep))
+            rep = MicroAiLearner.processOutcome(
+                localReplica = rep,
+                aggregated = agg,
+                event = MicroAiTrainingEvent(
+                    artistKey = "test_artist_$it",
+                    artistSlot = -1,
+                    artistAffinityBeforePlay = 0f,
+                    featuresBeforePlay = todFeatures,
+                    mode = OurWaveMode.PERSONAL,
+                    phaseAtStart = WaveMoodPhase.LOCKED,
+                    isFocusedArtist = false,
+                    endReason = PlaybackEndReason.USER_SKIP,
+                    listenedMs = 3_000L,
+                    durationMs = 200_000L,
+                    completed = false,
+                    liked = false,
+                    isForeground = true,
+                    seekBackCount = 0,
+                    seekForwardCount = 0,
+                    replayCount = 0,
+                    timeContext = ctxTime,
+                ),
+                repulsionRing = ring,
+                autoplayStreakBefore = 0,
+            ).updatedReplica
+        }
+        val saturatedDelta = rep.deltaWeights[MicroAiWeightSpec.IDX_TIME_OF_DAY_AFFINITY]
+        assertTrue(saturatedDelta >= -0.305f, "Expected no dead-zone windup below -0.30, got $saturatedDelta")
+
+        // 2. Comma-containing artist names ("Tyler, The Creator", "Earth, Wind & Fire") match whole slot in rebuildClusters.
+        val tylerSlot = map.findSlotByName("Tyler, The Creator")
+        val ewfSlot = map.findSlotByName("Earth, Wind & Fire")
+        if (tylerSlot >= 0 || ewfSlot >= 0) {
+            val commaLikes = buildList {
+                if (tylerSlot >= 0) add(LikedTrackEntry(key = "t1", artist = "Tyler, The Creator", title = "EARFQUAKE"))
+                if (ewfSlot >= 0) add(LikedTrackEntry(key = "e1", artist = "Earth, Wind & Fire", title = "September"))
+            }
+            val warm = MicroAiCrdt.buildLikesWarmStart(map, commaLikes)
+            val resolvedSlots = warm.slots.map { it.slot }.toSet()
+            if (tylerSlot >= 0) assertTrue(tylerSlot in resolvedSlots, "Tyler, The Creator must resolve as single slot")
+            if (ewfSlot >= 0) assertTrue(ewfSlot in resolvedSlots, "Earth, Wind & Fire must resolve as single slot")
+        }
+
+        // 3. Cross-genre collaboration featuring a rejected artist in 2nd slot triggers twin repulsion & 0ms prune.
+        val daftSlot = map.findSlotByName("Daft Punk")
+        val kinoSlot = map.findSlotByName("Кино")
+        assertTrue(daftSlot >= 0 && kinoSlot >= 0)
+        val collabWithRejected = FullTrackInfo(
+            id = "collab1",
+            title = "Cross-Scene Collab",
+            artists = listOf(FullArtistInfo(id = 0L, name = "Daft Punk"), FullArtistInfo(id = 0L, name = "Кино")),
+            durationMs = 200_000L,
+            available = true,
+        )
+        val collabSlots = map.resolveTrackSlots(collabWithRejected.artists, "Daft Punk")
+        val collabRing = SessionRepulsionRing()
+        collabRing.recordSkip("Ёлка", -1, artistAffinity = 0f, explicitNotInMood = true)
+        assertTrue(
+            collabRing.isImmediateTwinOf(null, -1, "Ёлка", null, "елка - Topic"),
+            "Normalized Unicode match ('Ёлка' vs 'елка - Topic') must match even when map is null",
+        )
+        collabRing.recordSkip("Кино", kinoSlot, artistAffinity = 0f, explicitNotInMood = true)
+        assertTrue(
+            collabRing.isImmediateTwinOf(map, kinoSlot, "Кино", collabSlots, "Daft Punk", listOf("Daft Punk", "Кино")),
+            "Collaboration featuring rejected artist in 2nd slot must be pruned as immediate twin",
+        )
+
+        // 4. TRACK mode seedAnchorTracks activates cos_active (+3.10) in EXPLORING before positiveAnchors exist,
+        // and time_of_day_affinity does not leak to unrelated genres.
+        val aggEvening = MicroAiCrdt.aggregate(
+            mapOf(
+                "d" to MicroAiDeviceReplica(
+                    seq = 1L,
+                    artistDeltas = mapOf(
+                        "enigma" to MicroAiArtistDelta(posW = 5f, alpha = 8f, hourHist = listOf(0f, 0f, 0f, 10f, 0f, 0f, 0f, 0f)),
+                    ),
+                )
+            )
+        )
+        val eveningClusters = MicroAiCrdt.rebuildClusters(map, aggEvening, emptyList())
+        val trackModeCtx = MicroAiRankingContext.build(
+            map = map,
+            aggregated = aggEvening,
+            clusters = eveningClusters,
+            sessionMood = OurWaveSessionSnapshot(phase = WaveMoodPhase.EXPLORING, positiveAnchors = emptyList()),
+            repulsionRing = SessionRepulsionRing(),
+            similarityGraph = ArtistSimilarityGraph.EMPTY,
+            mode = OurWaveMode.TRACK,
+            focusedArtist = null,
+            recentArtistNames = emptyList(),
+            timeContext = LocalTimeContext(month = 5, dayOfMonth = 12, isWeekend = false, dayBucket = 3),
+            seedAnchorTracks = listOf(makeTrack("seed1", "Enigma", "Sadeness", year = 1990)),
+        )
+        val peerScore = MicroAiRanker.scoreCandidate(
+            track = makeTrack("p1", "Deep Forest", "Sweet Lullaby", year = 1992),
+            context = trackModeCtx,
+            rawArtistWeight = 0f,
+            freshnessAdjustment = 0f,
+            isAnchorOrigin = false,
+            isLiked = false,
+            isSoftLiked = false,
+        )
+        val unrelatedScore = MicroAiRanker.scoreCandidate(
+            track = makeTrack("u1", "Metallica", "Master of Puppets", year = 1986),
+            context = trackModeCtx,
+            rawArtistWeight = 0f,
+            freshnessAdjustment = 0f,
+            isAnchorOrigin = false,
+            isLiked = false,
+            isSoftLiked = false,
+        )
+        assertTrue(peerScore.features[MicroAiWeightSpec.IDX_COS_ACTIVE] > 0.15f, "TRACK seedAnchorTracks must populate cos_active on track #1")
+        assertTrue(
+            peerScore.features[MicroAiWeightSpec.IDX_TIME_OF_DAY_AFFINITY] >
+                unrelatedScore.features[MicroAiWeightSpec.IDX_TIME_OF_DAY_AFFINITY] + 0.10f,
+            "Unrelated genre must not inherit evening cluster's full time_of_day_affinity",
+        )
+
+        // 5. Holiday self-titled artist album guard ("Рождество") vs expanded English holiday classics ("Let It Snow").
+        val summerCtx = LocalTimeContext(month = 7, dayOfMonth = 18, isWeekend = true, dayBucket = 2)
+        val selfTitledBandTrack = makeTrack("r1", "Рождество", "Так хочется жить", albumTitle = "Рождество")
+        val letItSnowTrack = makeTrack("h1", "Dean Martin", "Let It Snow! Let It Snow! Let It Snow!")
+        assertEquals(0f, MicroAiTextClassifier.seasonalAdjustment(selfTitledBandTrack, summerCtx), 1e-5f)
+        assertEquals(-3.00f, MicroAiTextClassifier.seasonalAdjustment(letItSnowTrack, summerCtx), 1e-5f)
     }
 }
