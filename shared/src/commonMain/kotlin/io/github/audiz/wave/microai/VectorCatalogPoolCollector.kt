@@ -71,6 +71,7 @@ internal data class VectorCatalogCollectionResult(
     val youtubeTrackCount: Int,
     val cacheHitArtists: Int,
     val networkFetchedArtists: Int,
+    val exploredClusterIndices: List<Int> = emptyList(),
     val failureReason: String? = null,
 )
 
@@ -426,6 +427,7 @@ internal class VectorCatalogPoolCollector(
             youtubeTrackCount = ytTracks,
             cacheHitArtists = cacheHits,
             networkFetchedArtists = networkFetches,
+            exploredClusterIndices = plan.exploredClusterIndices,
             failureReason = if (candidates.isEmpty()) lastError else null,
         )
     }
@@ -771,8 +773,17 @@ internal class VectorCatalogPoolCollector(
                     rej.removePrefix("cluster:").substringBefore(':').toIntOrNull()?.let { rejectedClusterIndices.add(it) }
                 }
             }
+            val triedClusterIndices = HashSet<Int>()
+            for (tried in sessionMood.triedExploreClusters) {
+                if (tried.startsWith("cluster:")) {
+                    tried.removePrefix("cluster:").substringBefore(':').toIntOrNull()?.let { triedClusterIndices.add(it) }
+                }
+            }
             val pickedClusters = ArrayList<TasteCluster>(3)
-            val excludedForPick = HashSet<Int>(rejectedClusterIndices)
+            val excludedForPick = HashSet<Int>(rejectedClusterIndices.size + triedClusterIndices.size).apply {
+                addAll(rejectedClusterIndices)
+                addAll(triedClusterIndices)
+            }
             var primaryPropensity = 1.0f
             repeat(minOf(3, clusters.clusters.size)) { idx ->
                 val pick = MicroAiCrdt.sampleExploreCluster(
@@ -784,7 +795,21 @@ internal class VectorCatalogPoolCollector(
                 pickedClusters.add(pick.cluster)
                 excludedForPick.add(pick.cluster.index)
             }
-            // If all clusters were tried/rejected, relax rejectedClusterIndices so wave never stalls.
+            // If fewer than 3 unvisited clusters remain, top up from previously tried (non-rejected) scenes, then all.
+            if (pickedClusters.size < minOf(3, clusters.clusters.size) && clusters.clusters.isNotEmpty()) {
+                val alreadyPicked = pickedClusters.mapTo(HashSet()) { it.index }
+                val relaxedExcluded = HashSet<Int>(rejectedClusterIndices).apply { addAll(alreadyPicked) }
+                while (pickedClusters.size < minOf(3, clusters.clusters.size)) {
+                    val pick = MicroAiCrdt.sampleExploreCluster(
+                        clusters = clusters.clusters,
+                        excludedClusterIndices = relaxedExcluded,
+                        random = random,
+                    ) ?: break
+                    if (pickedClusters.isEmpty()) primaryPropensity = pick.propensity
+                    pickedClusters.add(pick.cluster)
+                    relaxedExcluded.add(pick.cluster.index)
+                }
+            }
             if (pickedClusters.isEmpty() && clusters.clusters.isNotEmpty()) {
                 val relaxedExcluded = HashSet<Int>()
                 repeat(minOf(3, clusters.clusters.size)) { idx ->
@@ -812,6 +837,20 @@ internal class VectorCatalogPoolCollector(
                     ) {
                         exploreSelectedAliases.add(cluster.medoidSlot to medoidCanon)
                         bucket.add(makeTarget(cluster.medoidSlot, origin, 1.0f, isDirectAnchor = true))
+                    }
+                }
+                // Include one distinct liked anchor inside the cluster so secondary favorites (e.g. inside broad clusters) surface reliably.
+                if (mode != OurWaveMode.DISCOVER && bucket.size < 4) {
+                    for (anchorSlot in cluster.anchorSlots) {
+                        if (anchorSlot == cluster.medoidSlot || anchorSlot in usedSlots || isSlotBlocked(anchorSlot)) continue
+                        val ancCanon = normalizeGraphArtist(map.displayName(anchorSlot))
+                        if (isAliasOfSelected(anchorSlot, ancCanon, exploreSelectedAliases, map)) continue
+                        if (usedSlots.add(anchorSlot)) {
+                            exploreSelectedAliases.add(anchorSlot to ancCanon)
+                            val sim = map.localSimilarityToAnchor(anchorSlot, cluster.medoidSlot)
+                            bucket.add(makeTarget(anchorSlot, origin, sim, isDirectAnchor = true))
+                            break
+                        }
                     }
                 }
                 val neighbors = map.topKLocalNeighborsOfSlot(cluster.medoidSlot, k = 36, excludeConfirmedAi = excludeConfirmedAi)

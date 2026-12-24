@@ -1,6 +1,7 @@
 package io.github.audiz.wave.microai
 
 import io.github.audiz.addons.AiFilterMode
+import io.github.audiz.likes.LikedTrackEntry
 import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
@@ -266,5 +267,53 @@ class WaveVibeFixesTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `exploring keeps more than 8 scenes, caps single-artist dominance and rotates via triedExploreClusters`() {
+        val map = loadBundledMap()
+        val distinctArtists = listOf(
+            "Roxette", "Enigma", "Mylène Farmer", "Marvel83'", "Nightwish",
+            "Garbage", "Sarah Brightman", "Robert Miles", "Keep Shelly in Athens",
+            "Fleetwood Mac", "Gregorian", "OceanLab",
+        )
+        val likes = distinctArtists.mapIndexed { idx, name ->
+            LikedTrackEntry(key = "k$idx", artist = name, title = "Song $idx", likedAt = 1_700_000_000_000L)
+        }
+        val agg = MicroAiCrdt.aggregate(
+            mapOf(
+                "d" to MicroAiDeviceReplica(
+                    seq = 50L,
+                    artistDeltas = mapOf(
+                        "timo tolkki's avalon" to MicroAiArtistDelta(posW = 32.9f, alpha = 32.9f, beta = 1.0f),
+                    ),
+                )
+            )
+        )
+        val snap = MicroAiCrdt.rebuildClusters(map, agg, likes, nowMs = 1_705_000_000_000L)
+        assertTrue(snap.clusters.size > 8, "Expected >8 distinct clusters, got ${snap.clusters.size}")
+        val avalonCluster = snap.clusters.firstOrNull { it.label.contains("Timo Tolkki", ignoreCase = true) }
+        assertTrue(avalonCluster == null || avalonCluster.alpha <= 6.5f, "Single artist alpha must be capped: $avalonCluster")
+
+        val allTried = snap.clusters.dropLast(3).mapTo(HashSet()) { "cluster:${it.index}" }
+        val expectedRemaining = snap.clusters.takeLast(3).mapTo(HashSet()) { it.index }
+        val plan = VectorCatalogPoolCollector.selectTargetArtists(
+            map = map,
+            clusters = snap,
+            repulsionRing = SessionRepulsionRing(),
+            sessionMood = OurWaveSessionSnapshot(
+                phase = WaveMoodPhase.EXPLORING,
+                triedExploreClusters = allTried,
+            ),
+            profile = OurWaveTasteProfile(emptyMap(), emptyMap(), emptySet()),
+            mode = OurWaveMode.PERSONAL,
+            anchorTrack = null,
+            seedTracks = emptyList(),
+            recentArtistNames = emptyList(),
+            hiddenArtists = emptySet(),
+            aiFilterMode = AiFilterMode.LABELS,
+            random = Random(7),
+        )
+        assertEquals(expectedRemaining, plan.exploredClusterIndices.toSet())
     }
 }

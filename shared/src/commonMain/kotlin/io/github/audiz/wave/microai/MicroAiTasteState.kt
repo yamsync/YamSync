@@ -108,7 +108,9 @@ internal data class LikesWarmStartBase(
 internal object MicroAiCrdt {
     const val CURRENT_WEIGHTS_EPOCH: Int = 2
     const val HOUR_HIST_BUCKETS: Int = 8
-    const val MAX_CLUSTERS: Int = 8
+    const val MAX_CLUSTERS: Int = 64
+    private const val MAX_SINGLE_ARTIST_POS_W: Float = 6.0f
+    private const val MAX_SINGLE_ARTIST_TRIAL_DELTA: Float = 4.0f
     private const val MAX_TRACKED_ARTISTS_PER_REPLICA: Int = 1_500
 
     fun mergeReplicas(
@@ -441,16 +443,18 @@ internal object MicroAiCrdt {
             val slot = map.findSlotByName(artistKey)
             if (slot < 0) continue
             val sig = bySlot.getOrPut(slot) { SlotSignal(slot) }
-            sig.posW += taste.posW
+            // Cap per-artist accumulated signal so binge or repeated sessions cannot starve other taste scenes.
+            val cappedPos = taste.posW.coerceAtMost(MAX_SINGLE_ARTIST_POS_W)
+            sig.posW += cappedPos
             sig.negW += taste.negW
-            sig.alpha += (taste.alpha - 1f).coerceAtLeast(0f)
-            sig.beta += (taste.beta - 1f).coerceAtLeast(0f)
+            sig.alpha += (taste.alpha - 1f).coerceIn(0f, MAX_SINGLE_ARTIST_TRIAL_DELTA)
+            sig.beta += (taste.beta - 1f).coerceIn(0f, MAX_SINGLE_ARTIST_TRIAL_DELTA)
             for (b in 0 until HOUR_HIST_BUCKETS) {
                 sig.hourHist[b] += taste.hourHist[b]
             }
-            if (taste.posW > taste.negW) {
+            if (cappedPos > taste.negW) {
                 val script = MicroAiTextClassifier.detectScript(artistKey)
-                scriptWeights[script] = (scriptWeights[script] ?: 0f) + (taste.posW - taste.negW)
+                scriptWeights[script] = (scriptWeights[script] ?: 0f) + (cappedPos - taste.negW)
             }
         }
 
@@ -468,7 +472,7 @@ internal object MicroAiCrdt {
         val positivePool = bySlot.values
             .filter { it.posW > it.negW && it.slot !in dislikedSet }
             .sortedByDescending { it.posW - it.negW }
-            .take(120)
+            .take(250)
 
         // Greedy medoid clustering using density-normalized localSimilarity (no cross-scene averaging).
         val medoids = ArrayList<SlotSignal>(MAX_CLUSTERS)

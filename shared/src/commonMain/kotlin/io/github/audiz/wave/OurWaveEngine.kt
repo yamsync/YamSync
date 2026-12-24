@@ -2073,6 +2073,7 @@ class OurWaveEngine internal constructor(
 
         var usingVectorCatalogPool = false
         var vectorAnchorOriginKeys: Set<String> = emptySet()
+        var vectorExploredClusterKeys: Set<String> = emptySet()
         var vectorSelectedArtistNames: List<String> = emptyList()
         var vectorClustersSnapshot: io.github.audiz.wave.microai.TasteClusterSnapshot? = null
         var vectorAggTaste: io.github.audiz.wave.microai.AggregatedTasteModel? = null
@@ -2128,6 +2129,7 @@ class OurWaveEngine internal constructor(
             if (vecResult.candidates.size >= MIN_VECTOR_CATALOG_CANDIDATES) {
                 usingVectorCatalogPool = true
                 vectorAnchorOriginKeys = vecResult.anchorOriginSeedKeys
+                vectorExploredClusterKeys = vecResult.exploredClusterIndices.mapTo(LinkedHashSet()) { "cluster:$it" }
                 vectorSelectedArtistNames = vecResult.selectedArtists.map { "32D: ${it.displayName}" }
                 vectorClustersSnapshot = clusters
                 vectorAggTaste = aggTaste
@@ -2768,7 +2770,10 @@ class OurWaveEngine internal constructor(
         }
         val exploredClusterKeys: Set<String>
         val totalAvailableClusters: Int
-        if (isExploringRotation) {
+        if (isExploringRotation && usingVectorCatalogPool) {
+            exploredClusterKeys = vectorExploredClusterKeys
+            totalAvailableClusters = vectorClustersSnapshot?.clusters?.size ?: 0
+        } else if (isExploringRotation) {
             val activeOrigins = radioResult.candidates.mapTo(HashSet()) { it.first }
             val clusterByLikeKey = HashMap<String, String>(likes.size)
             val allClusters = HashSet<String>()
