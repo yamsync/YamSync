@@ -131,7 +131,7 @@ internal object MicroAiWeightSpec {
         isFocusedArtist: Boolean,
     ): Boolean = when (index) {
         IDX_COS_ACTIVE -> phase != WaveMoodPhase.EXPLORING || mode == OurWaveMode.TRACK || mode == OurWaveMode.AI_PROMPT
-        IDX_ANCHOR_ORIGIN -> phase == WaveMoodPhase.LOCKED && mode != OurWaveMode.OFFLINE
+        IDX_ANCHOR_ORIGIN -> phase != WaveMoodPhase.EXPLORING && mode != OurWaveMode.OFFLINE
         IDX_SESSION_COOLDOWN -> !isFocusedArtist
         else -> true
     }
@@ -149,13 +149,14 @@ internal object MicroAiWeightSpec {
         }
         IDX_BEST_CLUSTER_SIM -> when {
             mode == OurWaveMode.TRACK || phase == WaveMoodPhase.LOCKED -> 0.25f
+            phase == WaveMoodPhase.SHIFTING -> 0.65f
             else -> 1.15f
         }
         IDX_REPULSION_TWIN -> -3.40f
         IDX_REPULSION_SUBGENRE -> -2.30f
         IDX_DISLIKE_SIM -> -2.80f
         IDX_DIRECT_GRAPH_POS -> 1.40f
-        IDX_ANCHOR_ORIGIN -> if (phase == WaveMoodPhase.LOCKED && mode != OurWaveMode.OFFLINE) 1.50f else 0f
+        IDX_ANCHOR_ORIGIN -> if (phase != WaveMoodPhase.EXPLORING && mode != OurWaveMode.OFFLINE) 1.50f else 0f
         IDX_FAMILY_MATCH -> if (mode == OurWaveMode.OFFLINE) 1.10f else 0.75f
         IDX_ERA_PROXIMITY -> 0.55f
         IDX_SCRIPT_COMFORT -> 0.85f

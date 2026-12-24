@@ -625,10 +625,152 @@ class WaveVibeFixesTest {
         mood.onTrackOutcome(makeTrack("g3", "Gregorian", "Track 3"), 2_000L, 210_000L, completed = false)
         mood.onTrackOutcome(makeTrack("g4", "Gregorian", "Track 4"), 2_000L, 210_000L, completed = false)
         assertEquals(WaveMoodPhase.LOCKED, mood.phase)
-        val exit = mood.onTrackOutcome(makeTrack("g5", "Gregorian", "Track 5"), 2_000L, 210_000L, completed = false)
+        val shiftLow = mood.onTrackOutcome(makeTrack("g5", "Gregorian", "Track 5"), 2_000L, 210_000L, completed = false)
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+        assertEquals(0.35f, mood.snapshot().shiftRatio, 1e-4f)
+        assertTrue(shiftLow.shouldRebuildTail)
+
+        mood.onTrackOutcome(makeTrack("g6", "Gregorian", "Track 6"), 2_000L, 210_000L, completed = false)
+        val shiftHigh = mood.onTrackOutcome(makeTrack("g7", "Gregorian", "Track 7"), 2_000L, 210_000L, completed = false)
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+        assertEquals(0.65f, mood.snapshot().shiftRatio, 1e-4f)
+        assertTrue(shiftHigh.shouldRebuildTail)
+
+        mood.onTrackOutcome(makeTrack("g8", "Gregorian", "Track 8"), 2_000L, 210_000L, completed = false)
+        val exit = mood.onTrackOutcome(makeTrack("g9", "Gregorian", "Track 9"), 2_000L, 210_000L, completed = false)
         assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
+        assertEquals(0f, mood.snapshot().shiftRatio, 1e-4f)
         assertTrue(exit.shouldRebuildTail)
         assertTrue("gregorian" in mood.snapshot().cooledArtists)
+    }
+
+    @Test
+    fun `shifting recovers on anchor listen and pivots immediately on new hook listen`() {
+        val mood = OurWaveSessionMood()
+        mood.onTrackOutcome(makeTrack("g1", "Gregorian", "So Sad"), 200_000L, 210_000L, completed = true)
+        repeat(3) { idx ->
+            mood.onTrackOutcome(makeTrack("gs$idx", "Gregorian", "Skip $idx"), 2_000L, 210_000L, completed = false)
+        }
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+        assertEquals(0.35f, mood.snapshot().shiftRatio, 1e-4f)
+
+        val recover = mood.onTrackOutcome(makeTrack("g2", "Gregorian", "Engel"), 200_000L, 210_000L, completed = true)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertEquals(0f, mood.snapshot().shiftRatio, 1e-4f)
+        assertTrue(recover.shouldRebuildTail)
+
+        // Known favorite skips also advance SHIFTING, and listening to a new hook pivots immediately.
+        repeat(3) { idx ->
+            mood.onTrackOutcome(
+                makeTrack("fav$idx", "Enigma", "Track $idx"),
+                listenedMs = 2_000L,
+                durationMs = 210_000L,
+                completed = false,
+                isKnownFavorite = true,
+            )
+        }
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+        val pivot = mood.onTrackOutcome(makeTrack("r1", "Roxette", "Joyride"), 200_000L, 210_000L, completed = true)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertEquals(0f, mood.snapshot().shiftRatio, 1e-4f)
+        assertTrue(pivot.shouldRebuildTail)
+        assertEquals("Roxette", mood.snapshot().positiveAnchors.first().artists.first().name)
+        assertTrue("gregorian" in mood.snapshot().cooledArtists)
+    }
+
+    @Test
+    fun `hook quota selector balances 4 tiers, diversifies families and filters cooled or holiday tracks`() {
+        val famByArtist = mapOf(
+            "Roxette" to 2,
+            "Enigma" to 7,
+            "Nightwish" to 5,
+            "Garbage" to 4,
+            "Marvel83'" to 1,
+        )
+        val hooks = ExploreHookQuotaSelector.selectHooks(
+            likes = listOf(makeTrack("l1", "Roxette", "Joyride")),
+            softLikes = listOf(makeTrack("s1", "Enigma", "Return To Innocence")),
+            playlistTracks = listOf(makeTrack("p1", "Nightwish", "Nemo")),
+            popularFlagshipTracks = listOf(
+                makeTrack("f_xmas", "Avscvltate", "Last Christmas"),
+                makeTrack("f_cooled", "Marvel83'", "Lost Highway"),
+                makeTrack("f_spam", "Studio Group", "Runaway - Sound-A-Like"),
+                makeTrack("f1", "Garbage", "Only Happy When It Rains"),
+            ),
+            limit = 4,
+            familyResolver = { famByArtist[it.artists.firstOrNull()?.name] ?: 0 },
+            cooledFamilies = setOf(1),
+            random = Random(42),
+        )
+        assertEquals(4, hooks.size)
+        assertEquals(
+            setOf(WaveHookSource.LIKE, WaveHookSource.SOFT_LIKE, WaveHookSource.PLAYLIST, WaveHookSource.POPULAR_FLAGSHIP),
+            hooks.map { it.source }.toSet(),
+        )
+        assertEquals(4, hooks.map { it.familyId }.distinct().size)
+        assertTrue(hooks.none { it.track.id in setOf("f_xmas", "f_cooled", "f_spam") })
+    }
+
+    @Test
+    fun `shifting blends fading anchor picks with curated hook tracks and records hookSource`() {
+        val map = loadBundledMap()
+        val gregorianSlot = map.findSlotByName("Gregorian")
+        assertTrue(gregorianSlot >= 0)
+        val anchors = (1..6).map { makeTrack("g$it", "Gregorian", "Chant $it") }
+        val hooks = listOf(
+            makeTrack("h1", "Roxette", "Joyride"),
+            makeTrack("h2", "Garbage", "Push It"),
+            makeTrack("h3", "Nightwish", "Nemo"),
+            makeTrack("h4", "Fleetwood Mac", "Dreams"),
+        )
+        val hookSources = mapOf(
+            "h1" to WaveHookSource.LIKE.traceKey,
+            "h2" to WaveHookSource.SOFT_LIKE.traceKey,
+            "h3" to WaveHookSource.PLAYLIST.traceKey,
+            "h4" to WaveHookSource.POPULAR_FLAGSHIP.traceKey,
+        )
+        val moodSnap = OurWaveSessionSnapshot(
+            phase = WaveMoodPhase.SHIFTING,
+            moodConfidence = 0.7f,
+            shiftRatio = 0.35f,
+            positiveAnchors = listOf(anchors.first()),
+        )
+        val snap = TasteClusterSnapshot(
+            basisEpoch = map.basisEpoch,
+            clusters = listOf(
+                TasteCluster(0, gregorianSlot, intArrayOf(gregorianSlot), "Gregorian", 10f, 10f, 2f, FloatArray(8), map.familyId(gregorianSlot), likesCount = 5),
+            ),
+            dislikedSlots = IntArray(0),
+            scriptComfortByClass = emptyMap(),
+        )
+        val ctx = MicroAiRankingContext.build(
+            map = map,
+            aggregated = MicroAiCrdt.aggregate(emptyMap()),
+            clusters = snap,
+            sessionMood = moodSnap,
+            repulsionRing = SessionRepulsionRing(),
+            similarityGraph = ArtistSimilarityGraph.EMPTY,
+            mode = OurWaveMode.PERSONAL,
+            focusedArtist = null,
+            recentArtistNames = emptyList(),
+            timeContext = LocalTimeContext(month = 12, dayOfMonth = 25, isWeekend = false, dayBucket = 0),
+        )
+        val ranked = OurWaveRanker.rankAndDiversifyWithMicroAi(
+            candidates = anchors + hooks,
+            profile = OurWaveTasteProfile(mapOf("gregorian" to 6f), emptyMap(), emptySet()),
+            rankingContext = ctx,
+            mode = OurWaveMode.PERSONAL,
+            limit = 8,
+            recentArtistNames = emptyList(),
+            sessionMood = moodSnap,
+            explorationEpsilon = 0f,
+            hookSourcesByTrackId = hookSources,
+            shiftHookIds = hookSources.keys,
+            random = Random(3),
+        )
+        val hookCount = ranked.tracks.count { it.id in hookSources }
+        assertTrue(hookCount in 2..4, "Expected ~35% hooks in SHIFTING batch of 8, got $hookCount: ${ranked.tracks.map { it.id }}")
+        assertTrue(ranked.traceItems.any { it.hookSource == WaveHookSource.PLAYLIST.traceKey || it.hookSource == WaveHookSource.POPULAR_FLAGSHIP.traceKey })
     }
 
     @Test

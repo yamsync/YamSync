@@ -43,6 +43,7 @@ internal data class WaveScoreTraceItem(
     val tdiTeam: String? = null,
     val tdiRankA: Int = -1,
     val tdiRankB: Int = -1,
+    val hookSource: String? = null,
 )
 
 @Serializable
@@ -68,6 +69,7 @@ internal data class WaveMlPoolItem(
     val tdiTeam: String? = null,
     val tdiRankA: Int = -1,
     val tdiRankB: Int = -1,
+    val hookSource: String? = null,
 )
 
 @Serializable
@@ -85,6 +87,7 @@ internal data class WaveMlPoolTrace(
     val switchbackExp: String? = null,
     val switchbackArm: String? = null,
     val switchbackBlockId: String? = null,
+    val shiftRatio: Float = 0f,
     val topCandidates: List<WaveMlPoolItem> = emptyList(),
 )
 
@@ -158,6 +161,7 @@ internal data class WaveBatchTrace(
     val switchbackExp: String? = null,
     val switchbackArm: String? = null,
     val switchbackBlockId: String? = null,
+    val shiftRatio: Float = 0f,
     val picked: List<WaveScoreTraceItem> = emptyList(),
 )
 
@@ -195,6 +199,7 @@ internal data class WaveOutcomeTrace(
     val switchbackExp: String? = null,
     val switchbackArm: String? = null,
     val switchbackBlockId: String? = null,
+    val shiftRatio: Float = 0f,
     val cooledArtists: List<String> = emptyList(),
 )
 

@@ -2072,6 +2072,9 @@ class WaveManager(
                     maybeReinforceLockedVibe(snapBefore, track, liked = false)
                 }
             }
+            val isKnownFav = isTrackCurrentlyLiked(track) ||
+                (artistKey.isNotEmpty() && microAiTasteModelStore?.snapshotAggregated()?.artistTaste?.get(artistKey)
+                    ?.let { it.posW > it.negW && it.posW >= 1.0f } == true)
             ourWaveSessionMood.onTrackOutcome(
                 track = track,
                 listenedMs = listenedMs,
@@ -2079,6 +2082,7 @@ class WaveManager(
                 completed = completed,
                 seekForwardCount = seekForwardCount,
                 familyId = outcomeFamilyId,
+                isKnownFavorite = isKnownFav,
             )
         } else {
             SessionMoodAction()
@@ -2213,6 +2217,7 @@ class WaveManager(
                 switchbackExp = effectiveSbExp,
                 switchbackArm = effectiveSbArm,
                 switchbackBlockId = effectiveSbBlock,
+                shiftRatio = kotlin.math.round(snap.shiftRatio * 100f) / 100f,
                 cooledArtists = snap.cooledArtists.toList(),
             )
         )

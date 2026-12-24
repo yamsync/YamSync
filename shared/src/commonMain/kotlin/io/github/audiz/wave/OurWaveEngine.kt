@@ -30,6 +30,7 @@ import io.github.audiz.wave.ai.AiWaveSessionContext
 import io.github.audiz.wave.microai.ArtistCatalogGateway
 import io.github.audiz.wave.microai.ArtistVectorMap
 import io.github.audiz.wave.microai.DeadTrackIdsStore
+import io.github.audiz.wave.microai.ExploreHookQuotaSelector
 import io.github.audiz.wave.microai.LocalTimeContext
 import io.github.audiz.wave.microai.LocalTrackCatalog
 import io.github.audiz.wave.microai.MicroAiCrdt
@@ -43,6 +44,7 @@ import io.github.audiz.wave.microai.SessionRepulsionRing
 import io.github.audiz.wave.microai.TasteModelStore
 import io.github.audiz.wave.microai.TeamDraftInterleaver
 import io.github.audiz.wave.microai.Vector32dBreakdown
+import io.github.audiz.wave.microai.WaveHookSource
 import io.github.audiz.wave.microai.Vector32dScoringContext
 import io.github.audiz.wave.microai.VectorCatalogPoolCollector
 import io.github.audiz.wave.microai.WavePoolArm
@@ -1091,6 +1093,8 @@ internal object OurWaveRanker {
         explorationEpsilon: Float = 0f,
         experimentLabel: String? = EXPERIMENT_MICROAI_V1,
         minArtistSpacingOverride: Int? = null,
+        hookSourcesByTrackId: Map<String, String> = emptyMap(),
+        shiftHookIds: Set<String> = emptySet(),
         random: Random = Random.Default,
     ): RankedWaveResult {
         if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
@@ -1135,12 +1139,18 @@ internal object OurWaveRanker {
             val rawArtistScore = profile.artistWeights[primaryArtist] ?: 0f
             val normTrackId = normalizeCanonicalTrackId(track.id)
             val originSeed = originSeedsByTrackId[normTrackId]
-            val isAnchorOrigin = sessionMood.phase == WaveMoodPhase.LOCKED &&
+            val isAnchorOrigin = sessionMood.phase != WaveMoodPhase.EXPLORING &&
                 originSeed != null &&
                 originSeed in anchorOriginSeedKeys
             val tasteKeys = trackTasteKeys(track)
             val isLiked = tasteKeys.any { it in profile.likedKeys }
             val isSoftLiked = !isLiked && tasteKeys.any { it in profile.softLikedKeys }
+            val explicitHookSource = hookSourcesByTrackId[normTrackId]
+            val resolvedHookSource = explicitHookSource ?: when {
+                isAnchorOrigin -> WaveHookSource.ANCHOR.traceKey
+                sessionMood.phase != WaveMoodPhase.EXPLORING -> WaveHookSource.NEIGHBOR.traceKey
+                else -> null
+            }
             val freshnessAdjustment = when {
                 nowMs > 0L && !trackStats.isEmpty() ->
                     trackStats.freshnessAdjustment(tasteKeys, nowMs, isOffline = mode == OurWaveMode.OFFLINE)
@@ -1185,12 +1195,14 @@ internal object OurWaveRanker {
                 vecRep = vecRep,
                 vecMeta = vecMeta,
                 jitter = jitter,
+                isHook = isLiked || explicitHookSource != null,
+                hookSource = resolvedHookSource,
             )
         }
 
         val interleaveClusters = sessionMood.phase == WaveMoodPhase.EXPLORING && originSeedsByTrackId.isNotEmpty()
         val primaryAnchorArtistNorm = if (
-            sessionMood.phase == WaveMoodPhase.LOCKED &&
+            sessionMood.phase != WaveMoodPhase.EXPLORING &&
             mode == OurWaveMode.PERSONAL &&
             focusedArtist == null
         ) {
@@ -1199,23 +1211,69 @@ internal object OurWaveRanker {
             null
         }
         val canExplore = safeEpsilon > 0f && focusedArtist == null
-        val picks = selectDiversified(
-            candidates = scored,
-            useVectorScore = true,
-            limit = limit,
-            mode = mode,
-            focusedArtist = focusedArtist,
-            maxPerArtistInBatch = maxPerArtistInBatch,
-            hardMaxPerArtist = hardMaxPerArtist,
-            minArtistSpacing = minArtistSpacing,
-            recentArtistNames = recentArtistNames,
-            startsAfterFamiliar = startsAfterFamiliar,
-            interleaveClusters = interleaveClusters,
-            canExplore = canExplore,
-            safeEpsilon = safeEpsilon,
-            random = random,
-            primaryAnchorArtistNorm = primaryAnchorArtistNorm,
-        )
+        val picks = if (
+            sessionMood.phase == WaveMoodPhase.SHIFTING &&
+            shiftHookIds.isNotEmpty() &&
+            sessionMood.shiftRatio > 0f
+        ) {
+            val anchorScored = scored.filter { normalizeCanonicalTrackId(it.track.id) !in shiftHookIds }
+            val hookOrder = shiftHookIds.withIndex().associate { (idx, id) -> id to idx }
+            val hookPicks = scored
+                .filter { normalizeCanonicalTrackId(it.track.id) in shiftHookIds }
+                .sortedBy { hookOrder[normalizeCanonicalTrackId(it.track.id)] ?: Int.MAX_VALUE }
+                .map { DiversifiedPick(it, it.vecScore, 1f, explored = false) }
+            val anchorPicks = selectDiversified(
+                candidates = anchorScored,
+                useVectorScore = true,
+                limit = limit,
+                mode = mode,
+                focusedArtist = focusedArtist,
+                maxPerArtistInBatch = maxPerArtistInBatch,
+                hardMaxPerArtist = hardMaxPerArtist,
+                minArtistSpacing = minArtistSpacing,
+                recentArtistNames = recentArtistNames,
+                startsAfterFamiliar = startsAfterFamiliar,
+                interleaveClusters = false,
+                canExplore = canExplore,
+                safeEpsilon = safeEpsilon,
+                random = random,
+                primaryAnchorArtistNorm = primaryAnchorArtistNorm,
+            )
+            // Proportional cross-fade accumulator blends fading anchor picks with curated 4-tier alternative hooks.
+            val merged = ArrayList<DiversifiedPick>(limit)
+            var aIdx = 0
+            var hIdx = 0
+            var acc = if (sessionMood.shiftRatio >= 0.60f) 1.0f else 0.5f
+            while (merged.size < limit && (aIdx < anchorPicks.size || hIdx < hookPicks.size)) {
+                val wantHook = acc >= 1.0f
+                if ((wantHook && hIdx < hookPicks.size) || aIdx >= anchorPicks.size) {
+                    merged.add(hookPicks[hIdx++])
+                    if (wantHook) acc -= 1.0f
+                } else {
+                    merged.add(anchorPicks[aIdx++])
+                }
+                acc += sessionMood.shiftRatio
+            }
+            merged
+        } else {
+            selectDiversified(
+                candidates = scored,
+                useVectorScore = true,
+                limit = limit,
+                mode = mode,
+                focusedArtist = focusedArtist,
+                maxPerArtistInBatch = maxPerArtistInBatch,
+                hardMaxPerArtist = hardMaxPerArtist,
+                minArtistSpacing = minArtistSpacing,
+                recentArtistNames = recentArtistNames,
+                startsAfterFamiliar = startsAfterFamiliar,
+                interleaveClusters = interleaveClusters,
+                canExplore = canExplore,
+                safeEpsilon = safeEpsilon,
+                random = random,
+                primaryAnchorArtistNorm = primaryAnchorArtistNorm,
+            )
+        }
 
         val selected = ArrayList<FullTrackInfo>(picks.size)
         val traceItems = ArrayList<WaveScoreTraceItem>(picks.size)
@@ -1319,7 +1377,7 @@ internal object OurWaveRanker {
                 } else {
                     recentWindow.count { it == artist }
                 }
-                val familiarSpacingOk = isFocused || !cand.isFamiliar || mode == OurWaveMode.OFFLINE || tracksSinceLastFamiliar >= effectiveFamiliarSpacing
+                val familiarSpacingOk = isFocused || !(cand.isFamiliar || cand.isHook) || mode == OurWaveMode.OFFLINE || tracksSinceLastFamiliar >= effectiveFamiliarSpacing
                 val satisfiesStrict = isFocused || ((artist.isEmpty() || (batchCount < effectiveMaxInBatch && recentOccurrences == 0)) && familiarSpacingOk)
                 val clusterBonus = if (interleaveClusters && cand.originSeed != null) {
                     val originCount = originCountsInBatch[cand.originSeed] ?: 0
@@ -1333,7 +1391,7 @@ internal object OurWaveRanker {
                 } else {
                     0f
                 }
-                val hookBonus = if (interleaveClusters && mode == OurWaveMode.PERSONAL && cand.isFamiliar && familiarSpacingOk) {
+                val hookBonus = if (interleaveClusters && mode == OurWaveMode.PERSONAL && (cand.isFamiliar || cand.isHook) && familiarSpacingOk) {
                     val originParity = if (cand.originSeed == null) 1.4f else 0f
                     val leadHook = if (pickedList.isEmpty()) 0.55f else 0f
                     originParity + leadHook
@@ -1424,7 +1482,7 @@ internal object OurWaveRanker {
             if (picked.originSeed != null) {
                 originCountsInBatch[picked.originSeed] = (originCountsInBatch[picked.originSeed] ?: 0) + 1
             }
-            tracksSinceLastFamiliar = if (picked.isFamiliar) 0 else (tracksSinceLastFamiliar + 1)
+            tracksSinceLastFamiliar = if (picked.isFamiliar || picked.isHook) 0 else (tracksSinceLastFamiliar + 1)
             if (picked.primaryArtist.isNotEmpty()) {
                 lastSelectedArtist = picked.primaryArtist
                 artistCountsInBatch[picked.primaryArtist] = (artistCountsInBatch[picked.primaryArtist] ?: 0) + 1
@@ -1549,6 +1607,8 @@ internal object OurWaveRanker {
         val vecRep: Float,
         val vecMeta: Float,
         val jitter: Float,
+        val isHook: Boolean = isFamiliar,
+        val hookSource: String? = null,
     ) {
         fun toTraceItem(
             scoreOverride: Float = baseScore,
@@ -1584,6 +1644,7 @@ internal object OurWaveRanker {
             tdiTeam = tdiTeam,
             tdiRankA = tdiRankA,
             tdiRankB = tdiRankB,
+            hookSource = hookSource,
         )
 
         fun toMlPoolItem(
@@ -1616,6 +1677,7 @@ internal object OurWaveRanker {
             tdiTeam = tdiTeam,
             tdiRankA = tdiRankA,
             tdiRankB = tdiRankB,
+            hookSource = hookSource,
         )
     }
 
@@ -1944,7 +2006,7 @@ class OurWaveEngine internal constructor(
                     .filterNot { isTrackDisliked(it) }
                 val similarityGraph = artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY
 
-                val lockedAnchors = if (sessionMood.phase == WaveMoodPhase.LOCKED) {
+                val lockedAnchors = if (sessionMood.phase != WaveMoodPhase.EXPLORING) {
                     sessionMood.positiveAnchors.ifEmpty { sessionMood.softAttentionAnchors.take(2) }
                 } else {
                     emptyList()
@@ -2114,6 +2176,7 @@ class OurWaveEngine internal constructor(
         var vectorClustersSnapshot: io.github.audiz.wave.microai.TasteClusterSnapshot? = null
         var vectorAggTaste: io.github.audiz.wave.microai.AggregatedTasteModel? = null
         var vectorRepulsionRing: SessionRepulsionRing? = null
+        var vectorLocalCatalog: LocalTrackCatalog? = null
 
         var usingDeezerFallback = false
         var usingSoundCloudFallback = false
@@ -2139,6 +2202,7 @@ class OurWaveEngine internal constructor(
                 trackStats = statsView,
                 deadTrackIds = deadTrackIdsStore,
             )
+            vectorLocalCatalog = localCatalog
             val vecResult = vectorCatalogCollector.collect(
                 map = vectorMap,
                 clusters = clusters,
@@ -2379,10 +2443,15 @@ class OurWaveEngine internal constructor(
             addCandidate(candidate, originSeed = originSeed)
         }
 
+        val hookSourcesByTrackId = HashMap<String, String>()
+        val shiftHookIds = LinkedHashSet<String>()
         if (mode == OurWaveMode.PERSONAL && radioResult.candidates.isNotEmpty()) {
             val isVectorExploring = usingVectorCatalogPool && sessionMood.phase == WaveMoodPhase.EXPLORING
+            val isVectorShifting = usingVectorCatalogPool &&
+                sessionMood.phase == WaveMoodPhase.SHIFTING &&
+                sessionMood.shiftRatio > 0f
             val familiarLimit = when {
-                isVectorExploring -> 4
+                isVectorExploring -> 5
                 calibrationAnchors.isNotEmpty() -> 2
                 else -> 3
             }
@@ -2392,130 +2461,230 @@ class OurWaveEngine internal constructor(
             val eligibleLikes = likes.filter { entry ->
                 val primaryArtist = normalizeTrackTastePart(entry.artist.substringBefore(","))
                 if (primaryArtist in sessionMood.cooledArtists || entry.key in fatiguedKeys) return@filter false
-                if (isVectorExploring && vectorMap != null && sessionMood.cooledFamilies.isNotEmpty()) {
+                if ((isVectorExploring || isVectorShifting) && vectorMap != null && sessionMood.cooledFamilies.isNotEmpty()) {
                     val slot = vectorMap.findSlotByName(primaryArtist)
                     val fam = if (slot >= 0) vectorMap.familyId(slot) else 0
                     if (fam > 0 && fam in sessionMood.cooledFamilies) return@filter false
                 }
                 true
             }
-            val anchorArtistsForMix = sessionMood.positiveAnchors
-                .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
-                .filterTo(HashSet()) { it.isNotEmpty() }
-            val effectiveLockedGenres = HashSet<String>(sessionMood.lockedGenres).apply {
-                for (anchor in sessionMood.positiveAnchors) {
-                    anchor.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart)?.takeIf { it.isNotEmpty() }?.let(::add)
+            if ((isVectorExploring || isVectorShifting) && vectorMap != null) {
+                val anchorArtistSet = sessionMood.positiveAnchors
+                    .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
+                    .filterTo(HashSet()) { it.isNotEmpty() }
+                val hookCooledArtists = if (isVectorShifting) {
+                    sessionMood.cooledArtists + anchorArtistSet
+                } else {
+                    sessionMood.cooledArtists
                 }
-                if (anchorArtistsForMix.isNotEmpty()) {
-                    for (entry in likes) {
-                        val primary = normalizeTrackTastePart(entry.artist.substringBefore(","))
-                        if (primary in anchorArtistsForMix) {
-                            entry.genre?.let(::normalizeTrackTastePart)?.takeIf { it.isNotEmpty() }?.let(::add)
+                val hookCooledFamilies = HashSet<Int>(sessionMood.cooledFamilies)
+                if (isVectorShifting) {
+                    for (ancArt in anchorArtistSet) {
+                        val sl = vectorMap.findSlotByName(ancArt)
+                        if (sl >= 0) {
+                            val fam = vectorMap.familyId(sl)
+                            if (fam > 0) hookCooledFamilies.add(fam)
                         }
                     }
                 }
-            }
-            val effectiveLockedYears = HashSet<Int>(sessionMood.lockedYears).apply {
-                for (anchor in sessionMood.positiveAnchors) {
-                    anchor.albums.firstOrNull()?.year?.takeIf { it > 1900 }?.let(::add)
+                val likesTier = statsView.rediscoveryTracks(now, limit = 24) +
+                    eligibleLikes.map { it.toPlaybackTrackInfo() }
+                val softLikesTier = softLikedEntries
+                    .filter { it.key !in profile.likedKeys && it.trackId.isNotBlank() && !it.trackId.startsWith("liked:") }
+                    .map { it.toFullTrackInfo() }
+                val playlistsSnapshot = withContext(DispatcherIO) {
+                    try {
+                        getLocalPlaylists()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
                 }
-                if (anchorArtistsForMix.isNotEmpty()) {
-                    for (entry in likes) {
-                        val primary = normalizeTrackTastePart(entry.artist.substringBefore(","))
-                        if (primary in anchorArtistsForMix) {
-                            entry.year?.takeIf { it > 1900 }?.let(::add)
+                val downloadedByPath = HashMap<String, FullTrackInfo>(downloaded.size * 2)
+                for (t in downloaded) {
+                    val normPath = t.id.removePrefix("local:").replace('\\', '/').trim().lowercase()
+                    if (normPath.isNotEmpty()) downloadedByPath[normPath] = t
+                }
+                val playlistTier = ArrayList<FullTrackInfo>()
+                for (playlist in playlistsSnapshot) {
+                    if (playlist.sourceKey == "likes" || playlist.sourceKey == "history") continue
+                    for (path in playlist.trackPaths) {
+                        val track = downloadedByPath[path.removePrefix("local:").replace('\\', '/').trim().lowercase()]
+                            ?: continue
+                        if (OurWaveRanker.trackTasteKeys(track).any { it in profile.likedKeys }) continue
+                        playlistTier.add(track)
+                    }
+                }
+                val popularFlagshipTier = ArrayList<FullTrackInfo>()
+                val allowYm = hasYandexAccessToken()
+                for (cand in radioResult.candidates.map { it.second }) {
+                    val keys = OurWaveRanker.trackTasteKeys(cand)
+                    if (keys.any { it in profile.likedKeys }) continue
+                    val slot = vectorMap.resolveTrackSlots(cand.artists, cand.artists.firstOrNull()?.name.orEmpty())?.primarySlot
+                        ?: continue
+                    if (vectorMap.popularityBucket(slot) == 3 && vectorMap.aiLevel(slot) == 0) {
+                        popularFlagshipTier.add(cand)
+                    }
+                }
+                val catalogForHooks = vectorLocalCatalog
+                val clustersForHooks = vectorClustersSnapshot?.clusters.orEmpty()
+                if (catalogForHooks != null && clustersForHooks.isNotEmpty()) {
+                    for (cluster in clustersForHooks.shuffled()) {
+                        if (popularFlagshipTier.size >= 40) break
+                        val slot = cluster.medoidSlot
+                        if (vectorMap.aiLevel(slot) != 0 || vectorMap.popularityBucket(slot) < 2) continue
+                        if (cluster.familyId > 0 && cluster.familyId in hookCooledFamilies) continue
+                        val localTracks = catalogForHooks.tracksForArtistSlot(
+                            artistSlot = slot,
+                            mode = mode,
+                            preferYandex = allowYm,
+                            allowYandex = allowYm,
+                            allowYouTube = youtubeAvailable,
+                            maxTracks = 3,
+                        )
+                        for (lt in localTracks) {
+                            if (OurWaveRanker.trackTasteKeys(lt).none { it in profile.likedKeys }) {
+                                popularFlagshipTier.add(lt)
+                            }
                         }
                     }
                 }
-            }
-            val (vibeMatchedEntries, otherEntries) = if (
-                usingVectorCatalogPool &&
-                sessionMood.phase == WaveMoodPhase.LOCKED &&
-                vectorMap != null &&
-                sessionMood.positiveAnchors.isNotEmpty()
-            ) {
-                val domAnchorFams = HashSet<Int>()
-                val activeAnchorSlots = LinkedHashSet<Int>()
-                val (soloAnchors, collabAnchors) = sessionMood.positiveAnchors.partition { it.artists.size <= 1 }
-                for (anc in soloAnchors + collabAnchors) {
-                    val slot = vectorMap.resolveAnchorSlotForSession(
-                        artists = anc.artists,
-                        fallbackArtistName = anc.artists.firstOrNull()?.name.orEmpty(),
-                        referenceFamilies = domAnchorFams,
-                    )
-                    if (slot < 0) continue
-                    activeAnchorSlots.add(slot)
-                    val fam = vectorMap.familyId(slot)
-                    if (fam > 0) domAnchorFams.add(fam)
+                val hookLimit = if (isVectorShifting) {
+                    maxOf(2, kotlin.math.round(batchSize * sessionMood.shiftRatio).toInt())
+                } else {
+                    familiarLimit
                 }
-                eligibleLikes.partition { entry ->
-                    val primaryArtist = normalizeTrackTastePart(entry.artist.substringBefore(","))
-                    if (primaryArtist.isNotEmpty() && primaryArtist in radioArtists) return@partition true
-                    val likeSlot = vectorMap.findSlotByName(primaryArtist)
-                    val vecMatch = likeSlot >= 0 && activeAnchorSlots.any { ancSlot ->
-                        vectorMap.localSimilarityToAnchor(likeSlot, ancSlot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD
+                val selectedHooks = ExploreHookQuotaSelector.selectHooks(
+                    likes = likesTier,
+                    softLikes = softLikesTier,
+                    playlistTracks = playlistTier,
+                    popularFlagshipTracks = popularFlagshipTier,
+                    limit = hookLimit,
+                    familyResolver = { t ->
+                        val sl = vectorMap.resolveTrackSlots(t.artists, t.artists.firstOrNull()?.name.orEmpty())?.primarySlot ?: -1
+                        if (sl >= 0) vectorMap.familyId(sl) else 0
+                    },
+                    cooledArtists = hookCooledArtists,
+                    cooledFamilies = hookCooledFamilies,
+                    excludedNormalizedIds = excludedNormalized,
+                    excludedTasteKeys = excludedTasteKeys,
+                    isBlocked = { t -> isTrackDisliked(t) || shouldSkipTrack(t) || isRecentRepeat(t) },
+                )
+                for (hc in selectedHooks) {
+                    val normId = normalizeCanonicalTrackId(hc.track.id)
+                    hookSourcesByTrackId[normId] = hc.source.traceKey
+                    if (isVectorShifting) {
+                        shiftHookIds.add(normId)
                     }
-                    if (vecMatch) return@partition true
-                    val likeFam = if (likeSlot >= 0) vectorMap.familyId(likeSlot) else 0
-                    val famConflict = likeFam > 0 && domAnchorFams.isNotEmpty() && likeFam !in domAnchorFams
-                    !famConflict &&
-                        !onlineSimilarityGraph.isEmpty() &&
-                        anchorArtistsForMix.any { a ->
-                            a != primaryArtist && onlineSimilarityGraph.directSimilarity(a, primaryArtist) >= 0.35f
-                        }
+                    addCandidate(hc.track)
                 }
             } else {
-                eligibleLikes.partition { entry ->
-                    OurWaveRanker.isVibeMatchedLike(
-                        entry = entry,
-                        radioArtists = radioArtists,
-                        anchorArtists = anchorArtistsForMix,
-                        lockedGenres = effectiveLockedGenres,
-                        lockedYears = effectiveLockedYears,
-                        similarityGraph = onlineSimilarityGraph,
-                    )
+                val anchorArtistsForMix = sessionMood.positiveAnchors
+                    .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
+                    .filterTo(HashSet()) { it.isNotEmpty() }
+                val effectiveLockedGenres = HashSet<String>(sessionMood.lockedGenres).apply {
+                    for (anchor in sessionMood.positiveAnchors) {
+                        anchor.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart)?.takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                    if (anchorArtistsForMix.isNotEmpty()) {
+                        for (entry in likes) {
+                            val primary = normalizeTrackTastePart(entry.artist.substringBefore(","))
+                            if (primary in anchorArtistsForMix) {
+                                entry.genre?.let(::normalizeTrackTastePart)?.takeIf { it.isNotEmpty() }?.let(::add)
+                            }
+                        }
+                    }
                 }
-            }
-            // Приоритет: давно не слышанные любимые треки (rediscovery) в текущем вайбе, затем свежие лайки.
-            val rediscovery = statsView.rediscoveryTracks(now, limit = 16).filter { track ->
-                val primaryArtist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
-                if (primaryArtist.isEmpty() || primaryArtist in sessionMood.cooledArtists) return@filter false
-                primaryArtist in radioArtists || sessionMood.positiveAnchors.any { anchor ->
-                    val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
-                    anchorArtist.isNotEmpty() && onlineSimilarityGraph.similarity(anchorArtist, primaryArtist) >= 0.35f
+                val effectiveLockedYears = HashSet<Int>(sessionMood.lockedYears).apply {
+                    for (anchor in sessionMood.positiveAnchors) {
+                        anchor.albums.firstOrNull()?.year?.takeIf { it > 1900 }?.let(::add)
+                    }
+                    if (anchorArtistsForMix.isNotEmpty()) {
+                        for (entry in likes) {
+                            val primary = normalizeTrackTastePart(entry.artist.substringBefore(","))
+                            if (primary in anchorArtistsForMix) {
+                                entry.year?.takeIf { it > 1900 }?.let(::add)
+                            }
+                        }
+                    }
                 }
-            }
-            val prioritizedFamiliar = if (sessionMood.phase == WaveMoodPhase.LOCKED) {
-                rediscovery.shuffled() + vibeMatchedEntries.shuffled().map { it.toPlaybackTrackInfo() }
-            } else {
-                rediscovery.shuffled() +
-                    vibeMatchedEntries.shuffled().map { it.toPlaybackTrackInfo() } +
-                    otherEntries.shuffled().map { it.toPlaybackTrackInfo() }
-            }
-            val poolArtistCounts = HashMap<String, Int>(combinedPool.size)
-            for (existing in combinedPool.values) {
-                val art = normalizeTrackTastePart(existing.artists.firstOrNull()?.name.orEmpty())
-                if (art.isNotEmpty()) {
-                    poolArtistCounts[art] = (poolArtistCounts[art] ?: 0) + 1
+                val (vibeMatchedEntries, otherEntries) = if (
+                    usingVectorCatalogPool &&
+                    sessionMood.phase == WaveMoodPhase.LOCKED &&
+                    vectorMap != null &&
+                    sessionMood.positiveAnchors.isNotEmpty()
+                ) {
+                    val domAnchorFams = HashSet<Int>()
+                    val activeAnchorSlots = LinkedHashSet<Int>()
+                    val (soloAnchors, collabAnchors) = sessionMood.positiveAnchors.partition { it.artists.size <= 1 }
+                    for (anc in soloAnchors + collabAnchors) {
+                        val slot = vectorMap.resolveAnchorSlotForSession(
+                            artists = anc.artists,
+                            fallbackArtistName = anc.artists.firstOrNull()?.name.orEmpty(),
+                            referenceFamilies = domAnchorFams,
+                        )
+                        if (slot < 0) continue
+                        activeAnchorSlots.add(slot)
+                        val fam = vectorMap.familyId(slot)
+                        if (fam > 0) domAnchorFams.add(fam)
+                    }
+                    eligibleLikes.partition { entry ->
+                        val primaryArtist = normalizeTrackTastePart(entry.artist.substringBefore(","))
+                        if (primaryArtist.isNotEmpty() && primaryArtist in radioArtists) return@partition true
+                        val likeSlot = vectorMap.findSlotByName(primaryArtist)
+                        val vecMatch = likeSlot >= 0 && activeAnchorSlots.any { ancSlot ->
+                            vectorMap.localSimilarityToAnchor(likeSlot, ancSlot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD
+                        }
+                        if (vecMatch) return@partition true
+                        val likeFam = if (likeSlot >= 0) vectorMap.familyId(likeSlot) else 0
+                        val famConflict = likeFam > 0 && domAnchorFams.isNotEmpty() && likeFam !in domAnchorFams
+                        !famConflict &&
+                            !onlineSimilarityGraph.isEmpty() &&
+                            anchorArtistsForMix.any { a ->
+                                a != primaryArtist && onlineSimilarityGraph.directSimilarity(a, primaryArtist) >= 0.35f
+                            }
+                    }
+                } else {
+                    eligibleLikes.partition { entry ->
+                        OurWaveRanker.isVibeMatchedLike(
+                            entry = entry,
+                            radioArtists = radioArtists,
+                            anchorArtists = anchorArtistsForMix,
+                            lockedGenres = effectiveLockedGenres,
+                            lockedYears = effectiveLockedYears,
+                            similarityGraph = onlineSimilarityGraph,
+                        )
+                    }
                 }
-            }
-            var addedFamiliar = 0
-            val addedHookFamilies = HashSet<Int>()
-            val passList = if (isVectorExploring && vectorMap != null) listOf(true, false) else listOf(false)
-            for (requireDistinctFamily in passList) {
-                if (addedFamiliar >= familiarLimit) break
+                val rediscovery = statsView.rediscoveryTracks(now, limit = 16).filter { track ->
+                    val primaryArtist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
+                    if (primaryArtist.isEmpty() || primaryArtist in sessionMood.cooledArtists) return@filter false
+                    primaryArtist in radioArtists || sessionMood.positiveAnchors.any { anchor ->
+                        val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
+                        anchorArtist.isNotEmpty() && onlineSimilarityGraph.similarity(anchorArtist, primaryArtist) >= 0.35f
+                    }
+                }
+                val prioritizedFamiliar = if (sessionMood.phase == WaveMoodPhase.LOCKED) {
+                    rediscovery.shuffled() + vibeMatchedEntries.shuffled().map { it.toPlaybackTrackInfo() }
+                } else {
+                    rediscovery.shuffled() +
+                        vibeMatchedEntries.shuffled().map { it.toPlaybackTrackInfo() } +
+                        otherEntries.shuffled().map { it.toPlaybackTrackInfo() }
+                }
+                val poolArtistCounts = HashMap<String, Int>(combinedPool.size)
+                for (existing in combinedPool.values) {
+                    val art = normalizeTrackTastePart(existing.artists.firstOrNull()?.name.orEmpty())
+                    if (art.isNotEmpty()) {
+                        poolArtistCounts[art] = (poolArtistCounts[art] ?: 0) + 1
+                    }
+                }
+                var addedFamiliar = 0
                 for (fam in prioritizedFamiliar) {
                     if (addedFamiliar >= familiarLimit) break
                     if (fam.id.startsWith("liked:")) continue
                     val famArtist = normalizeTrackTastePart(fam.artists.firstOrNull()?.name.orEmpty())
                     if (famArtist.isNotEmpty() && (poolArtistCounts[famArtist] ?: 0) >= 2) continue
-                    val hookFam = if (isVectorExploring && vectorMap != null) {
-                        val slot = vectorMap.findSlotByName(famArtist)
-                        if (slot >= 0) vectorMap.familyId(slot) else 0
-                    } else {
-                        0
-                    }
-                    if (requireDistinctFamily && hookFam > 0 && hookFam in addedHookFamilies) continue
                     if (normalizeCanonicalTrackId(fam.id) !in excludedNormalized &&
                         !isTrackDisliked(fam) && !shouldSkipTrack(fam) && !isRecentRepeat(fam)
                     ) {
@@ -2525,7 +2694,6 @@ class OurWaveEngine internal constructor(
                             if (famArtist.isNotEmpty()) {
                                 poolArtistCounts[famArtist] = (poolArtistCounts[famArtist] ?: 0) + 1
                             }
-                            if (hookFam > 0) addedHookFamilies.add(hookFam)
                             addedFamiliar++
                         }
                     }
@@ -2670,7 +2838,7 @@ class OurWaveEngine internal constructor(
             mode == OurWaveMode.PERSONAL &&
             effectiveSessionMood.phase == WaveMoodPhase.EXPLORING
         val delayFamiliarAtFront = anchorTracks.isNotEmpty() || (!allowCalibrationAnchor && !keepLeadHookInExplore)
-        val anchorOriginSeedKeys = if (effectiveSessionMood.phase == WaveMoodPhase.LOCKED) {
+        val anchorOriginSeedKeys = if (effectiveSessionMood.phase != WaveMoodPhase.EXPLORING) {
             val activeAnchors = effectiveSessionMood.positiveAnchors.ifEmpty { effectiveSessionMood.softAttentionAnchors.take(2) }
             val keys = activeAnchors.flatMapTo(HashSet()) { anchor ->
                 buildList {
@@ -2725,6 +2893,8 @@ class OurWaveEngine internal constructor(
                 nowMs = now,
                 explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
                 experimentLabel = effectiveSwitchbackExp ?: "microai_v1",
+                hookSourcesByTrackId = hookSourcesByTrackId,
+                shiftHookIds = shiftHookIds,
             )
         } else {
             OurWaveRanker.rankAndDiversifyDetailed(
@@ -2809,6 +2979,7 @@ class OurWaveEngine internal constructor(
                 switchbackExp = effectiveSwitchbackExp,
                 switchbackArm = effectiveSwitchbackArm,
                 switchbackBlockId = effectiveSwitchbackBlockId,
+                shiftRatio = kotlin.math.round(sessionMood.shiftRatio * 100f) / 100f,
                 picked = pickedTraceItems,
             )
         )
@@ -2827,6 +2998,7 @@ class OurWaveEngine internal constructor(
                     switchbackExp = effectiveSwitchbackExp,
                     switchbackArm = effectiveSwitchbackArm,
                     switchbackBlockId = effectiveSwitchbackBlockId,
+                    shiftRatio = kotlin.math.round(sessionMood.shiftRatio * 100f) / 100f,
                     topCandidates = tailResult.topPoolCandidates,
                 )
             )

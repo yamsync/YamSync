@@ -68,7 +68,11 @@ internal object MicroAiLearner {
     ): SoftTarget {
         val safeListened = listenedMs.coerceAtLeast(0L)
         val wPos = 0.55f + 1.35f * userSkipRate
-        val gammaPhase = if (phase == WaveMoodPhase.EXPLORING) 0.5f else 1.0f
+        val gammaPhase = when (phase) {
+            WaveMoodPhase.EXPLORING -> 0.5f
+            WaveMoodPhase.SHIFTING -> 0.75f
+            WaveMoodPhase.LOCKED -> 1.0f
+        }
         val alphaSkip = (0.20f + 1.10f * (1f - userSkipRate)) * gammaPhase
         val isPassiveNaturalEnd = endReason == PlaybackEndReason.NATURAL_END
         val fgMult = if (!isPassiveNaturalEnd || isForeground) 1.0f else 0.70f

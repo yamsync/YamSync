@@ -221,23 +221,31 @@ class OurWaveEngineTest {
         assertEquals(false, s2.shouldRebuildTail)
         assertEquals("yt:seed2", s2.dropOriginSeedId)
 
-        // 4-й скип соседа делает мягкий пересбор, сохраняя LOCKED и якоря.
+        // При терпеливых порогах: 1..4 скипа соседей держат LOCKED, 5-й начинает мягкий SHIFTING (0.35), 7-й — 0.65, 9-й — EXPLORING.
         val s3 = mood.onTrackOutcome(skip3, listenedMs = 25_000L, durationMs = 210_000L, completed = false)
         assertEquals(WaveMoodPhase.LOCKED, mood.phase)
         assertFalse(s3.shouldRebuildTail)
         val s4 = mood.onTrackOutcome(skip4, listenedMs = 15_000L, durationMs = 210_000L, completed = false)
         assertEquals(WaveMoodPhase.LOCKED, mood.phase)
-        assertTrue(s4.shouldRebuildTail)
+        assertFalse(s4.shouldRebuildTail)
+
+        val s5 = mood.onTrackOutcome(sampleTrack("yt:extra0", "Other 0", "Miss 0"), 10_000L, 210_000L, completed = false)
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+        assertEquals(0.35f, mood.snapshot().shiftRatio, 1e-4f)
+        assertTrue(s5.shouldRebuildTail)
         assertTrue(mood.snapshot().positiveAnchors.isNotEmpty())
 
-        // Продолжительная серия скипов соседей (7 подряд) или 3 скипа самого якоря сбрасывают LOCKED в EXPLORING.
-        repeat(2) { idx ->
-            mood.onTrackOutcome(sampleTrack("yt:extra$idx", "Other $idx", "Miss $idx"), 10_000L, 210_000L, completed = false)
-            assertEquals(WaveMoodPhase.LOCKED, mood.phase)
-        }
+        mood.onTrackOutcome(sampleTrack("yt:extra1", "Other 1", "Miss 1"), 10_000L, 210_000L, completed = false)
         val s7 = mood.onTrackOutcome(sampleTrack("yt:extra2", "Other 2", "Miss 2"), 10_000L, 210_000L, completed = false)
-        assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+        assertEquals(0.65f, mood.snapshot().shiftRatio, 1e-4f)
         assertTrue(s7.shouldRebuildTail)
+
+        mood.onTrackOutcome(sampleTrack("yt:extra3", "Other 3", "Miss 3"), 10_000L, 210_000L, completed = false)
+        val s9 = mood.onTrackOutcome(sampleTrack("yt:extra4", "Other 4", "Miss 4"), 10_000L, 210_000L, completed = false)
+        assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
+        assertEquals(0f, mood.snapshot().shiftRatio, 1e-4f)
+        assertTrue(s9.shouldRebuildTail)
         assertTrue(mood.snapshot().positiveAnchors.isEmpty())
 
         // Проверка затухания старых якорей: через 10 новых треков самый первый якорь сам выветривается
@@ -476,14 +484,26 @@ class OurWaveEngineTest {
         assertEquals(false, s2.shouldRebuildTail)
         assertNull(s2.dropOriginSeedId)
 
-        // 3 скипа соседей не ломают пойманный якорь; 3 скипа самого якоря чисто переводят в EXPLORING.
+        // 3 скипа соседей держат LOCKED; дальше серия без прослушиваний плавно переходит на 5 (0.35) → 7 (0.65) → 9 (EXPLORING).
         val s3 = mood.onTrackOutcome(bad2, listenedMs = 3_000L, durationMs = 240_000L, completed = false)
         assertEquals(WaveMoodPhase.LOCKED, mood.phase)
         assertFalse(s3.shouldRebuildTail)
 
         mood.onTrackOutcome(sampleTrack("yt:rox2", "Roxette", "Track 2"), 3_000L, 240_000L, completed = false)
-        mood.onTrackOutcome(sampleTrack("yt:rox3", "Roxette", "Track 3"), 3_000L, 240_000L, completed = false)
-        val anchorExit = mood.onTrackOutcome(sampleTrack("yt:rox4", "Roxette", "Track 4"), 3_000L, 240_000L, completed = false)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        val sh1 = mood.onTrackOutcome(sampleTrack("yt:rox3", "Roxette", "Track 3"), 3_000L, 240_000L, completed = false)
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+        assertEquals(0.35f, mood.snapshot().shiftRatio, 1e-4f)
+        assertTrue(sh1.shouldRebuildTail)
+
+        mood.onTrackOutcome(sampleTrack("yt:rox4", "Roxette", "Track 4"), 3_000L, 240_000L, completed = false)
+        val sh2 = mood.onTrackOutcome(sampleTrack("yt:rox5", "Roxette", "Track 5"), 3_000L, 240_000L, completed = false)
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+        assertEquals(0.65f, mood.snapshot().shiftRatio, 1e-4f)
+        assertTrue(sh2.shouldRebuildTail)
+
+        mood.onTrackOutcome(sampleTrack("yt:rox6", "Roxette", "Track 6"), 3_000L, 240_000L, completed = false)
+        val anchorExit = mood.onTrackOutcome(sampleTrack("yt:rox7", "Roxette", "Track 7"), 3_000L, 240_000L, completed = false)
         assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
         assertTrue(anchorExit.shouldRebuildTail)
     }

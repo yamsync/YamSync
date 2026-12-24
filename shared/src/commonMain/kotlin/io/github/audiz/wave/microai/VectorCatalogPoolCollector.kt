@@ -380,7 +380,7 @@ internal class VectorCatalogPoolCollector(
         for (target in plan.targets) {
             val perArtistLimit = if (
                 target.isDirectAnchor &&
-                sessionMood.phase == WaveMoodPhase.LOCKED &&
+                sessionMood.phase != WaveMoodPhase.EXPLORING &&
                 mode == OurWaveMode.PERSONAL
             ) {
                 LOCKED_ANCHOR_TRACK_LIMIT
@@ -648,7 +648,7 @@ internal class VectorCatalogPoolCollector(
                     return true
                 }
                 val skipRecentForLockedAnchor = allowRecentAnchor &&
-                    sessionMood.phase == WaveMoodPhase.LOCKED &&
+                    sessionMood.phase != WaveMoodPhase.EXPLORING &&
                     mode == OurWaveMode.PERSONAL
                 if (!skipRecentForLockedAnchor) {
                     if (allowRecentAnchor) {
@@ -692,7 +692,7 @@ internal class VectorCatalogPoolCollector(
                 )
             }
 
-            val isLockedOrTrack = mode == OurWaveMode.TRACK || sessionMood.phase == WaveMoodPhase.LOCKED
+            val isLockedOrTrack = mode == OurWaveMode.TRACK || sessionMood.phase != WaveMoodPhase.EXPLORING
             if (isLockedOrTrack) {
                 val anchors = if (mode == OurWaveMode.TRACK) {
                     (listOfNotNull(anchorTrack) + sessionMood.positiveAnchors).distinctBy { it.id }.take(3)

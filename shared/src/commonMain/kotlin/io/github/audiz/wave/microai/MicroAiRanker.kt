@@ -226,7 +226,7 @@ internal object MicroAiRanker {
 
         // 6: anchor_origin (1.0 for direct child of active LOCKED seed).
         x[MicroAiWeightSpec.IDX_ANCHOR_ORIGIN] = if (
-            isAnchorOrigin && phase == WaveMoodPhase.LOCKED && context.mode != OurWaveMode.OFFLINE
+            isAnchorOrigin && phase != WaveMoodPhase.EXPLORING && context.mode != OurWaveMode.OFFLINE
         ) {
             1f
         } else {
