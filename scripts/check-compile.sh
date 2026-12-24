@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Быстрая проверка компиляции (по умолчанию :shared:compileKotlinJvm, обычно 10–40 с).
+# Быстрая проверка компиляции (по умолчанию :shared:compileCommonMainKotlinMetadata и :shared:compileKotlinJvm).
 #
 # Если запущено приложение (`:desktopApp:run`), Gradle держит блокировку проекта и сборка в том же
 # каталоге будет бесконечно ждать. В этом случае скрипт собирает текущие изменения в изолированном
@@ -11,7 +11,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TASKS=("$@")
-[ ${#TASKS[@]} -eq 0 ] && TASKS=(":shared:compileKotlinJvm")
+[ ${#TASKS[@]} -eq 0 ] && TASKS=(":shared:compileCommonMainKotlinMetadata" ":shared:compileKotlinJvm")
 TIMEOUT_SEC="${CHECK_COMPILE_TIMEOUT:-300}"
 FILTER='^e: |BUILD SUCCESSFUL|BUILD FAILED|FAILED|FAILURE:|What went wrong|Timeout waiting|waiting for'
 
