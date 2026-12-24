@@ -23,7 +23,6 @@ internal data class SwitchbackAssignment(
     val pairIndex: Int = 0,
 )
 
-// Paired mini-block Switchback (10 outcomes or >=6 on session boundary) keeps 50/50 balance across time-of-day.
 internal class WaveSwitchbackController(
     private val experimentMode: WavePoolExperimentMode = WavePoolExperimentMode.SWITCHBACK,
     private val blockSize: Int = DEFAULT_BLOCK_SIZE,

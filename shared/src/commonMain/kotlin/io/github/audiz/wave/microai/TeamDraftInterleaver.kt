@@ -15,10 +15,6 @@ internal data class InterleavedPick<T>(
     val rankB: Int,
 )
 
-/**
- * Unbiased Team-Draft Interleaving (Radlinski et al., CIKM 2008) with symmetric adjacent-artist
- * spacing protection for comparing two rankers on one identical candidate pool.
- */
 internal object TeamDraftInterleaver {
     const val TEAM_A_BASELINE = "A"
     const val TEAM_B_VECTOR32D = "B"

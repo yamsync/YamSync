@@ -36,12 +36,6 @@ internal data class OfflineWavePlan32d(
     val effectiveClusters: TasteClusterSnapshot,
 )
 
-/**
- * Pure 0-network 32D Offline Wave engine (< 1 ms on up to 5,000 local files):
- * - 32D artist slot indexing + folder/playlist OOV artist induction
- * - Thompson Sampling EXPLORING over disk-backed M_k clusters
- * - Adaptive cone expansion in LOCKED + dynamic minArtistSpacing = min(6, max(1, uniqueArtists - 1))
- */
 internal object OfflineWaveEngine32d {
 
     internal fun indexLocalLibrary(
@@ -245,7 +239,6 @@ internal object OfflineWaveEngine32d {
             }
         }
 
-        // EXPLORING: Thompson Sampling over disk-backed M_k clusters (excluding rejected clusters).
         if (diskBackedClusters.isNotEmpty()) {
             val rejectedIndices = HashSet<Int>()
             for (rej in sessionMood.rejectedSeedIds) {

@@ -2141,7 +2141,6 @@ class OurWaveEngine internal constructor(
             }
         }
 
-        // Clear switchback arm if vector_catalog had to emergency-fallback so metrics stay uncontaminated.
         val effectiveSwitchbackExp = if (wantVectorCatalog && !usingVectorCatalogPool) null else sbAssignment?.experimentName
         val effectiveSwitchbackArm = if (wantVectorCatalog && !usingVectorCatalogPool) null else sbAssignment?.arm?.id
         val effectiveSwitchbackBlockId = if (wantVectorCatalog && !usingVectorCatalogPool) null else sbAssignment?.blockId
@@ -2548,7 +2547,6 @@ class OurWaveEngine internal constructor(
         }
         val seedHasCyrillic = seedTracks.any(OurWaveRanker::hasCyrillicText)
         val seedHasOtherScript = seedTracks.any(OurWaveRanker::hasOtherNonLatinScript)
-        // Step 2.2: skip LLM ai_sanitize in PERSONAL/DISCOVER for the autonomous 32D vector-catalog pool.
         val sanitizeOutcome = if (usingVectorCatalogPool && (mode == OurWaveMode.PERSONAL || mode == OurWaveMode.DISCOVER)) {
             null
         } else {

@@ -1493,8 +1493,6 @@ class WaveManager(
         if (ourWaveSessionMood.phase != WaveMoodPhase.EXPLORING) return
         preLockedTrackId = current.id
         val interaction = playbackManager?.currentTrackInteractionSnapshot()
-        // Pre-lock session mood and tail ahead of track end, while deferring Micro-AI training
-        // and ML outcome logging until the single final playback outcome.
         val moodAction = evaluateOurWaveOutcome(
             track = current,
             listenedMs = listenedMs,

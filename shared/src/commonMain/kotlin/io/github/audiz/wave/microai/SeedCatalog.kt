@@ -22,7 +22,6 @@ internal data class SeedCatalogEntry(
     val hasYt: Boolean get() = !ytVideoId.isNullOrEmpty() && (flags and SeedCatalog.FLAG_HAS_YT) != 0
 }
 
-// Compact CSR binary reader for `seed_catalog.bin` ("YSC\x01"), aligned 1:1 with `ArtistVectorMap` slots.
 internal class SeedCatalog private constructor(
     val version: Int,
     val basisEpoch: Int,
@@ -303,7 +302,6 @@ internal class SeedCatalog private constructor(
                 titlesRawLen = titlesRawLen,
                 titlesDeflated = titlesDeflated,
             )
-            // Validate DEFLATE stream eagerly so corrupted OTA files fail immediately and roll back.
             catalog.validateTitles()
             return catalog
         }

@@ -26,8 +26,6 @@ internal data class LoadedMicroAiAssets(
     val catalogFromOta: Boolean,
 )
 
-// Loads OTA `artist_vectors.bin` / `seed_catalog.bin` with SHA-256 + basis_epoch validation
-// and automatic rollback to bundled resources on any corruption or epoch mismatch.
 internal class MicroAiAssetLoader(
     private val getMusicStoragePath: () -> String,
     private val readBytes: (String) -> ByteArray? = ::readBinaryFile,
@@ -121,9 +119,6 @@ internal class MicroAiAssetLoader(
         )
     }
 
-    /**
-     * Validates bytes + SHA-256 + epoch compatibility in memory before atomically writing OTA files.
-     */
     suspend fun installOtaBundle(
         vectorsBytes: ByteArray,
         expectedVectorsSha256: String,

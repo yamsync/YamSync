@@ -405,10 +405,6 @@ internal object MicroAiCrdt {
         )
     }
 
-    /**
-     * Rebuilds coherent medoid taste clusters M1..M8 and V_dislike from `artist_vectors.bin`
-     * plus deterministic liked-track warm-start and sparse CRDT artist deltas.
-     */
     fun rebuildClusters(
         map: ArtistVectorMap,
         aggregated: AggregatedTasteModel,
@@ -516,8 +512,6 @@ internal object MicroAiCrdt {
             }
             val histSum = hist.sum()
             if (histSum > 0f) {
-                // Smooth with a symmetric Dirichlet(0.25) prior (total concentration 2.0 across 8 buckets)
-                // so a single accidental play does not jump straight to 100% bucket probability.
                 val priorPerBucket = 0.25f
                 val denom = histSum + priorPerBucket * HOUR_HIST_BUCKETS
                 for (b in 0 until HOUR_HIST_BUCKETS) {
@@ -559,10 +553,6 @@ internal object MicroAiCrdt {
         )
     }
 
-    /**
-     * Thompson Sampling over Beta(alpha_k, beta_k) for EXPLORING cluster selection.
-     * Estimates selection propensity via quick Monte-Carlo shares for off-policy IPS.
-     */
     fun sampleExploreCluster(
         clusters: List<TasteCluster>,
         excludedClusterIndices: Set<Int> = emptySet(),
@@ -612,7 +602,6 @@ internal object MicroAiCrdt {
         return if (denom <= 1e-12) 0.5f else (ga / denom).toFloat().coerceIn(0f, 1f)
     }
 
-    // Marsaglia & Tsang (2000) Gamma sampler for shape > 0.
     private fun sampleGamma(shape: Double, random: Random): Double {
         if (shape < 1.0) {
             val u = random.nextDouble().coerceIn(1e-12, 1.0 - 1e-12)

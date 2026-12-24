@@ -34,12 +34,6 @@ internal data class TrackSlotMatch(
     val secondarySlot: Int = -1,
 )
 
-/**
- * Compact SoA reader for `artist_vectors.bin` ("YAV\x02", little-endian).
- * Vectors are stored as int8[32] without per-vector scale; decoding always L2-normalizes.
- * Each artist carries a 1-byte log-quantized local scale sigma_u = max(0.002, 1 - r10(u))
- * for Zelnik-Manor & Perona density-invariant similarity across tight and wide scenes.
- */
 internal class ArtistVectorMap private constructor(
     val version: Int,
     val basisEpoch: Int,
@@ -261,10 +255,6 @@ internal class ArtistVectorMap private constructor(
         return if (denom <= 1e-12f) 0f else dot / denom
     }
 
-    /**
-     * Density-normalized similarity in [0, 1] compensating for anisotropic 32D cone tightness
-     * across regional/niche scenes vs sprawling international scenes.
-     */
     fun localScaleScore(cosine: Float, scaleA: Float, scaleB: Float): Float {
         if (cosine <= thresholds.drift) return 0f
         val dist = (1f - cosine).coerceAtLeast(0f)

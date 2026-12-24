@@ -8,12 +8,6 @@ import io.github.audiz.player.TrackPlayStatsView
 import io.github.audiz.wave.OurWaveMode
 import io.github.audiz.wave.OurWaveRanker
 
-/**
- * 3-layer local track catalog (deduplicated top-down, filtered against `dead_track_ids`):
- *   1. Downloaded tracks on disk (+ future `personal_pack.bin`)
- *   2. Personal cache (`liked_tracks.json` + `track_play_stats.json`)
- *   3. Bundled/OTA `seed_catalog.bin` (40k–80k verified dual-ID tracks aligned to `ArtistVectorMap`)
- */
 internal class LocalTrackCatalog(
     private val map: ArtistVectorMap,
     private val seedCatalog: SeedCatalog?,
@@ -101,7 +95,6 @@ internal class LocalTrackCatalog(
             }
         }
 
-        // Layer 3: bundled/OTA seed_catalog.bin (O(1) CSR lookup with dual-ID failover).
         val catalog = seedCatalog
         if (catalog != null && catalog.basisEpoch == map.basisEpoch && catalog.artistCount == map.artistCount) {
             val seedTracks = catalog.playableTracksForSlot(

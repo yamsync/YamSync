@@ -653,7 +653,6 @@ internal class VectorCatalogPoolCollector(
                 }
             }
 
-            // EXPLORING mode: Thompson Sampling over medoid clusters M1..M8 (excluding rejected clusters).
             val rejectedClusterIndices = HashSet<Int>()
             for (rej in sessionMood.rejectedSeedIds) {
                 if (rej.startsWith("cluster:")) {
@@ -736,7 +735,6 @@ internal class VectorCatalogPoolCollector(
                 }
             }
 
-            // Cold-start fallback when user has no M1..M8 clusters yet: expand from seedTracks on 32D map.
             if (interleaved.size < 3 && seedTracks.isNotEmpty()) {
                 for (seed in seedTracks.take(3)) {
                     val slot = map.resolveTrackSlots(seed.artists, seed.artists.firstOrNull()?.name.orEmpty())?.primarySlot
