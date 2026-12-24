@@ -233,14 +233,30 @@ internal class ArtistVectorMap private constructor(
         return primaryMeta
     }
 
+    fun resolveAnchorSlotForSession(
+        artists: List<FullArtistInfo>,
+        fallbackArtistName: String,
+        referenceFamilies: Set<Int>,
+    ): Int {
+        val slots = resolveTrackSlots(artists, fallbackArtistName) ?: return -1
+        if (slots.secondarySlot >= 0 && artists.size > 1 && referenceFamilies.isNotEmpty()) {
+            val primaryFam = familyId(slots.primarySlot)
+            val secondaryFam = familyId(slots.secondarySlot)
+            if (primaryFam !in referenceFamilies && secondaryFam in referenceFamilies) {
+                return slots.secondarySlot
+            }
+        }
+        return slots.primarySlot
+    }
+
     /**
-     * Evaluates density-normalized similarity between a track's resolved artist slots and a
+     * Evaluates anchor-scaled similarity between a track's resolved artist slots and a
      * concrete anchor artist slot (avoids scale collapse on cross-genre collaborations).
      */
     fun trackToAnchorLocalSimilarity(trackSlots: TrackSlotMatch, anchorSlot: Int): Float {
-        val s1 = localSimilarity(trackSlots.primarySlot, anchorSlot)
+        val s1 = localSimilarityToAnchor(trackSlots.primarySlot, anchorSlot)
         if (trackSlots.secondarySlot < 0) return s1
-        val s2 = localSimilarity(trackSlots.secondarySlot, anchorSlot)
+        val s2 = localSimilarityToAnchor(trackSlots.secondarySlot, anchorSlot)
         return maxOf(s1, COLLAB_PRIMARY_WEIGHT * s1 + COLLAB_SECONDARY_WEIGHT * s2)
     }
 
@@ -249,9 +265,9 @@ internal class ArtistVectorMap private constructor(
      * so collaborations featuring a rejected artist are not diluted to 0.30 below LOCAL_TWIN_THRESHOLD (0.35).
      */
     fun trackToAnchorMaxLocalSimilarity(trackSlots: TrackSlotMatch, anchorSlot: Int): Float {
-        val s1 = localSimilarity(trackSlots.primarySlot, anchorSlot)
+        val s1 = localSimilarityToAnchor(trackSlots.primarySlot, anchorSlot)
         if (trackSlots.secondarySlot < 0) return s1
-        return maxOf(s1, localSimilarity(trackSlots.secondarySlot, anchorSlot))
+        return maxOf(s1, localSimilarityToAnchor(trackSlots.secondarySlot, anchorSlot))
     }
 
     fun cosineNormalized(normalizedQuery: FloatArray, slot: Int): Float {
@@ -285,6 +301,19 @@ internal class ArtistVectorMap private constructor(
         return if (denom <= 1e-12f) 0f else dot / denom
     }
 
+    // Scales distance solely by the anchor cone so broad/compilation candidates cannot inflate past closer cosine peers.
+    fun anchorScaleScore(cosine: Float, anchorScale: Float): Float {
+        if (cosine <= thresholds.drift) return 0f
+        val dist = (1f - cosine).coerceAtLeast(0f)
+        val denom = anchorScale.coerceAtLeast(SIGMA_MIN)
+        return exp(-dist / denom)
+    }
+
+    fun localSimilarityToAnchor(candidateSlot: Int, anchorSlot: Int): Float {
+        if (candidateSlot < 0 || candidateSlot >= artistCount || anchorSlot < 0 || anchorSlot >= artistCount) return 0f
+        return anchorScaleScore(cosine(candidateSlot, anchorSlot), localScale(anchorSlot))
+    }
+
     fun localScaleScore(cosine: Float, scaleA: Float, scaleB: Float): Float {
         if (cosine <= thresholds.drift) return 0f
         val dist = (1f - cosine).coerceAtLeast(0f)
@@ -303,10 +332,9 @@ internal class ArtistVectorMap private constructor(
         slot: Int,
     ): Float {
         if (slot < 0 || slot >= artistCount) return 0f
-        return localScaleScore(
+        return anchorScaleScore(
             cosine = cosineNormalized(normalizedQuery, slot),
-            scaleA = queryLocalScale,
-            scaleB = localScale(slot),
+            anchorScale = queryLocalScale,
         )
     }
 

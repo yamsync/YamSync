@@ -30,6 +30,7 @@ internal data class MicroAiDeviceReplica(
 @Serializable
 internal data class MicroAiTasteModelFile(
     val version: Int = 1,
+    val weightsEpoch: Int = 1,
     val localDeviceId: String = "",
     val replicas: Map<String, MicroAiDeviceReplica> = emptyMap(),
 )
@@ -105,6 +106,7 @@ internal data class LikesWarmStartBase(
 )
 
 internal object MicroAiCrdt {
+    const val CURRENT_WEIGHTS_EPOCH: Int = 2
     const val HOUR_HIST_BUCKETS: Int = 8
     const val MAX_CLUSTERS: Int = 8
     private const val MAX_TRACKED_ARTISTS_PER_REPLICA: Int = 1_500
@@ -473,7 +475,7 @@ internal object MicroAiCrdt {
         for (cand in positivePool) {
             if (medoids.size >= MAX_CLUSTERS) break
             val tooCloseToExisting = medoids.any { existing ->
-                map.localSimilarity(existing.slot, cand.slot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD
+                map.localSimilarityToAnchor(cand.slot, existing.slot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD
             }
             if (!tooCloseToExisting) {
                 medoids.add(cand)
@@ -485,7 +487,7 @@ internal object MicroAiCrdt {
             var bestIdx = -1
             var bestSim = -1f
             for (ci in medoids.indices) {
-                val sim = if (medoids[ci].slot == cand.slot) 1f else map.localSimilarity(medoids[ci].slot, cand.slot)
+                val sim = if (medoids[ci].slot == cand.slot) 1f else map.localSimilarityToAnchor(cand.slot, medoids[ci].slot)
                 if (sim > bestSim) {
                     bestSim = sim
                     bestIdx = ci

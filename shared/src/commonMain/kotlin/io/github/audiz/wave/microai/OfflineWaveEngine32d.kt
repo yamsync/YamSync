@@ -348,7 +348,7 @@ internal object OfflineWaveEngine32d {
                 if (cnt < 2 && result.size >= 2) break
                 if (slot in usedMedoids) continue
                 val tooClose = result.any { existing ->
-                    map.localSimilarity(existing.medoidSlot, slot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD
+                    map.localSimilarityToAnchor(slot, existing.medoidSlot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD
                 }
                 if (tooClose) continue
                 usedMedoids.add(slot)

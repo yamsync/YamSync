@@ -255,6 +255,8 @@ internal object MicroAiLearner {
         val stepW = FloatArray(MicroAiWeightSpec.FEATURE_COUNT)
         for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
             if (!activeMask[k]) continue
+            // Avoid letting a constant comfortable-script feature absorb the global skip-rate bias.
+            if (k == MicroAiWeightSpec.IDX_SCRIPT_COMFORT && x[k] >= 0f) continue
             // Project loss gradient at invariant clamp boundaries so dead-zone windup cannot accumulate,
             // while keeping the L2 spring gently pulling deltaW back toward prior.
             val rawLossStep = -eta * soft.sampleWeight * err * x[k]

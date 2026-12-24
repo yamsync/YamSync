@@ -1,0 +1,270 @@
+package io.github.audiz.wave.microai
+
+import io.github.audiz.addons.AiFilterMode
+import io.github.audiz.models.FullAlbumInfo
+import io.github.audiz.models.FullArtistInfo
+import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.player.PlaybackEndReason
+import io.github.audiz.wave.ArtistSimilarityGraph
+import io.github.audiz.wave.OurWaveMode
+import io.github.audiz.wave.OurWaveRanker
+import io.github.audiz.wave.OurWaveSessionMood
+import io.github.audiz.wave.OurWaveSessionSnapshot
+import io.github.audiz.wave.OurWaveTasteProfile
+import io.github.audiz.wave.WaveMoodPhase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import java.io.File
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class WaveVibeFixesTest {
+
+    private fun loadBundledMap(): ArtistVectorMap {
+        val candidates = listOf(
+            File("src/commonMain/composeResources/files/artist_vectors.bin"),
+            File("shared/src/commonMain/composeResources/files/artist_vectors.bin"),
+        )
+        val file = candidates.firstOrNull { it.isFile }
+            ?: error("artist_vectors.bin not found in ${candidates.map { it.absolutePath }}")
+        return ArtistVectorMap.parse(file.readBytes())
+    }
+
+    private fun makeTrack(
+        id: String,
+        artist: String,
+        title: String,
+        genre: String? = null,
+        year: Int? = null,
+        extraArtists: List<String> = emptyList(),
+    ): FullTrackInfo = FullTrackInfo(
+        id = id,
+        title = title,
+        artists = (listOf(artist) + extraArtists).map { FullArtistInfo(id = 0L, name = it) },
+        albums = if (genre != null || year != null) {
+            listOf(FullAlbumInfo(id = 1L, title = "Album", genre = genre, year = year))
+        } else {
+            emptyList()
+        },
+        durationMs = 210_000L,
+        available = true,
+    )
+
+    @Test
+    fun `anchor-scaled local similarity ranks closer cosine peers ahead of noisy high-sigma hubs`() {
+        val map = loadBundledMap()
+        val blankJones = map.findSlotByName("Blank & Jones")
+        val ayla = map.findSlotByName("Ayla")
+        assertTrue(blankJones >= 0 && ayla >= 0)
+
+        val bjTop = map.topKLocalNeighborsOfSlot(blankJones, k = 5, excludeConfirmedAi = true)
+            .map { map.displayName(it.slot) }
+        assertTrue("Rue Du Soleil" in bjTop, "Expected Rue Du Soleil in Blank & Jones top-5: $bjTop")
+        assertFalse("Miro" in bjTop, "Broad homonym Miro should not outrank closer peers: $bjTop")
+
+        val aylaTop = map.topKLocalNeighborsOfSlot(ayla, k = 3, excludeConfirmedAi = true)
+            .map { map.displayName(it.slot) }
+        assertEquals("Rank 1", aylaTop.first(), "Expected Rank 1 (#1 cosine) at top for Ayla, got $aylaTop")
+    }
+
+    @Test
+    fun `active anchor origin survives two skips while stale anchor origin is dropped`() {
+        val mood = OurWaveSessionMood()
+        val anchorTrack = makeTrack("1001", "Ayla", "Ayla, Pt. 2", genre = "trance", year = 1999)
+        mood.onTrackLiked(anchorTrack)
+        mood.recordActiveAnchorOrigins(setOf("anchor:2247"))
+        mood.registerBatchOrigins(
+            mapOf(
+                "2001" to "anchor:2247",
+                "2002" to "anchor:2247",
+                "3001" to "anchor:999",
+                "3002" to "anchor:999",
+            )
+        )
+
+        val s1 = mood.onTrackOutcome(makeTrack("2001", "Peer A", "A"), listenedMs = 3_000L, durationMs = 200_000L, completed = false)
+        val s2 = mood.onTrackOutcome(makeTrack("2002", "Peer B", "B"), listenedMs = 3_000L, durationMs = 200_000L, completed = false)
+        assertNull(s1.dropOriginSeedId)
+        assertNull(s2.dropOriginSeedId, "Active anchor:* origin must not be dropped after 2 skips")
+
+        val moodStale = OurWaveSessionMood()
+        moodStale.onTrackLiked(anchorTrack)
+        moodStale.recordActiveAnchorOrigins(setOf("anchor:2247"))
+        moodStale.registerBatchOrigins(mapOf("3001" to "anchor:999", "3002" to "anchor:999"))
+        moodStale.onTrackOutcome(makeTrack("3001", "Old A", "A"), listenedMs = 3_000L, durationMs = 200_000L, completed = false)
+        val stale2 = moodStale.onTrackOutcome(makeTrack("3002", "Old B", "B"), listenedMs = 3_000L, durationMs = 200_000L, completed = false)
+        assertEquals("anchor:999", stale2.dropOriginSeedId)
+    }
+
+    @Test
+    fun `neutral listen while locked does not hijack anchors and positive steps decay old genres faster`() {
+        val mood = OurWaveSessionMood()
+        mood.onTrackLiked(makeTrack("1", "Roxette", "The Look", genre = "pop", year = 1989))
+        mood.onTrackOutcome(makeTrack("2", "Ayla", "Ayla, Pt. 2", genre = "trance", year = 1999), listenedMs = 200_000L, durationMs = 200_000L, completed = true)
+        mood.onTrackOutcome(makeTrack("3", "Blank & Jones", "Mind of the Wonderful", genre = "trance", year = 2004), listenedMs = 120_000L, durationMs = 240_000L, completed = false)
+        val snap = mood.snapshot()
+        assertFalse(snap.positiveAnchors.any { it.title == "Mind of the Wonderful" })
+
+        mood.onTrackOutcome(makeTrack("4", "Rank 1", "Airwave", genre = "trance", year = 2000), listenedMs = 200_000L, durationMs = 200_000L, completed = true)
+        mood.onTrackOutcome(makeTrack("5", "ATB", "9 PM", genre = "trance", year = 1999), listenedMs = 200_000L, durationMs = 200_000L, completed = true)
+        assertFalse("pop" in mood.snapshot().lockedGenres, "Old genre should decay out quickly: ${mood.snapshot().lockedGenres}")
+    }
+
+    @Test
+    fun `graph fusion, alias dedup, cover filtering, collab mismatch and collab anchor slot alignment work`() {
+        val map = loadBundledMap()
+        val graph = ArtistSimilarityGraph(
+            mapOf(
+                "blank & jones" to mapOf(
+                    "schiller" to 0.72f,
+                    "paul van dyk" to 0.56f,
+                    "atb" to 0.42f,
+                ),
+                "roxette" to mapOf(
+                    "belinda carlisle" to 0.60f,
+                ),
+            )
+        )
+        val bjPlan = VectorCatalogPoolCollector.selectTargetArtists(
+            map = map,
+            clusters = TasteClusterSnapshot.EMPTY,
+            repulsionRing = SessionRepulsionRing(),
+            sessionMood = OurWaveSessionSnapshot(
+                phase = WaveMoodPhase.LOCKED,
+                positiveAnchors = listOf(makeTrack("b1", "Blank & Jones", "Mind of the Wonderful", year = 2004)),
+            ),
+            profile = OurWaveTasteProfile(emptyMap(), emptyMap(), emptySet()),
+            mode = OurWaveMode.PERSONAL,
+            anchorTrack = null,
+            seedTracks = emptyList(),
+            recentArtistNames = emptyList(),
+            hiddenArtists = emptySet(),
+            aiFilterMode = AiFilterMode.LABELS,
+            similarityGraph = graph,
+            random = Random(3),
+        )
+        val bjNames = bjPlan.targets.map { it.displayName }.toSet()
+        assertTrue("Schiller" in bjNames || "Paul van Dyk" in bjNames, "Expected graph peers for Blank & Jones: $bjNames")
+
+        val roxPlan = VectorCatalogPoolCollector.selectTargetArtists(
+            map = map,
+            clusters = TasteClusterSnapshot.EMPTY,
+            repulsionRing = SessionRepulsionRing(),
+            sessionMood = OurWaveSessionSnapshot(
+                phase = WaveMoodPhase.LOCKED,
+                positiveAnchors = listOf(makeTrack("r1", "Roxette", "The Look", year = 1989)),
+            ),
+            profile = OurWaveTasteProfile(emptyMap(), emptyMap(), emptySet()),
+            mode = OurWaveMode.PERSONAL,
+            anchorTrack = null,
+            seedTracks = emptyList(),
+            recentArtistNames = emptyList(),
+            hiddenArtists = emptySet(),
+            aiFilterMode = AiFilterMode.LABELS,
+            similarityGraph = graph,
+            random = Random(3),
+        )
+        val roxNames = roxPlan.targets.map { it.displayName }
+        assertTrue(roxNames.none { OurWaveRanker.isLowQualityArtistName(it) }, "Cover compilation leaked: $roxNames")
+        assertFalse("Roxette" in roxNames && "PG Roxette" in roxNames, "Expected alias dedup between Roxette & PG Roxette: $roxNames")
+
+        val enigmaSlot = map.findSlotByName("Enigma")
+        assertTrue(VectorCatalogPoolCollector.hasMismatchedCollaboration(makeTrack("c1", "Enigma", "Track", extraArtists = listOf("Metallica")), enigmaSlot, map))
+        assertFalse(VectorCatalogPoolCollector.hasMismatchedCollaboration(makeTrack("c2", "Enigma", "Track", extraArtists = listOf("Deep Forest")), enigmaSlot, map))
+
+        val atbSlot = map.findSlotByName("ATB")
+        val heatherSlot = map.findSlotByName("Heather Nova")
+        if (atbSlot >= 0 && heatherSlot >= 0 && map.familyId(atbSlot) != map.familyId(heatherSlot)) {
+            val picked = map.resolveAnchorSlotForSession(
+                artists = listOf(FullArtistInfo(0L, "ATB"), FullArtistInfo(0L, "Heather Nova")),
+                fallbackArtistName = "ATB",
+                referenceFamilies = setOf(map.familyId(heatherSlot)),
+            )
+            assertEquals(heatherSlot, picked)
+        }
+
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q1", "PPK", "Reloaded Robots (Outro)")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q2", "Moodswings", "Sleepy Head (beats intro)")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q3", "The Big 80s Guys", "Time After Time")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q4", "80's Greatest Hits", "Down Under")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q5", "Someone", "Take On Me | Female Cover | Band")))
+    }
+
+    @Test
+    fun `script comfort skips bias-absorbing updates and weightsEpoch resets stale weights preserving artist deltas`(): Unit = runBlocking {
+        val features = FloatArray(MicroAiWeightSpec.FEATURE_COUNT).apply {
+            this[MicroAiWeightSpec.IDX_SCRIPT_COMFORT] = 1.0f
+            this[MicroAiWeightSpec.IDX_COS_ACTIVE] = 0.7f
+        }
+        val res = MicroAiLearner.processOutcome(
+            localReplica = MicroAiDeviceReplica(),
+            aggregated = MicroAiCrdt.aggregate(emptyMap()),
+            event = MicroAiTrainingEvent(
+                artistKey = "ayla",
+                artistSlot = 1,
+                artistAffinityBeforePlay = 0f,
+                featuresBeforePlay = features,
+                mode = OurWaveMode.PERSONAL,
+                phaseAtStart = WaveMoodPhase.LOCKED,
+                isFocusedArtist = false,
+                endReason = PlaybackEndReason.USER_SKIP,
+                listenedMs = 4_000L,
+                durationMs = 200_000L,
+                completed = false,
+                liked = false,
+                isForeground = true,
+                seekBackCount = 0,
+                seekForwardCount = 0,
+                replayCount = 0,
+                timeContext = LocalTimeContext(month = 12, dayOfMonth = 24, isWeekend = false, dayBucket = 3),
+            ),
+            repulsionRing = SessionRepulsionRing(),
+            autoplayStreakBefore = 0,
+        )
+        assertEquals(0f, res.updatedReplica.deltaWeights[MicroAiWeightSpec.IDX_SCRIPT_COMFORT], 1e-6f)
+
+        val storage = HashMap<String, String>()
+        val oldFile = MicroAiTasteModelFile(
+            version = 1,
+            weightsEpoch = 1,
+            localDeviceId = "dev_test",
+            replicas = mapOf(
+                "dev_test" to MicroAiDeviceReplica(
+                    seq = 10L,
+                    deltaBias = -1.2f,
+                    deltaWeights = List(MicroAiWeightSpec.FEATURE_COUNT) { -0.5f },
+                    artistDeltas = mapOf("enigma" to MicroAiArtistDelta(posW = 3.5f)),
+                )
+            ),
+        )
+        val path = TasteModelStore.modelFilePath("/mem")
+        storage[path] = Json { encodeDefaults = true }.encodeToString(MicroAiTasteModelFile.serializer(), oldFile)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = TasteModelStore(
+                scope = scope,
+                getMusicStoragePath = { "/mem" },
+                readStorage = { storage[it] },
+                writeStorage = { p, content -> storage[p] = content; true },
+                debounceMs = 0L,
+            )
+            store.awaitLoaded()
+            val agg = store.snapshotAggregated()
+            assertEquals(0f, agg.bias, 1e-6f)
+            assertTrue(agg.deltaWeights.all { it == 0f })
+            assertEquals(3.5f, agg.artistTaste["enigma"]?.posW ?: 0f, 1e-5f)
+            store.close()
+        } finally {
+            scope.cancel()
+        }
+    }
+}

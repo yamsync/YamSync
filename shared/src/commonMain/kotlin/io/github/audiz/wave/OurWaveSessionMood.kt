@@ -117,6 +117,7 @@ internal class OurWaveSessionMood {
     private val trackOriginSeeds = HashMap<String, String>()
     private val seedSkipCounts = HashMap<String, Int>()
     private val rejectedSeedIds = LinkedHashSet<String>()
+    private val activeAnchorOriginKeys = HashSet<String>()
     private val triedExploreClusters = LinkedHashSet<String>()
 
     fun reset() = synchronized(lock) {
@@ -133,7 +134,14 @@ internal class OurWaveSessionMood {
         trackOriginSeeds.clear()
         seedSkipCounts.clear()
         rejectedSeedIds.clear()
+        activeAnchorOriginKeys.clear()
         triedExploreClusters.clear()
+    }
+
+    fun recordActiveAnchorOrigins(keys: Collection<String>) = synchronized(lock) {
+        if (keys.isEmpty()) return@synchronized
+        activeAnchorOriginKeys.clear()
+        activeAnchorOriginKeys.addAll(keys)
     }
 
     fun recordExploredClusters(clusters: Collection<String>, totalAvailableClusters: Int = 0) = synchronized(lock) {
@@ -165,6 +173,7 @@ internal class OurWaveSessionMood {
             _moodConfidence = 0f
             weightedAnchors.clear()
             weightedYears.clear()
+            activeAnchorOriginKeys.clear()
         }
         for (genre in avoidGenres) {
             val norm = normalizeTrackTastePart(genre)
@@ -246,12 +255,16 @@ internal class OurWaveSessionMood {
                 _generation++
                 _positiveMoodGeneration++
                 val wasLocked = currentPhaseLocked() == WaveMoodPhase.LOCKED
+                val normId = normalizeCanonicalTrackId(track.id)
                 decayAll(NEUTRAL_DECAY)
                 _consecutiveMoodSkips = 0
                 _totalSkipStreak = 0
                 skipStreakStartConfidence = 0f
                 _moodConfidence = (_moodConfidence + 0.18f).coerceAtMost(1.0f)
-                recordWeightedTrack(track, targetWeight = 0.52f, genreDelta = 0.45f, yearWeight = 0.50f)
+                // Do not let a lukewarm listen introduce a brand-new anchor or genre when already locked on another vibe.
+                if (!wasLocked || weightedAnchors.isEmpty() || (normId.isNotEmpty() && normId in weightedAnchors)) {
+                    recordWeightedTrack(track, targetWeight = 0.52f, genreDelta = 0.45f, yearWeight = 0.50f)
+                }
                 val newlyLocked = !wasLocked && currentPhaseLocked() == WaveMoodPhase.LOCKED
                 if (newlyLocked) {
                     // Leave headroom for 1 stray stale-tail skip while the LOCKED rebuild is in flight.
@@ -287,7 +300,8 @@ internal class OurWaveSessionMood {
                 }
                 val isActiveAnchorSeed = originSeed != null &&
                     wasLocked &&
-                    normalizeCanonicalTrackId(originSeed) in weightedAnchors
+                    (normalizeCanonicalTrackId(originSeed) in weightedAnchors ||
+                        originSeed in activeAnchorOriginKeys)
 
                 decayAll(anchorFactor = SKIP_DECAY, negativeFactor = COOLED_SKIP_DECAY)
                 _consecutiveMoodSkips++
@@ -329,6 +343,7 @@ internal class OurWaveSessionMood {
                     if (originSeed != null) addRejectedSeed(originSeed)
                     weightedAnchors.clear()
                     weightedYears.clear()
+                    activeAnchorOriginKeys.clear()
                     genreWeights.entries.removeAll { it.value > 0f }
                     _moodConfidence = 0f
                     _consecutiveMoodSkips = 0
@@ -370,7 +385,7 @@ internal class OurWaveSessionMood {
         // Пока фаза LOCKED, не оставляем positiveAnchors пустым после 1-2 скипов,
         // иначе движок проваливается в 5-жанровый EXPLORING прямо посреди пойманного вайба.
         val effectiveStrong = if (currentPhase == WaveMoodPhase.LOCKED && strongWeighted.isEmpty()) {
-            sortedAnchors.take(2)
+            sortedAnchors.filter { it.weight >= 0.45f }.take(2).ifEmpty { sortedAnchors.take(1) }
         } else {
             strongWeighted
         }
@@ -414,7 +429,7 @@ internal class OurWaveSessionMood {
         _generation++
         _positiveMoodGeneration++
         val wasLocked = currentPhaseLocked() == WaveMoodPhase.LOCKED
-        decayAll(STEP_DECAY)
+        decayAll(anchorFactor = STEP_DECAY, positiveGenreFactor = GENRE_STEP_DECAY)
         _consecutiveMoodSkips = 0
         _totalSkipStreak = 0
         skipStreakStartConfidence = 0f
@@ -469,7 +484,11 @@ internal class OurWaveSessionMood {
         }
     }
 
-    private fun decayAll(anchorFactor: Float, negativeFactor: Float = anchorFactor) {
+    private fun decayAll(
+        anchorFactor: Float,
+        negativeFactor: Float = anchorFactor,
+        positiveGenreFactor: Float = anchorFactor,
+    ) {
         val anchorIt = weightedAnchors.entries.iterator()
         while (anchorIt.hasNext()) {
             val entry = anchorIt.next()
@@ -481,7 +500,7 @@ internal class OurWaveSessionMood {
         val genreIt = genreWeights.entries.iterator()
         while (genreIt.hasNext()) {
             val entry = genreIt.next()
-            val factor = if (entry.value < 0f) negativeFactor else anchorFactor
+            val factor = if (entry.value < 0f) negativeFactor else positiveGenreFactor
             entry.setValue(entry.value * factor)
             if (abs(entry.value) < MIN_WEIGHT_CUTOFF) {
                 genreIt.remove()
@@ -524,6 +543,7 @@ internal class OurWaveSessionMood {
         const val LOCK_CONFIDENCE_THRESHOLD = 0.35f
         const val STRONG_VIBE_CONFIDENCE = 0.75f
         const val STEP_DECAY = 0.78f
+        const val GENRE_STEP_DECAY = 0.55f
         const val NEUTRAL_DECAY = 0.82f
         const val SKIP_DECAY = 0.65f
         const val COOLED_SKIP_DECAY = 0.94f

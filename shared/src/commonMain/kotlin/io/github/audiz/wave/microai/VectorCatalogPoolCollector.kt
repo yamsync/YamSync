@@ -9,11 +9,13 @@ import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.synchronized
 import io.github.audiz.util.AppLogger
+import io.github.audiz.wave.ArtistSimilarityGraph
 import io.github.audiz.wave.OurWaveMode
 import io.github.audiz.wave.OurWaveRanker
 import io.github.audiz.wave.OurWaveSessionSnapshot
 import io.github.audiz.wave.OurWaveTasteProfile
 import io.github.audiz.wave.WaveMoodPhase
+import io.github.audiz.wave.normalizeGraphArtist
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -114,6 +116,7 @@ internal class VectorCatalogPoolCollector(
         hasYandexAccessToken: Boolean,
         isYouTubeAvailable: suspend () -> Boolean,
         aiFilterMode: AiFilterMode,
+        similarityGraph: ArtistSimilarityGraph = ArtistSimilarityGraph.EMPTY,
         localCatalog: LocalTrackCatalog? = null,
         deadTrackIds: DeadTrackIdsStore? = null,
         random: Random = Random.Default,
@@ -131,6 +134,7 @@ internal class VectorCatalogPoolCollector(
             recentArtistNames = recentArtistNames,
             hiddenArtists = hiddenArtists,
             aiFilterMode = aiFilterMode,
+            similarityGraph = similarityGraph,
             preferYandexIds = hasYandexAccessToken,
             requireYandexId = hasYandexAccessToken && !allowYouTube,
             random = random,
@@ -236,6 +240,7 @@ internal class VectorCatalogPoolCollector(
                         val numeric = track.id.substringBefore(':')
                         val owners = ownerByNumericId[numeric] ?: continue
                         for (owner in owners) {
+                            if (hasMismatchedCollaboration(track, owner.slot, map)) continue
                             grouped.getOrPut(owner.ymArtistId) { ArrayList() }.add(track)
                         }
                     }
@@ -365,7 +370,7 @@ internal class VectorCatalogPoolCollector(
         }
 
         // Step C: Assemble diverse candidate pool preserving cluster/artist interleaving.
-        val perArtistLimit = if (mode == OurWaveMode.DISCOVER) 2 else 3
+        val perArtistLimit = 2
         val candidates = ArrayList<Pair<String, FullTrackInfo>>(plan.targets.size * perArtistLimit)
         val seenIds = HashSet<String>(excludedNormalizedIds.size + 48)
         val seenTaste = HashSet<String>(excludedTasteKeys.size + 48)
@@ -382,7 +387,12 @@ internal class VectorCatalogPoolCollector(
                 val keys = OurWaveRanker.trackTasteKeys(track)
                 if (keys.any { it in excludedTasteKeys || it in seenTaste }) return@filter false
                 if (isTrackDisliked(track) || shouldSkipTrack(track) || isRecentRepeat(track)) return@filter false
-                if (mode == OurWaveMode.DISCOVER && keys.any { it in profile.likedKeys }) return@filter false
+                val isLikedTrack = keys.any { it in profile.likedKeys }
+                if (mode == OurWaveMode.DISCOVER && isLikedTrack) return@filter false
+                if (!isLikedTrack && (OurWaveRanker.isShortNonMusicClip(track) || OurWaveRanker.isLowQualityUpload(track))) {
+                    return@filter false
+                }
+                if (!isLikedTrack && hasMismatchedCollaboration(track, target.slot, map)) return@filter false
                 true
             }
             if (usable.isEmpty()) continue
@@ -487,8 +497,56 @@ internal class VectorCatalogPoolCollector(
         private const val YANDEX_UNAVAILABLE_TTL_MS = 30 * 60_000L
         private const val YT_RATE_LIMIT_COOLDOWN_MS = 60_000L
         private const val INTER_YT_REQUEST_DELAY_MS = 180L
-        private const val DEFAULT_TARGET_ARTISTS = 9
+        private const val DEFAULT_TARGET_ARTISTS = 12
         private const val MIN_NEIGHBOR_LOCAL_SIM = 0.10f
+        private const val MIN_COLLAB_LOCAL_SIM = 0.08f
+        private const val MIN_ALIAS_DEDUP_LOCAL_SIM = 0.25f
+        private const val DIRECT_ANCHOR_SCORE = 0.34f
+        private const val GRAPH_NEIGHBOR_MIN_WEIGHT = 0.28f
+        private const val GRAPH_NEIGHBOR_STANDALONE_WEIGHT = 0.35f
+        private const val GRAPH_NEIGHBOR_BONUS_SCALE = 0.28f
+
+        internal fun hasMismatchedCollaboration(
+            track: FullTrackInfo,
+            targetSlot: Int,
+            map: ArtistVectorMap,
+        ): Boolean {
+            if (track.artists.size <= 1 || targetSlot < 0 || targetSlot >= map.artistCount) return false
+            val targetFam = map.familyId(targetSlot)
+            if (targetFam <= 0) return false
+            for (artist in track.artists) {
+                val coSlot = map.findSlot(artist)
+                if (coSlot < 0 || coSlot == targetSlot) continue
+                val coFam = map.familyId(coSlot)
+                if (coFam > 0 && coFam != targetFam &&
+                    map.localSimilarityToAnchor(coSlot, targetSlot) < MIN_COLLAB_LOCAL_SIM
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun isAliasOfSelected(
+            slot: Int,
+            canonicalName: String,
+            selectedAliases: List<Pair<Int, String>>,
+            map: ArtistVectorMap,
+        ): Boolean {
+            if (canonicalName.isEmpty()) return false
+            for ((existingSlot, existingName) in selectedAliases) {
+                if (existingName == canonicalName) return true
+                val short = if (existingName.length <= canonicalName.length) existingName else canonicalName
+                val long = if (existingName.length <= canonicalName.length) canonicalName else existingName
+                if (short.length >= 4 &&
+                    (long.startsWith("$short ") || long.endsWith(" $short")) &&
+                    map.localSimilarityToAnchor(slot, existingSlot) >= MIN_ALIAS_DEDUP_LOCAL_SIM
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
 
         internal fun artistMatchesCatalogTarget(
             track: FullTrackInfo,
@@ -521,6 +579,7 @@ internal class VectorCatalogPoolCollector(
             recentArtistNames: List<String>,
             hiddenArtists: Set<String>,
             aiFilterMode: AiFilterMode,
+            similarityGraph: ArtistSimilarityGraph = ArtistSimilarityGraph.EMPTY,
             preferYandexIds: Boolean = true,
             requireYandexId: Boolean = false,
             maxArtists: Int = DEFAULT_TARGET_ARTISTS,
@@ -544,6 +603,7 @@ internal class VectorCatalogPoolCollector(
                 if (requireYandexId && map.ymArtistId(slot) <= 0L) return true
                 val display = map.displayName(slot)
                 if (display.isBlank()) return true
+                if (!allowRecentAnchor && OurWaveRanker.isLowQualityArtistName(display)) return true
                 val matchKey = ArtistNameNormalizer.normalizeArtistMatchKey(display)
                 val tasteKey = normalizeTrackTastePart(display)
                 if (matchKey in hiddenKeys || tasteKey in cooledTaste || tasteKey in profile.highSkipArtists) {
@@ -561,7 +621,7 @@ internal class VectorCatalogPoolCollector(
                 val rep = repulsionRing.evaluate(map, TrackSlotMatch(slot), matchKey)
                 if (rep.twinHit > 0f) return true
                 for (dSlot in clusters.dislikedSlots) {
-                    if (map.localSimilarity(slot, dSlot) >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD) return true
+                    if (map.localSimilarityToAnchor(slot, dSlot) >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD) return true
                 }
                 return false
             }
@@ -589,14 +649,19 @@ internal class VectorCatalogPoolCollector(
                 val anchorSlots = LinkedHashSet<Int>()
                 val anchorFamilies = HashSet<Int>()
                 val anchorYears = ArrayList<Int>()
-                for (anc in anchors) {
-                    val resolved = map.resolveTrackSlots(anc.artists, anc.artists.firstOrNull()?.name.orEmpty())
-                        ?: continue
-                    anchorSlots.add(resolved.primarySlot)
-                    val fam = map.familyId(resolved.primarySlot)
+                val (soloAnchors, collabAnchors) = anchors.partition { it.artists.size <= 1 }
+                for (anc in soloAnchors + collabAnchors) {
+                    val slot = map.resolveAnchorSlotForSession(
+                        artists = anc.artists,
+                        fallbackArtistName = anc.artists.firstOrNull()?.name.orEmpty(),
+                        referenceFamilies = anchorFamilies,
+                    )
+                    if (slot < 0) continue
+                    anchorSlots.add(slot)
+                    val fam = map.familyId(slot)
                     if (fam > 0) anchorFamilies.add(fam)
                     val yr = anc.albums.firstOrNull()?.year?.takeIf { it in 1900..2150 }
-                        ?: map.canonicalYear(resolved.primarySlot).takeIf { it > 0 }
+                        ?: map.canonicalYear(slot).takeIf { it > 0 }
                     if (yr != null) anchorYears.add(yr)
                 }
                 if (anchorSlots.isNotEmpty()) {
@@ -604,6 +669,7 @@ internal class VectorCatalogPoolCollector(
                     data class CandidateAgg(
                         val slot: Int,
                         var bestSim: Float,
+                        var bestGraphWeight: Float,
                         var bestOrigin: String,
                         var isDirectAnchor: Boolean,
                     )
@@ -612,7 +678,7 @@ internal class VectorCatalogPoolCollector(
                         val origin = "anchor:$aSlot"
                         anchorOriginKeys.add(origin)
                         if (mode != OurWaveMode.DISCOVER && !isSlotBlocked(aSlot, allowRecentAnchor = true)) {
-                            bySlot[aSlot] = CandidateAgg(aSlot, 0.92f, origin, isDirectAnchor = true)
+                            bySlot[aSlot] = CandidateAgg(aSlot, DIRECT_ANCHOR_SCORE, 0f, origin, isDirectAnchor = true)
                         }
                         val neighbors = map.topKLocalNeighborsOfSlot(aSlot, k = 40, excludeConfirmedAi = excludeConfirmedAi)
                         for (nbr in neighbors) {
@@ -620,7 +686,45 @@ internal class VectorCatalogPoolCollector(
                             if (isSlotBlocked(nbr.slot)) continue
                             val prev = bySlot[nbr.slot]
                             if (prev == null || nbr.score > prev.bestSim) {
-                                bySlot[nbr.slot] = CandidateAgg(nbr.slot, nbr.score, origin, isDirectAnchor = false)
+                                bySlot[nbr.slot] = CandidateAgg(
+                                    slot = nbr.slot,
+                                    bestSim = nbr.score,
+                                    bestGraphWeight = prev?.bestGraphWeight ?: 0f,
+                                    bestOrigin = origin,
+                                    isDirectAnchor = false,
+                                )
+                            }
+                        }
+                        if (!similarityGraph.isEmpty()) {
+                            val anchorName = map.displayName(aSlot)
+                            val graphNeighbors = similarityGraph.topSimilarArtists(
+                                artist = anchorName,
+                                limit = 16,
+                                minWeight = GRAPH_NEIGHBOR_MIN_WEIGHT,
+                            )
+                            for (nbrName in graphNeighbors) {
+                                val gWeight = similarityGraph.directSimilarity(anchorName, nbrName)
+                                if (gWeight < GRAPH_NEIGHBOR_MIN_WEIGHT) continue
+                                val gSlot = map.findSlotByName(nbrName)
+                                if (gSlot < 0 || gSlot == aSlot || isSlotBlocked(gSlot)) continue
+                                val vecSim = map.localSimilarityToAnchor(gSlot, aSlot)
+                                val sameFam = anchorFamilies.isNotEmpty() && map.familyId(gSlot) in anchorFamilies
+                                if (vecSim < MIN_NEIGHBOR_LOCAL_SIM &&
+                                    gWeight < GRAPH_NEIGHBOR_STANDALONE_WEIGHT &&
+                                    !(sameFam && vecSim >= 0.06f)
+                                ) {
+                                    continue
+                                }
+                                val prev = bySlot[gSlot]
+                                if (prev == null) {
+                                    bySlot[gSlot] = CandidateAgg(gSlot, vecSim, gWeight, origin, isDirectAnchor = false)
+                                } else {
+                                    if (gWeight > prev.bestGraphWeight) prev.bestGraphWeight = gWeight
+                                    if (vecSim > prev.bestSim) {
+                                        prev.bestSim = vecSim
+                                        prev.bestOrigin = origin
+                                    }
+                                }
                             }
                         }
                     }
@@ -635,15 +739,23 @@ internal class VectorCatalogPoolCollector(
                                 0f
                             }
                             val ymBonus = if (preferYandexIds && map.ymArtistId(agg.slot) > 0L) 0.04f else 0f
+                            val graphBonus = agg.bestGraphWeight * GRAPH_NEIGHBOR_BONUS_SCALE
                             val matchKey = ArtistNameNormalizer.normalizeArtistMatchKey(map.displayName(agg.slot))
                             val subRep = repulsionRing.evaluate(map, TrackSlotMatch(agg.slot), matchKey).subgenreRamp
-                            val score = agg.bestSim + famBonus + eraBonus + ymBonus - subRep * 0.35f + random.nextFloat() * 0.08f
+                            val score = agg.bestSim + graphBonus + famBonus + eraBonus + ymBonus - subRep * 0.35f + random.nextFloat() * 0.06f
                             agg to score
                         }
                         .sortedByDescending { it.second }
                         .map { it.first }
-                    val targets = ranked.take(maxArtists).map { agg ->
-                        makeTarget(agg.slot, agg.bestOrigin, agg.bestSim, agg.isDirectAnchor)
+                    val targets = ArrayList<CatalogTargetArtist>(maxArtists)
+                    val selectedAliases = ArrayList<Pair<Int, String>>(maxArtists)
+                    for (agg in ranked) {
+                        if (targets.size >= maxArtists) break
+                        val display = map.displayName(agg.slot)
+                        val canon = normalizeGraphArtist(display)
+                        if (isAliasOfSelected(agg.slot, canon, selectedAliases, map)) continue
+                        selectedAliases.add(agg.slot to canon)
+                        targets.add(makeTarget(agg.slot, agg.bestOrigin, agg.bestSim, agg.isDirectAnchor))
                     }
                     return SelectedArtistsPlan(
                         targets = targets,
@@ -689,11 +801,18 @@ internal class VectorCatalogPoolCollector(
 
             val perClusterBuckets = ArrayList<List<CatalogTargetArtist>>()
             val usedSlots = HashSet<Int>()
+            val exploreSelectedAliases = ArrayList<Pair<Int, String>>(maxArtists)
             for (cluster in pickedClusters) {
                 val origin = "cluster:${cluster.index}:${cluster.medoidSlot}"
                 val bucket = ArrayList<CatalogTargetArtist>()
-                if (mode != OurWaveMode.DISCOVER && !isSlotBlocked(cluster.medoidSlot) && usedSlots.add(cluster.medoidSlot)) {
-                    bucket.add(makeTarget(cluster.medoidSlot, origin, 1.0f, isDirectAnchor = true))
+                if (mode != OurWaveMode.DISCOVER && !isSlotBlocked(cluster.medoidSlot)) {
+                    val medoidCanon = normalizeGraphArtist(map.displayName(cluster.medoidSlot))
+                    if (!isAliasOfSelected(cluster.medoidSlot, medoidCanon, exploreSelectedAliases, map) &&
+                        usedSlots.add(cluster.medoidSlot)
+                    ) {
+                        exploreSelectedAliases.add(cluster.medoidSlot to medoidCanon)
+                        bucket.add(makeTarget(cluster.medoidSlot, origin, 1.0f, isDirectAnchor = true))
+                    }
                 }
                 val neighbors = map.topKLocalNeighborsOfSlot(cluster.medoidSlot, k = 36, excludeConfirmedAi = excludeConfirmedAi)
                     .filter { nbr ->
@@ -710,7 +829,10 @@ internal class VectorCatalogPoolCollector(
                     .map { it.first }
                 for (nbr in neighbors) {
                     if (bucket.size >= 4) break
+                    val nbrCanon = normalizeGraphArtist(map.displayName(nbr.slot))
+                    if (isAliasOfSelected(nbr.slot, nbrCanon, exploreSelectedAliases, map)) continue
                     if (usedSlots.add(nbr.slot)) {
+                        exploreSelectedAliases.add(nbr.slot to nbrCanon)
                         bucket.add(makeTarget(nbr.slot, origin, nbr.score, isDirectAnchor = false))
                     }
                 }

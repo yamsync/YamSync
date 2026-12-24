@@ -339,7 +339,7 @@ class MicroAiStep21Test {
         val xmasTrack = makeTrack("1", "Wham!", "Last Christmas")
         val ruNyTrack = makeTrack("2", "Дискотека Авария", "Новогодняя")
         val normalTrack = makeTrack("3", "Enigma", "Return to Innocence")
-        assertEquals(0.40f, MicroAiTextClassifier.seasonalAdjustment(xmasTrack, decCtx), 1e-5f)
+        assertEquals(0f, MicroAiTextClassifier.seasonalAdjustment(xmasTrack, decCtx), 1e-5f)
         assertEquals(-3.00f, MicroAiTextClassifier.seasonalAdjustment(xmasTrack, julCtx), 1e-5f)
         assertEquals(-3.00f, MicroAiTextClassifier.seasonalAdjustment(ruNyTrack, julCtx), 1e-5f)
         assertEquals(0f, MicroAiTextClassifier.seasonalAdjustment(normalTrack, julCtx), 1e-5f)
@@ -536,6 +536,7 @@ class MicroAiStep21Test {
         val existingJson = """
             {
               "version": 1,
+              "weightsEpoch": 2,
               "localDeviceId": "dev_existing_pc",
               "replicas": {
                 "dev_existing_pc": {

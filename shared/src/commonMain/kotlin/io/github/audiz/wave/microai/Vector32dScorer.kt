@@ -184,14 +184,19 @@ internal class Vector32dScoringContext private constructor(
             for (y in sessionMood.lockedYears) {
                 if (y in 1900..2150) years.add(y)
             }
-            for (anchor in sessionMood.positiveAnchors) {
-                val slots = map.resolveTrackSlots(anchor.artists, anchor.artists.firstOrNull()?.name.orEmpty())
-                    ?: continue
-                posSlots.add(slots.primarySlot)
-                val fam = map.familyId(slots.primarySlot)
+            val (soloAnchors, collabAnchors) = sessionMood.positiveAnchors.partition { it.artists.size <= 1 }
+            for (anchor in soloAnchors + collabAnchors) {
+                val slot = map.resolveAnchorSlotForSession(
+                    artists = anchor.artists,
+                    fallbackArtistName = anchor.artists.firstOrNull()?.name.orEmpty(),
+                    referenceFamilies = dominantFamilies,
+                )
+                if (slot < 0) continue
+                posSlots.add(slot)
+                val fam = map.familyId(slot)
                 if (fam > 0) dominantFamilies.add(fam)
                 val yr = anchor.albums.firstOrNull()?.year?.takeIf { it in 1900..2150 }
-                    ?: map.canonicalYear(slots.primarySlot).takeIf { it > 0 }
+                    ?: map.canonicalYear(slot).takeIf { it > 0 }
                 if (yr != null) years.add(yr)
             }
 

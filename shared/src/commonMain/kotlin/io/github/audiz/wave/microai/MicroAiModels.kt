@@ -98,7 +98,7 @@ internal object MicroAiTextClassifier {
 
     fun seasonalAdjustment(track: FullTrackInfo, timeContext: LocalTimeContext): Float {
         if (!isWinterHolidayTrack(track)) return 0f
-        return if (timeContext.isWinterHolidaySeason) 0.40f else -3.00f
+        return if (timeContext.isWinterHolidaySeason) 0f else -3.00f
     }
 }
 

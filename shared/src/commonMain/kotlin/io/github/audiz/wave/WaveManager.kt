@@ -152,6 +152,7 @@ class WaveManager(
     private val batchMetaByTrackId = LinkedHashMap<String, WaveQueuedTrackMeta>()
     private var activeWaveStartSnapshot: ActiveWaveTrackStartSnapshot? = null
     private var likedDuringCurrentPlayTrackId: String? = null
+    private var lastEvaluatedOurWavePlayId: String? = null
 
     internal fun attachOurWaveTraceLogger(logger: OurWaveTraceLogger) {
         this.ourWaveTraceLogger = logger
@@ -698,6 +699,7 @@ class WaveManager(
             ourWaveSessionMood.reset()
             sessionRepulsionRing.reset()
             likedDuringCurrentPlayTrackId = null
+            lastEvaluatedOurWavePlayId = null
             if (OurWaveSeeds.isOurWaveSeeds(seeds)) {
                 switchbackController?.onNewSessionStarted()
             }
@@ -1129,6 +1131,7 @@ class WaveManager(
         sessionReinforcedTrackKeys.clear()
         ourWaveSessionMood.reset()
         sessionRepulsionRing.reset()
+        lastEvaluatedOurWavePlayId = null
         ourWaveTraceLogger?.recordSessionStart(
             mode = OurWaveSeeds.modeForSeeds(seeds),
             seeds = seeds,
@@ -1341,6 +1344,9 @@ class WaveManager(
 
     private fun recordBatchMoodFeedback(result: OurWaveBatchResult) {
         ourWaveSessionMood.registerBatchOrigins(result.trackOriginSeeds)
+        if (result.anchorOriginSeedKeys.isNotEmpty()) {
+            ourWaveSessionMood.recordActiveAnchorOrigins(result.anchorOriginSeedKeys)
+        }
         ourWaveSessionMood.recordExploredClusters(result.exploredClusterKeys, result.totalAvailableClusters)
         result.tracks.forEachIndexed { idx, track ->
             val normId = normalizeCanonicalTrackId(track.id)
@@ -1958,6 +1964,15 @@ class WaveManager(
         val snapBefore = ourWaveSessionMood.snapshot()
         val phaseBefore = snapBefore.phase
         val confBefore = snapBefore.moodConfidence
+        if (consumeStartSnapshot && trainMicroAiAndLogMl) {
+            val playId = trackPlayIds[track.id]
+            if (playId != null) {
+                if (playId == lastEvaluatedOurWavePlayId) {
+                    return SessionMoodAction()
+                }
+                lastEvaluatedOurWavePlayId = playId
+            }
+        }
         if (endReason == PlaybackEndReason.STREAM_ERROR ||
             endReason == PlaybackEndReason.STOPPED_OR_CLOSED ||
             endReason == PlaybackEndReason.FOCUS_LOSS ||

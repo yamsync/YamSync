@@ -53,19 +53,21 @@ internal data class MicroAiRankingContext(
             for (y in sessionMood.lockedYears) {
                 if (y in 1900..2150) years.add(y)
             }
-            for (anchor in effectiveAnchors) {
+            val (soloAnchors, collabAnchors) = effectiveAnchors.partition { it.artists.size <= 1 }
+            for (anchor in soloAnchors + collabAnchors) {
                 val rawAnchorArtist = anchor.artists.firstOrNull()?.name?.trim().orEmpty()
                 val normAnchorArtist = normalizeTrackTastePart(rawAnchorArtist)
                 if (normAnchorArtist.isNotEmpty() && seenAnchorNorm.add(normAnchorArtist)) {
                     anchorArtists.add(rawAnchorArtist)
                 }
                 if (map != null) {
-                    val slots = map.resolveTrackSlots(anchor.artists, rawAnchorArtist) ?: continue
-                    posSlots.add(slots.primarySlot)
-                    val fam = map.familyId(slots.primarySlot)
+                    val slot = map.resolveAnchorSlotForSession(anchor.artists, rawAnchorArtist, domFams)
+                    if (slot < 0) continue
+                    posSlots.add(slot)
+                    val fam = map.familyId(slot)
                     if (fam > 0) domFams.add(fam)
                     val yr = anchor.albums.firstOrNull()?.year?.takeIf { it in 1900..2150 }
-                        ?: map.canonicalYear(slots.primarySlot).takeIf { it > 0 }
+                        ?: map.canonicalYear(slot).takeIf { it > 0 }
                     if (yr != null) years.add(yr)
                 } else {
                     val yr = anchor.albums.firstOrNull()?.year?.takeIf { it in 1900..2150 }

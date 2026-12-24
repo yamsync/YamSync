@@ -342,18 +342,32 @@ internal class TasteModelStore(
             val raw = withContext(DispatcherIO) { readStorage(filePath) }
             if (!raw.isNullOrBlank()) {
                 val parsed = json.decodeFromString(MicroAiTasteModelFile.serializer(), raw)
+                val shouldResetWeights = parsed.weightsEpoch < MicroAiCrdt.CURRENT_WEIGHTS_EPOCH
+                val normalizedIncoming = if (shouldResetWeights) {
+                    parsed.replicas.mapValues { (_, rep) ->
+                        rep.copy(
+                            deltaBias = 0f,
+                            deltaWeights = List(MicroAiWeightSpec.FEATURE_COUNT) { 0f },
+                        )
+                    }
+                } else {
+                    parsed.replicas
+                }
                 synchronized(lock) {
                     if (localDeviceId.isBlank() && parsed.localDeviceId.isNotBlank()) {
                         localDeviceId = parsed.localDeviceId
                     }
                     val devId = ensureDeviceIdLocked()
-                    val (mergedMap, _) = MicroAiCrdt.mergeReplicas(replicas, parsed.replicas)
+                    val (mergedMap, _) = MicroAiCrdt.mergeReplicas(replicas, normalizedIncoming)
                     val nextReplicas = LinkedHashMap(mergedMap)
                     val pending = pendingBeforeLoadReplica
                     if (pending != null && pending.seq > 0L) {
                         val base = nextReplicas[devId] ?: MicroAiDeviceReplica()
                         nextReplicas[devId] = MicroAiCrdt.mergeLocalPendingIntoLoaded(base, pending)
                         pendingBeforeLoadReplica = null
+                        foldedPending = true
+                    }
+                    if (shouldResetWeights) {
                         foldedPending = true
                     }
                     replicas = nextReplicas
@@ -410,6 +424,7 @@ internal class TasteModelStore(
             if (loadedFromPath != filePath) return@synchronized null
             MicroAiTasteModelFile(
                 version = 1,
+                weightsEpoch = MicroAiCrdt.CURRENT_WEIGHTS_EPOCH,
                 localDeviceId = ensureDeviceIdLocked(),
                 replicas = LinkedHashMap(replicas),
             )

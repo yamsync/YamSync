@@ -762,8 +762,7 @@ internal object OurWaveRanker {
         } else {
             when (mode) {
                 OurWaveMode.DISCOVER -> 1
-                OurWaveMode.PERSONAL, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT ->
-                    if (sessionMood.phase == WaveMoodPhase.LOCKED) 3 else 2
+                OurWaveMode.PERSONAL, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT -> 2
                 OurWaveMode.OFFLINE -> null
             }
         }
@@ -1105,8 +1104,7 @@ internal object OurWaveRanker {
         } else {
             when (mode) {
                 OurWaveMode.DISCOVER -> 1
-                OurWaveMode.PERSONAL, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT ->
-                    if (sessionMood.phase == WaveMoodPhase.LOCKED) 3 else 2
+                OurWaveMode.PERSONAL, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT -> 2
                 OurWaveMode.OFFLINE -> null
             }
         }
@@ -1588,6 +1586,9 @@ internal object OurWaveRanker {
         )
     }
 
+    fun isLowQualityArtistName(rawName: String): Boolean =
+        LOW_QUALITY_ARTIST_REGEX.containsMatchIn(foldFancyLatin(rawName))
+
     fun isLowQualityUpload(track: FullTrackInfo): Boolean {
         val titleNorm = foldFancyLatin(track.title)
         val artistNorm = foldFancyLatin(track.artists.joinToString(" ") { it.name })
@@ -1626,11 +1627,11 @@ internal object OurWaveRanker {
     }
 
     private val LOW_QUALITY_TITLE_REGEX = Regex(
-        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|remix\s+this\s+short|youtube\s+shorts?)\b|\b(?:128|192|256|320)kbit|[\(\[]\s*lyrics?\s*[\)\]]|\blyrics?\s+video\b|#(?:shorts?|findamelody)\b""",
+        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|remix\s+this\s+short|youtube\s+shorts?)\b|\b(?:128|192|256|320)kbit|[\(\[]\s*(?:lyrics?|outro|intro|interlude|skit|beats\s+intro)\s*[\)\]]|\blyrics?\s+video\b|\b(?:outro|interlude|skit)\s*$|\|\s*(?:female\s+|male\s+|acoustic\s+)?cover\b|#(?:shorts?|findamelody)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val LOW_QUALITY_ARTIST_REGEX = Regex(
-        """\b(?:7clouds|tribute\s+band)\b""",
+        """\b(?:7clouds|tribute\s+band|greatest\s+hits|the\s+big\s+80s\s+guys|classic\s+sounds|movie\s+sounds\s+unlimited|karaoke|cover\s+band|(?:80|90)'?s\s+hits)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val PROMPT_ALLOWS_EDITS_REGEX = Regex(
@@ -1706,6 +1707,7 @@ data class OurWaveBatchResult internal constructor(
     val switchbackExp: String? = null,
     val switchbackArm: String? = null,
     val switchbackBlockId: String? = null,
+    val anchorOriginSeedKeys: Set<String> = emptySet(),
 )
 
 class OurWaveEngine internal constructor(
@@ -2055,6 +2057,7 @@ class OurWaveEngine internal constructor(
             }
         }
 
+        val onlineSimilarityGraph = artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY
         val fallbacksEnabled = isFallbackSourcesEnabled()
         val vectorMap = getArtistVectorMap()
         val youtubeAvailable = checkYouTubeAvailable()
@@ -2118,6 +2121,7 @@ class OurWaveEngine internal constructor(
                 hasYandexAccessToken = hasYandexAccessToken(),
                 isYouTubeAvailable = { youtubeAvailable },
                 aiFilterMode = getAiFilterMode(),
+                similarityGraph = onlineSimilarityGraph,
                 localCatalog = localCatalog,
                 deadTrackIds = deadTrackIdsStore,
             )
@@ -2337,8 +2341,6 @@ class OurWaveEngine internal constructor(
             addCandidate(candidate, originSeed = originSeed)
         }
 
-        val onlineSimilarityGraph = artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY
-
         if (mode == OurWaveMode.PERSONAL && radioResult.candidates.isNotEmpty()) {
             val familiarLimit = if (calibrationAnchors.isNotEmpty()) 2 else 3
             val radioArtists = radioResult.candidates
@@ -2377,15 +2379,53 @@ class OurWaveEngine internal constructor(
                     }
                 }
             }
-            val (vibeMatchedEntries, otherEntries) = eligibleLikes.partition { entry ->
-                OurWaveRanker.isVibeMatchedLike(
-                    entry = entry,
-                    radioArtists = radioArtists,
-                    anchorArtists = anchorArtistsForMix,
-                    lockedGenres = effectiveLockedGenres,
-                    lockedYears = effectiveLockedYears,
-                    similarityGraph = onlineSimilarityGraph,
-                )
+            val (vibeMatchedEntries, otherEntries) = if (
+                usingVectorCatalogPool &&
+                sessionMood.phase == WaveMoodPhase.LOCKED &&
+                vectorMap != null &&
+                sessionMood.positiveAnchors.isNotEmpty()
+            ) {
+                val domAnchorFams = HashSet<Int>()
+                val activeAnchorSlots = LinkedHashSet<Int>()
+                val (soloAnchors, collabAnchors) = sessionMood.positiveAnchors.partition { it.artists.size <= 1 }
+                for (anc in soloAnchors + collabAnchors) {
+                    val slot = vectorMap.resolveAnchorSlotForSession(
+                        artists = anc.artists,
+                        fallbackArtistName = anc.artists.firstOrNull()?.name.orEmpty(),
+                        referenceFamilies = domAnchorFams,
+                    )
+                    if (slot < 0) continue
+                    activeAnchorSlots.add(slot)
+                    val fam = vectorMap.familyId(slot)
+                    if (fam > 0) domAnchorFams.add(fam)
+                }
+                eligibleLikes.partition { entry ->
+                    val primaryArtist = normalizeTrackTastePart(entry.artist.substringBefore(","))
+                    if (primaryArtist.isNotEmpty() && primaryArtist in radioArtists) return@partition true
+                    val likeSlot = vectorMap.findSlotByName(primaryArtist)
+                    val vecMatch = likeSlot >= 0 && activeAnchorSlots.any { ancSlot ->
+                        vectorMap.localSimilarityToAnchor(likeSlot, ancSlot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD
+                    }
+                    if (vecMatch) return@partition true
+                    val likeFam = if (likeSlot >= 0) vectorMap.familyId(likeSlot) else 0
+                    val famConflict = likeFam > 0 && domAnchorFams.isNotEmpty() && likeFam !in domAnchorFams
+                    !famConflict &&
+                        !onlineSimilarityGraph.isEmpty() &&
+                        anchorArtistsForMix.any { a ->
+                            a != primaryArtist && onlineSimilarityGraph.directSimilarity(a, primaryArtist) >= 0.35f
+                        }
+                }
+            } else {
+                eligibleLikes.partition { entry ->
+                    OurWaveRanker.isVibeMatchedLike(
+                        entry = entry,
+                        radioArtists = radioArtists,
+                        anchorArtists = anchorArtistsForMix,
+                        lockedGenres = effectiveLockedGenres,
+                        lockedYears = effectiveLockedYears,
+                        similarityGraph = onlineSimilarityGraph,
+                    )
+                }
             }
             // Приоритет: давно не слышанные любимые треки (rediscovery) в текущем вайбе, затем свежие лайки.
             val rediscovery = statsView.rediscoveryTracks(now, limit = 16).filter { track ->
@@ -2776,6 +2816,7 @@ class OurWaveEngine internal constructor(
             switchbackExp = effectiveSwitchbackExp,
             switchbackArm = effectiveSwitchbackArm,
             switchbackBlockId = effectiveSwitchbackBlockId,
+            anchorOriginSeedKeys = anchorOriginSeedKeys,
         )
     }
 
@@ -2814,6 +2855,7 @@ class OurWaveEngine internal constructor(
         val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
         val vectorMap = getArtistVectorMap()
         val offlineOrigins: Map<String, String>
+        var offlineAnchorOriginKeys: Set<String> = emptySet()
         val rankedResult = if (vectorMap != null) {
             val hidden = getHiddenArtists()
             val aggTaste = tasteModelStore?.snapshotAggregated() ?: MicroAiCrdt.aggregate(emptyMap())
@@ -2834,6 +2876,7 @@ class OurWaveEngine internal constructor(
                 repulsionRing = repulsionRing,
             )
             offlineOrigins = offlinePlan.originSeedsByTrackId
+            offlineAnchorOriginKeys = offlinePlan.anchorOriginSeedKeys
             val timeCtx = LocalTimeContext.fromEpochMs(now, localTimezoneOffsetMs())
             val microAiCtx = MicroAiRankingContext.build(
                 map = vectorMap,
@@ -2931,6 +2974,7 @@ class OurWaveEngine internal constructor(
             fallbackReason = fallbackReason,
             batchId = batchId,
             traceItemsByTrackId = traceItemsByTrackId,
+            anchorOriginSeedKeys = offlineAnchorOriginKeys,
         )
     }
 
