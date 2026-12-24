@@ -108,6 +108,58 @@ internal fun deleteRegularFileWithMirror(
     return deletedMirror || deletedTarget
 }
 
+private fun writeAtomicBytesToFile(target: File, bytes: ByteArray): Boolean {
+    target.parentFile?.mkdirs()
+    val tmp = File(target.parentFile, ".${target.name}.tmp")
+    return try {
+        tmp.writeBytes(bytes)
+        tmp.renameTo(target) || (target.delete() && tmp.renameTo(target))
+    } finally {
+        if (tmp.exists()) tmp.delete()
+    }
+}
+
+internal actual fun readBinaryFile(path: String): ByteArray? {
+    if (path.isBlank()) return null
+    return try {
+        val f = resolveReadableNonMediaFile(File(path), ::mirrorNonMediaFile, ::shouldUseNonMediaMirror)
+        f?.readBytes()
+    } catch (e: Exception) {
+        AppLogger.w("MusicStorage", "Ошибка чтения бинарного файла $path: ${e.message}")
+        null
+    }
+}
+
+internal actual fun writeBinaryFileAtomic(path: String, bytes: ByteArray): Boolean {
+    if (path.isBlank()) return false
+    val target = File(path)
+    val mirror = mirrorNonMediaFile(target)
+    if (mirror != null && shouldUseNonMediaMirror(target)) {
+        return try {
+            writeAtomicBytesToFile(mirror, bytes)
+        } catch (e: Exception) {
+            AppLogger.e("MusicStorage", "Ошибка записи бинарного файла $path: ${e.message}", e)
+            false
+        }
+    }
+    return try {
+        val ok = writeAtomicBytesToFile(target, bytes)
+        if (ok && mirror != null && mirror.isFile) {
+            runCatching { mirror.delete() }
+        }
+        ok
+    } catch (e: Exception) {
+        if (mirror != null) {
+            try {
+                if (writeAtomicBytesToFile(mirror, bytes)) return true
+            } catch (_: Exception) {
+            }
+        }
+        AppLogger.e("MusicStorage", "Ошибка записи бинарного файла $path: ${e.message}", e)
+        false
+    }
+}
+
 internal actual fun writeTextFileAtomic(path: String, text: String): Boolean =
     writeTextFileAtomicWithMirror(path, text, ::mirrorNonMediaFile, ::shouldUseNonMediaMirror)
 

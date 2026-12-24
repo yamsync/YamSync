@@ -10,10 +10,12 @@ import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.ui.BackgroundPattern
 import io.github.audiz.addons.loadBundledAiBlacklist
 import io.github.audiz.wave.microai.ArtistVectorMap
+import io.github.audiz.wave.microai.DeadTrackIdsStore
+import io.github.audiz.wave.microai.MicroAiAssetLoader
 import io.github.audiz.wave.microai.MicroAiRanker
+import io.github.audiz.wave.microai.SeedCatalog
 import io.github.audiz.wave.microai.TasteModelStore
 import io.github.audiz.wave.microai.WaveSwitchbackController
-import io.github.audiz.wave.microai.loadBundledArtistVectorMap
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
 import io.github.audiz.models.toTrackInfo
@@ -1023,10 +1025,22 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getMusicStoragePath = { settingsManager.musicStoragePath },
     )
 
+    internal val deadTrackIdsStore: DeadTrackIdsStore = DeadTrackIdsStore(
+        scope = viewModelScope,
+        getMusicStoragePath = { settingsManager.musicStoragePath },
+    )
+
     internal val waveSwitchbackController: WaveSwitchbackController = WaveSwitchbackController()
+
+    private val microAiAssetLoader: MicroAiAssetLoader = MicroAiAssetLoader(
+        getMusicStoragePath = { settingsManager.musicStoragePath },
+    )
 
     @Volatile
     private var artistVectorMap: ArtistVectorMap? = null
+
+    @Volatile
+    private var seedCatalog: SeedCatalog? = null
 
     private fun shouldSkipTrackByAi(track: FullTrackInfo): Boolean {
         val isLiked: () -> Boolean = { playlistManager.isTrackLiked(track) }
@@ -1067,6 +1081,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             trackPlayStatsStore = trackPlayStatsStore,
             aiWaveCoordinator = aiWaveCoordinator,
             getArtistVectorMap = { artistVectorMap },
+            getSeedCatalog = { seedCatalog },
+            deadTrackIdsStore = deadTrackIdsStore,
             tasteModelStore = tasteModelStore,
             getSessionRepulsionRing = { waveManager.sessionRepulsionRing },
             getLikedTracksVersion = { playlistManager.likedTracksStore.currentMutationVersion },
@@ -1283,6 +1299,11 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             }
         },
         onPlaybackOutcomeDetails = { details ->
+            if (details.endReason == io.github.audiz.player.PlaybackEndReason.STREAM_ERROR) {
+                deadTrackIdsStore.markDead(details.trackId, reason = "stream_error")
+            } else if (details.isValidCompletion) {
+                deadTrackIdsStore.markAlive(details.trackId)
+            }
             val skipIgnored = details.endReason != io.github.audiz.player.PlaybackEndReason.USER_SKIP &&
                 details.endReason != io.github.audiz.player.PlaybackEndReason.NATURAL_END
             recentPlaybackHistory.recordOutcome(
@@ -1674,6 +1695,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
         aiFilterCoordinator.loadBundledBlacklist()
         tasteModelStore.preload()
+        deadTrackIdsStore.preload()
         waveManager.attachMicroAi(
             tasteModelStore = tasteModelStore,
             getArtistVectorMap = { artistVectorMap },
@@ -1687,11 +1709,18 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         )
         viewModelScope.launch {
             try {
-                artistVectorMap = loadBundledArtistVectorMap()
+                val loaded = microAiAssetLoader.loadAssets()
+                artistVectorMap = loaded.vectorMap
+                seedCatalog = loaded.seedCatalog
+                AppLogger.i(
+                    "MicroAiAssets",
+                    "Загружены 32D-карта (S=${loaded.vectorMap.artistCount}, ota=${loaded.vectorsFromOta}) " +
+                        "и seed_catalog (N=${loaded.seedCatalog?.trackCount ?: 0}, ota=${loaded.catalogFromOta})",
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                AppLogger.w("ArtistVectorMap", "Не удалось загрузить встроенную 32D-карту артистов: ${e.message}")
+                AppLogger.w("ArtistVectorMap", "Не удалось загрузить 32D-карту/каталог артистов: ${e.message}")
             }
         }
         io.github.audiz.ui.CoverImageLoader.repository = repository
@@ -2975,6 +3004,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         super.onCleared()
         artistSimilarityStore.close()
         tasteModelStore.close()
+        deadTrackIdsStore.close()
         ourWaveTraceLogger.close()
         trackPlayStatsStore.close()
         listeningDailyStore.close()

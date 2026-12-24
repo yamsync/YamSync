@@ -114,6 +114,8 @@ internal class VectorCatalogPoolCollector(
         hasYandexAccessToken: Boolean,
         isYouTubeAvailable: suspend () -> Boolean,
         aiFilterMode: AiFilterMode,
+        localCatalog: LocalTrackCatalog? = null,
+        deadTrackIds: DeadTrackIdsStore? = null,
         random: Random = Random.Default,
     ): VectorCatalogCollectionResult {
         val plan = selectTargetArtists(
@@ -256,7 +258,27 @@ internal class VectorCatalogPoolCollector(
             }
         }
 
-        // Step B: YouTube catalog fallback for unauthenticated users, YT-only artists, or region-locked Yandex artists.
+        // Step B: Local 3-layer catalog (seed_catalog.bin / personal cache) + YouTube catalog fallback.
+        val missingAfterYm = needYouTubeCheck.filter { target ->
+            (tracksBySlot[target.slot]?.size ?: 0) < MIN_USABLE_TRACKS_PER_ARTIST
+        }
+        if (missingAfterYm.isNotEmpty() && localCatalog != null) {
+            for (target in missingAfterYm) {
+                val localTracks = localCatalog.tracksForArtistSlot(
+                    artistSlot = target.slot,
+                    mode = mode,
+                    preferYandex = hasYandexAccessToken,
+                    maxTracks = TOP_TRACKS_CACHE_PER_ARTIST,
+                )
+                if (localTracks.isNotEmpty()) {
+                    val existing = tracksBySlot[target.slot].orEmpty()
+                    tracksBySlot[target.slot] = (existing + localTracks)
+                        .distinctBy { normalizeCanonicalTrackId(it.id) }
+                        .take(TOP_TRACKS_CACHE_PER_ARTIST)
+                    cacheHits++
+                }
+            }
+        }
         val missingForYt = needYouTubeCheck.filter { target ->
             (tracksBySlot[target.slot]?.size ?: 0) < MIN_USABLE_TRACKS_PER_ARTIST
         }
@@ -266,7 +288,10 @@ internal class VectorCatalogPoolCollector(
                 val cached = getCachedYouTube(target.matchKey, now)
                 if (cached != null) {
                     if (cached.isNotEmpty()) {
-                        tracksBySlot[target.slot] = cached
+                        val existing = tracksBySlot[target.slot].orEmpty()
+                        tracksBySlot[target.slot] = (existing + cached)
+                            .distinctBy { normalizeCanonicalTrackId(it.id) }
+                            .take(TOP_TRACKS_CACHE_PER_ARTIST)
                     }
                     cacheHits++
                 } else {
@@ -306,8 +331,29 @@ internal class VectorCatalogPoolCollector(
                         .take(TOP_TRACKS_CACHE_PER_ARTIST)
                     putCachedYouTube(target.matchKey, verified, now)
                     if (verified.isNotEmpty()) {
-                        tracksBySlot[target.slot] = verified
+                        val existing = tracksBySlot[target.slot].orEmpty()
+                        tracksBySlot[target.slot] = (existing + verified)
+                            .distinctBy { normalizeCanonicalTrackId(it.id) }
+                            .take(TOP_TRACKS_CACHE_PER_ARTIST)
                     }
+                }
+            }
+        }
+        // Final local catalog top-up for any Yandex-selected artist that failed network fetch.
+        if (localCatalog != null) {
+            for (target in plan.targets) {
+                if ((tracksBySlot[target.slot]?.size ?: 0) >= MIN_USABLE_TRACKS_PER_ARTIST) continue
+                val localTracks = localCatalog.tracksForArtistSlot(
+                    artistSlot = target.slot,
+                    mode = mode,
+                    preferYandex = hasYandexAccessToken,
+                    maxTracks = TOP_TRACKS_CACHE_PER_ARTIST,
+                )
+                if (localTracks.isNotEmpty()) {
+                    val existing = tracksBySlot[target.slot].orEmpty()
+                    tracksBySlot[target.slot] = (existing + localTracks)
+                        .distinctBy { normalizeCanonicalTrackId(it.id) }
+                        .take(TOP_TRACKS_CACHE_PER_ARTIST)
                 }
             }
         }
@@ -326,6 +372,7 @@ internal class VectorCatalogPoolCollector(
             val usable = rawList.filter { track ->
                 val normId = normalizeCanonicalTrackId(track.id)
                 if (normId.isBlank() || normId in excludedNormalizedIds || normId in seenIds) return@filter false
+                if (deadTrackIds?.isDead(track.id) == true) return@filter false
                 val keys = OurWaveRanker.trackTasteKeys(track)
                 if (keys.any { it in excludedTasteKeys || it in seenTaste }) return@filter false
                 if (isTrackDisliked(track) || shouldSkipTrack(track) || isRecentRepeat(track)) return@filter false

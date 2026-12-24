@@ -99,6 +99,36 @@ internal actual fun writeTextFileAtomic(path: String, text: String): Boolean {
     return NSString.create(string = text).writeToFile(path, atomically = true, encoding = NSUTF8StringEncoding, error = null)
 }
 
+internal actual fun readBinaryFile(path: String): ByteArray? {
+    if (path.isBlank()) return null
+    val data = NSData.dataWithContentsOfFile(path) ?: return null
+    val len = data.length
+    if (len == 0UL) return ByteArray(0)
+    if (len > Int.MAX_VALUE.toULong()) return null
+    val out = ByteArray(len.toInt())
+    out.usePinned { pinned ->
+        memcpy(pinned.addressOf(0), data.bytes, len)
+    }
+    return out
+}
+
+internal actual fun writeBinaryFileAtomic(path: String, bytes: ByteArray): Boolean {
+    if (path.isBlank()) return false
+    val dir = path.substringBeforeLast('/', "")
+    val fileManager = NSFileManager.defaultManager
+    if (dir.isNotEmpty() && !fileManager.fileExistsAtPath(dir)) {
+        fileManager.createDirectoryAtPath(dir, withIntermediateDirectories = true, attributes = null, error = null)
+    }
+    val nsData = if (bytes.isEmpty()) {
+        NSData()
+    } else {
+        bytes.usePinned { pinned ->
+            NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
+        }
+    }
+    return nsData.writeToFile(path, atomically = true)
+}
+
 internal actual fun fileLastModifiedMs(path: String): Long? {
     val attrs = NSFileManager.defaultManager.attributesOfItemAtPath(path, error = null) ?: return null
     if (attrs[NSFileType] != NSFileTypeRegular) return null

@@ -29,12 +29,16 @@ import io.github.audiz.wave.ai.AiWaveCoordinator
 import io.github.audiz.wave.ai.AiWaveSessionContext
 import io.github.audiz.wave.microai.ArtistCatalogGateway
 import io.github.audiz.wave.microai.ArtistVectorMap
+import io.github.audiz.wave.microai.DeadTrackIdsStore
 import io.github.audiz.wave.microai.LocalTimeContext
+import io.github.audiz.wave.microai.LocalTrackCatalog
 import io.github.audiz.wave.microai.MicroAiCrdt
 import io.github.audiz.wave.microai.MicroAiRanker
 import io.github.audiz.wave.microai.MicroAiRankingContext
 import io.github.audiz.wave.microai.MicroAiWeightSpec
+import io.github.audiz.wave.microai.OfflineWaveEngine32d
 import io.github.audiz.wave.microai.RepositoryArtistCatalogGateway
+import io.github.audiz.wave.microai.SeedCatalog
 import io.github.audiz.wave.microai.SessionRepulsionRing
 import io.github.audiz.wave.microai.TasteModelStore
 import io.github.audiz.wave.microai.TeamDraftInterleaver
@@ -1087,6 +1091,7 @@ internal object OurWaveRanker {
         nowMs: Long = 0L,
         explorationEpsilon: Float = 0f,
         experimentLabel: String? = EXPERIMENT_MICROAI_V1,
+        minArtistSpacingOverride: Int? = null,
         random: Random = Random.Default,
     ): RankedWaveResult {
         if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
@@ -1105,7 +1110,7 @@ internal object OurWaveRanker {
                 OurWaveMode.OFFLINE -> null
             }
         }
-        val minArtistSpacing = when (mode) {
+        val minArtistSpacing = minArtistSpacingOverride ?: when (mode) {
             OurWaveMode.DISCOVER -> 10
             OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT -> 6
         }
@@ -1721,6 +1726,8 @@ class OurWaveEngine internal constructor(
     private val trackPlayStatsStore: TrackPlayStatsStore? = null,
     private val aiWaveCoordinator: AiWaveCoordinator? = null,
     private val getArtistVectorMap: () -> ArtistVectorMap? = { null },
+    private val getSeedCatalog: () -> SeedCatalog? = { null },
+    private val deadTrackIdsStore: DeadTrackIdsStore? = null,
     private val tasteModelStore: TasteModelStore? = null,
     private val getSessionRepulsionRing: () -> SessionRepulsionRing? = { null },
     private val getLikedTracksVersion: () -> Long = { -1L },
@@ -2078,6 +2085,14 @@ class OurWaveEngine internal constructor(
             ) ?: MicroAiCrdt.rebuildClusters(vectorMap, aggTaste, likes, hidden, now)
             val repulsionRing = getSessionRepulsionRing() ?: SessionRepulsionRing()
             val recentNamesForSelect = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
+            val localCatalog = LocalTrackCatalog(
+                map = vectorMap,
+                seedCatalog = getSeedCatalog(),
+                downloadedTracks = downloaded,
+                likes = likes,
+                trackStats = statsView,
+                deadTrackIds = deadTrackIdsStore,
+            )
             val vecResult = vectorCatalogCollector.collect(
                 map = vectorMap,
                 clusters = clusters,
@@ -2097,6 +2112,8 @@ class OurWaveEngine internal constructor(
                 hasYandexAccessToken = hasYandexAccessToken(),
                 isYouTubeAvailable = checkYouTubeAvailable,
                 aiFilterMode = getAiFilterMode(),
+                localCatalog = localCatalog,
+                deadTrackIds = deadTrackIdsStore,
             )
             if (vecResult.candidates.size >= MIN_VECTOR_CATALOG_CANDIDATES) {
                 usingVectorCatalogPool = true
@@ -2791,21 +2808,76 @@ class OurWaveEngine internal constructor(
         val statsView = trackPlayStatsStore?.snapshot() ?: TrackPlayStatsView.EMPTY
         val filtered = filterCandidates(enrichedDownloaded, excludedNormalized, excludedTasteKeys)
         val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
-        val rankedResult = OurWaveRanker.rankAndDiversifyDetailed(
-            candidates = filtered,
-            profile = profile,
-            mode = OurWaveMode.OFFLINE,
-            limit = batchSize,
-            recentArtistNames = recentArtists,
-            sessionMood = sessionMood,
-            similarityGraph = combinedGraph,
-            lastPlayedAtByTasteKey = lastPlayedAt,
-            trackStats = statsView,
-            nowMs = now,
-            explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
-            artistVectorMap = getArtistVectorMap(),
-            experimentMode = rankerExperimentMode(),
-        )
+        val vectorMap = getArtistVectorMap()
+        val offlineOrigins: Map<String, String>
+        val rankedResult = if (vectorMap != null) {
+            val hidden = getHiddenArtists()
+            val aggTaste = tasteModelStore?.snapshotAggregated() ?: MicroAiCrdt.aggregate(emptyMap())
+            val baseClusters = tasteModelStore?.clustersFor(
+                map = vectorMap,
+                likesVersion = getLikedTracksVersion(),
+                getLikes = { likes },
+                hiddenVersion = getHiddenArtistsVersion(),
+                getHiddenArtists = { hidden },
+            ) ?: MicroAiCrdt.rebuildClusters(vectorMap, aggTaste, likes, hidden, now)
+            val repulsionRing = getSessionRepulsionRing() ?: SessionRepulsionRing()
+            val offlinePlan = OfflineWaveEngine32d.buildOfflinePlan(
+                eligibleTracks = filtered,
+                localPlaylists = getLocalPlaylists(),
+                map = vectorMap,
+                clusters = baseClusters,
+                sessionMood = sessionMood,
+                repulsionRing = repulsionRing,
+            )
+            offlineOrigins = offlinePlan.originSeedsByTrackId
+            val timeCtx = LocalTimeContext.fromEpochMs(now, localTimezoneOffsetMs())
+            val microAiCtx = MicroAiRankingContext.build(
+                map = vectorMap,
+                aggregated = aggTaste,
+                clusters = offlinePlan.effectiveClusters,
+                sessionMood = sessionMood,
+                repulsionRing = repulsionRing,
+                similarityGraph = combinedGraph,
+                mode = OurWaveMode.OFFLINE,
+                focusedArtist = null,
+                recentArtistNames = recentArtists,
+                timeContext = timeCtx,
+            )
+            OurWaveRanker.rankAndDiversifyWithMicroAi(
+                candidates = offlinePlan.candidates,
+                profile = profile,
+                rankingContext = microAiCtx,
+                mode = OurWaveMode.OFFLINE,
+                limit = batchSize,
+                recentArtistNames = recentArtists,
+                sessionMood = sessionMood,
+                originSeedsByTrackId = offlinePlan.originSeedsByTrackId,
+                anchorOriginSeedKeys = offlinePlan.anchorOriginSeedKeys,
+                lastPlayedAtByTasteKey = lastPlayedAt,
+                trackStats = statsView,
+                nowMs = now,
+                explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+                experimentLabel = "microai_offline_32d",
+                minArtistSpacingOverride = offlinePlan.dynamicMinArtistSpacing,
+            )
+        } else {
+            offlineOrigins = emptyMap()
+            OurWaveRanker.rankAndDiversifyDetailed(
+                candidates = filtered,
+                profile = profile,
+                mode = OurWaveMode.OFFLINE,
+                limit = batchSize,
+                recentArtistNames = recentArtists,
+                sessionMood = sessionMood,
+                similarityGraph = combinedGraph,
+                lastPlayedAtByTasteKey = lastPlayedAt,
+                trackStats = statsView,
+                nowMs = now,
+                explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+                artistVectorMap = null,
+                experimentMode = rankerExperimentMode(),
+            )
+        }
         val batchId = newBatchId(now)
         val roundedMoodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f
         traceLogger?.recordBatch(
@@ -2849,6 +2921,7 @@ class OurWaveEngine internal constructor(
         }
         return OurWaveBatchResult(
             tracks = rankedResult.tracks,
+            trackOriginSeeds = offlineOrigins,
             effectiveSource = WaveEngineSource.OUR_OFFLINE,
             isFallback = isFallback,
             fallbackReason = fallbackReason,
@@ -3416,6 +3489,7 @@ class OurWaveEngine internal constructor(
         for (track in candidates) {
             val normId = normalizeCanonicalTrackId(track.id)
             if (normId.isBlank() || normId in excludedNormalizedIds) continue
+            if (deadTrackIdsStore?.isDead(track.id) == true) continue
             val keys = OurWaveRanker.trackTasteKeys(track)
             if (keys.any { it in excludedTasteKeys }) continue
             if (isTrackDisliked(track) || shouldSkipTrack(track) || isRecentRepeat(track)) continue

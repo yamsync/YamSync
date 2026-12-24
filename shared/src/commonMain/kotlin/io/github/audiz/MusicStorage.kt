@@ -56,6 +56,10 @@ expect fun scanDownloadedTrackPaths(basePath: String): List<String>
 /** Записать текст в файл атомарно (через временный файл), создав родительские папки. */
 internal expect fun writeTextFileAtomic(path: String, text: String): Boolean
 
+internal expect fun readBinaryFile(path: String): ByteArray?
+
+internal expect fun writeBinaryFileAtomic(path: String, bytes: ByteArray): Boolean
+
 /** Дописать строку в конец файла с ротацией по размеру (для append-only логов). */
 internal expect fun appendTextFileWithRotation(
     path: String,
