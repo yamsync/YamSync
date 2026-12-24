@@ -12,6 +12,7 @@ import io.github.audiz.addons.loadBundledAiBlacklist
 import io.github.audiz.wave.microai.ArtistVectorMap
 import io.github.audiz.wave.microai.MicroAiRanker
 import io.github.audiz.wave.microai.TasteModelStore
+import io.github.audiz.wave.microai.WaveSwitchbackController
 import io.github.audiz.wave.microai.loadBundledArtistVectorMap
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
@@ -1022,6 +1023,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getMusicStoragePath = { settingsManager.musicStoragePath },
     )
 
+    internal val waveSwitchbackController: WaveSwitchbackController = WaveSwitchbackController()
+
     @Volatile
     private var artistVectorMap: ArtistVectorMap? = null
 
@@ -1064,6 +1067,14 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             trackPlayStatsStore = trackPlayStatsStore,
             aiWaveCoordinator = aiWaveCoordinator,
             getArtistVectorMap = { artistVectorMap },
+            tasteModelStore = tasteModelStore,
+            getSessionRepulsionRing = { waveManager.sessionRepulsionRing },
+            getLikedTracksVersion = { playlistManager.likedTracksStore.currentMutationVersion },
+            getHiddenArtistsVersion = { playlistManager.hiddenRecommendationsStore.revision },
+            getHiddenArtists = { playlistManager.hiddenRecommendationsStore.allHiddenArtists().mapTo(HashSet()) { it.name } },
+            getAiFilterMode = { aiFilterCoordinator.aiFilterMode },
+            hasYandexAccessToken = { settingsManager.currentAccessToken.isNotBlank() },
+            switchbackController = waveSwitchbackController,
         )
     }
 
@@ -1672,6 +1683,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             getHiddenArtists = { playlistManager.hiddenRecommendationsStore.allHiddenArtists().mapTo(HashSet()) { it.name } },
             getSimilarityGraph = { artistSimilarityStore.snapshotGraph() },
             isTrackLiked = { track -> playlistManager.isTrackLiked(track) },
+            switchbackController = waveSwitchbackController,
         )
         viewModelScope.launch {
             try {

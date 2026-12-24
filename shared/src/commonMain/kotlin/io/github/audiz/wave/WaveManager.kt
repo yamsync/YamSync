@@ -87,9 +87,10 @@ class WaveManager(
 ) : WavePlaybackBridge {
     private val ourWaveEngine: OurWaveEngine? by lazy { ourWaveEngineProvider?.invoke() }
     private val ourWaveSessionMood = OurWaveSessionMood()
-    private val sessionRepulsionRing = SessionRepulsionRing()
+    internal val sessionRepulsionRing = SessionRepulsionRing()
     private var ourWaveTraceLogger: OurWaveTraceLogger? = null
     private var microAiTasteModelStore: TasteModelStore? = null
+    private var switchbackController: io.github.audiz.wave.microai.WaveSwitchbackController? = null
     private var getArtistVectorMap: () -> ArtistVectorMap? = { null }
     private var getLikedTracksVersion: () -> Long = { -1L }
     private var getLikedTracksSnapshot: () -> List<LikedTrackEntry> = { emptyList() }
@@ -114,6 +115,9 @@ class WaveManager(
         val batchId: String?,
         val batchPos: Int,
         val traceItem: WaveScoreTraceItem?,
+        val switchbackExp: String? = null,
+        val switchbackArm: String? = null,
+        val switchbackBlockId: String? = null,
     )
 
     private data class ActiveWaveTrackStartSnapshot(
@@ -130,6 +134,9 @@ class WaveManager(
         val isSoftLikedBeforePlay: Boolean,
         val sessionArtistCooldownBeforePlay: Boolean,
         val scoreBreakdown: WaveScoreTraceItem?,
+        val switchbackExp: String? = null,
+        val switchbackArm: String? = null,
+        val switchbackBlockId: String? = null,
         val microAiLogit: Float? = null,
         val microAiFeatures: FloatArray? = null,
         val microAiMode: OurWaveMode = OurWaveMode.PERSONAL,
@@ -159,6 +166,7 @@ class WaveManager(
         getHiddenArtists: () -> Set<String>,
         getSimilarityGraph: () -> ArtistSimilarityGraph,
         isTrackLiked: (FullTrackInfo) -> Boolean = { true },
+        switchbackController: io.github.audiz.wave.microai.WaveSwitchbackController? = null,
     ) {
         this.microAiTasteModelStore = tasteModelStore
         this.getArtistVectorMap = getArtistVectorMap
@@ -168,6 +176,7 @@ class WaveManager(
         this.getHiddenArtistsSnapshot = getHiddenArtists
         this.getSimilarityGraphSnapshot = getSimilarityGraph
         this.isTrackCurrentlyLiked = isTrackLiked
+        this.switchbackController = switchbackController
     }
 
     internal fun attachAiWaveCoordinator(provider: () -> AiWaveCoordinator) {
@@ -623,7 +632,8 @@ class WaveManager(
         if (mode == OurWaveMode.OFFLINE) return
         val current = currentWaveTrack ?: return
         val hasNextRecommended = recommendedIndex(waveCurrentIndex + 1, current.id) != null
-        val needsYouTubeRecovery = isWaveFallback || effectiveWaveSource != WaveEngineSource.OUR_YOUTUBE
+        val needsYouTubeRecovery = isWaveFallback ||
+            (effectiveWaveSource != WaveEngineSource.OUR_YOUTUBE && effectiveWaveSource != WaveEngineSource.OUR_MICROAI)
         if (!needsYouTubeRecovery && hasNextRecommended) return
         val now = currentTimeMillis()
         if (lastProxyRecoveryAtMs > 0L && now - lastProxyRecoveryAtMs < PROXY_RECOVERY_DEBOUNCE_MS) return
@@ -688,6 +698,9 @@ class WaveManager(
             ourWaveSessionMood.reset()
             sessionRepulsionRing.reset()
             likedDuringCurrentPlayTrackId = null
+            if (OurWaveSeeds.isOurWaveSeeds(seeds)) {
+                switchbackController?.onNewSessionStarted()
+            }
         }
         val selected = restoredTrack?.let { saved ->
             tracks.firstOrNull { it.id == saved.id && it.durationMs > 0L }
@@ -1235,7 +1248,7 @@ class WaveManager(
         remainingYouTubeTracks: Int,
     ): Boolean = newBatchIsFallback &&
         !currentlyOnFallback &&
-        currentSource == WaveEngineSource.OUR_YOUTUBE &&
+        (currentSource == WaveEngineSource.OUR_YOUTUBE || currentSource == WaveEngineSource.OUR_MICROAI) &&
         effectiveSkipStreak < 3 &&
         remainingYouTubeTracks >= 2
 
@@ -1336,6 +1349,9 @@ class WaveManager(
                     batchId = result.batchId,
                     batchPos = idx,
                     traceItem = result.traceItemsByTrackId[normId],
+                    switchbackExp = result.switchbackExp,
+                    switchbackArm = result.switchbackArm,
+                    switchbackBlockId = result.switchbackBlockId,
                 )
             }
         }
@@ -1422,10 +1438,13 @@ class WaveManager(
             val originSeed = ourWaveSessionMood.originSeedFor(current.id)
             val isAnchorOrigin = snap.phase == WaveMoodPhase.LOCKED &&
                 originSeed != null &&
-                snap.positiveAnchors.any { anchor ->
+                (snap.positiveAnchors.any { anchor ->
                     val ancNorm = normalizeCanonicalTrackId(anchor.id)
                     ancNorm.isNotEmpty() && ancNorm == originSeed
-                }
+                } || (originSeed.startsWith("anchor:") && vectorMap != null && snap.positiveAnchors.any { anchor ->
+                    val slot = vectorMap.resolveTrackSlots(anchor.artists, anchor.artists.firstOrNull()?.name.orEmpty())?.primarySlot
+                    slot != null && originSeed == "anchor:$slot"
+                }))
             MicroAiRanker.scoreCandidate(
                 track = current,
                 context = rankingCtx,
@@ -1452,6 +1471,9 @@ class WaveManager(
             isSoftLikedBeforePlay = isSoftLikedBeforePlay,
             sessionArtistCooldownBeforePlay = cooledByRecentWindow,
             scoreBreakdown = meta?.traceItem,
+            switchbackExp = meta?.switchbackExp,
+            switchbackArm = meta?.switchbackArm,
+            switchbackBlockId = meta?.switchbackBlockId,
             microAiLogit = microAiBreakdown?.logit,
             microAiFeatures = microAiBreakdown?.features,
             microAiMode = mode,
@@ -2046,6 +2068,8 @@ class WaveManager(
             if (learnRes?.enteredRepulsionRing == true) {
                 pruneVectorTwinsFromTail(artistSlot, artistKey)
             }
+            val sbArm = startSnap?.switchbackArm ?: batchMetaByTrackId[normalizeCanonicalTrackId(track.id)]?.switchbackArm
+            switchbackController?.onEvaluatedOutcome(sbArm)
         }
         recordOurWaveOutcomeTrace(
             track = track,
@@ -2098,6 +2122,9 @@ class WaveManager(
         val effectivePropensity = startSnap?.propensity ?: fallbackMeta?.traceItem?.propensity ?: 1f
         val effectiveExplored = startSnap?.explored ?: fallbackMeta?.traceItem?.explored ?: false
         val effectiveBreakdown = startSnap?.scoreBreakdown ?: fallbackMeta?.traceItem
+        val effectiveSbExp = startSnap?.switchbackExp ?: fallbackMeta?.switchbackExp
+        val effectiveSbArm = startSnap?.switchbackArm ?: fallbackMeta?.switchbackArm
+        val effectiveSbBlock = startSnap?.switchbackBlockId ?: fallbackMeta?.switchbackBlockId
         val snap = ourWaveSessionMood.snapshot()
         val now = currentTimeMillis()
         val actionName = when {
@@ -2135,6 +2162,9 @@ class WaveManager(
                 action = actionName,
                 reason = action.reason,
                 tdiTeam = effectiveBreakdown?.tdiTeam,
+                switchbackExp = effectiveSbExp,
+                switchbackArm = effectiveSbArm,
+                switchbackBlockId = effectiveSbBlock,
                 cooledArtists = snap.cooledArtists.toList(),
             )
         )
@@ -2177,6 +2207,9 @@ class WaveManager(
                 tdiTeam = effectiveBreakdown?.tdiTeam,
                 tdiRankA = effectiveBreakdown?.tdiRankA ?: -1,
                 tdiRankB = effectiveBreakdown?.tdiRankB ?: -1,
+                switchbackExp = effectiveSbExp,
+                switchbackArm = effectiveSbArm,
+                switchbackBlockId = effectiveSbBlock,
                 scoreBreakdown = effectiveBreakdown,
                 microAiLogit = roundedLogit,
                 microAiFeatures = roundedFeatures,

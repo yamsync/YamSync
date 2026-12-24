@@ -15,6 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
@@ -28,6 +30,7 @@ internal class TasteModelStore(
     private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
 ) {
     private val lock = Any()
+    private val ioMutex = Mutex()
     private val loadedSignal = CompletableDeferred<Unit>()
     private val pendingSaves = Channel<Unit>(Channel.CONFLATED)
 
@@ -317,7 +320,11 @@ internal class TasteModelStore(
         }
     }
 
-    private suspend fun loadIfNeeded() {
+    private suspend fun loadIfNeeded() = ioMutex.withLock {
+        loadIfNeededHoldingIoMutex()
+    }
+
+    private suspend fun loadIfNeededHoldingIoMutex() {
         val basePath = getMusicStoragePath().trim()
         if (basePath.isBlank()) {
             loadedSignal.complete(Unit)
@@ -393,17 +400,20 @@ internal class TasteModelStore(
         }
     }
 
-    private suspend fun saveNow() {
+    private suspend fun saveNow() = ioMutex.withLock {
         val basePath = getMusicStoragePath().trim()
-        if (basePath.isBlank()) return
+        if (basePath.isBlank()) return@withLock
+        // Always ensure existing file on this path is loaded & folded before overwriting it.
+        loadIfNeededHoldingIoMutex()
         val filePath = modelFilePath(basePath)
         val payload = synchronized(lock) {
+            if (loadedFromPath != filePath) return@synchronized null
             MicroAiTasteModelFile(
                 version = 1,
                 localDeviceId = ensureDeviceIdLocked(),
                 replicas = LinkedHashMap(replicas),
             )
-        }
+        } ?: return@withLock
         try {
             val encoded = json.encodeToString(MicroAiTasteModelFile.serializer(), payload)
             withContext(DispatcherIO) { writeStorage(filePath, encoded) }

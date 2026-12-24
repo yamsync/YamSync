@@ -1,9 +1,11 @@
 package io.github.audiz.wave
 
 import io.github.audiz.DispatcherIO
+import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.generateRandomSessionToken
+import io.github.audiz.localTimezoneOffsetMs
 import io.github.audiz.external.extractSoundCloudTrackId
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
@@ -25,11 +27,23 @@ import io.github.audiz.util.AppLogger
 import io.github.audiz.wave.ai.AiTimelineEntry
 import io.github.audiz.wave.ai.AiWaveCoordinator
 import io.github.audiz.wave.ai.AiWaveSessionContext
+import io.github.audiz.wave.microai.ArtistCatalogGateway
 import io.github.audiz.wave.microai.ArtistVectorMap
+import io.github.audiz.wave.microai.LocalTimeContext
+import io.github.audiz.wave.microai.MicroAiCrdt
+import io.github.audiz.wave.microai.MicroAiRanker
+import io.github.audiz.wave.microai.MicroAiRankingContext
+import io.github.audiz.wave.microai.MicroAiWeightSpec
+import io.github.audiz.wave.microai.RepositoryArtistCatalogGateway
+import io.github.audiz.wave.microai.SessionRepulsionRing
+import io.github.audiz.wave.microai.TasteModelStore
 import io.github.audiz.wave.microai.TeamDraftInterleaver
 import io.github.audiz.wave.microai.Vector32dBreakdown
 import io.github.audiz.wave.microai.Vector32dScoringContext
+import io.github.audiz.wave.microai.VectorCatalogPoolCollector
+import io.github.audiz.wave.microai.WavePoolArm
 import io.github.audiz.wave.microai.WaveRankerExperimentMode
+import io.github.audiz.wave.microai.WaveSwitchbackController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -1056,6 +1070,175 @@ internal object OurWaveRanker {
         )
     }
 
+    internal fun rankAndDiversifyWithMicroAi(
+        candidates: List<FullTrackInfo>,
+        profile: OurWaveTasteProfile,
+        rankingContext: MicroAiRankingContext,
+        mode: OurWaveMode,
+        limit: Int,
+        recentArtistNames: List<String>,
+        sessionMood: OurWaveSessionSnapshot,
+        originSeedsByTrackId: Map<String, String> = emptyMap(),
+        anchorOriginSeedKeys: Set<String> = emptySet(),
+        startsAfterFamiliar: Boolean = false,
+        lastPlayedAtByTasteKey: Map<String, Long> = emptyMap(),
+        trackStats: TrackPlayStatsView = TrackPlayStatsView.EMPTY,
+        focusedArtist: String? = null,
+        nowMs: Long = 0L,
+        explorationEpsilon: Float = 0f,
+        experimentLabel: String? = EXPERIMENT_MICROAI_V1,
+        random: Random = Random.Default,
+    ): RankedWaveResult {
+        if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
+        val safeEpsilon = explorationEpsilon.coerceIn(0f, 0.5f)
+        val maxPerArtistInBatch = when (mode) {
+            OurWaveMode.DISCOVER -> 1
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT -> 2
+        }
+        val hardMaxPerArtist: Int? = if (focusedArtist != null || mode == OurWaveMode.OFFLINE) {
+            null
+        } else {
+            when (mode) {
+                OurWaveMode.DISCOVER -> 1
+                OurWaveMode.PERSONAL, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT ->
+                    if (sessionMood.phase == WaveMoodPhase.LOCKED) 3 else 2
+                OurWaveMode.OFFLINE -> null
+            }
+        }
+        val minArtistSpacing = when (mode) {
+            OurWaveMode.DISCOVER -> 10
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT -> 6
+        }
+        val knownBatchArtists = HashSet<String>(candidates.size + recentArtistNames.size).apply {
+            for (c in candidates) {
+                normalizeTrackTastePart(c.artists.firstOrNull()?.name.orEmpty()).takeIf { it.isNotEmpty() }?.let(::add)
+            }
+            for (name in recentArtistNames) {
+                normalizeTrackTastePart(name).takeIf { it.isNotEmpty() }?.let(::add)
+            }
+        }
+        val effectiveCandidates = if (focusedArtist == null && sessionMood.cooledArtists.isNotEmpty()) {
+            val nonCooled = candidates.filter { track ->
+                val artist = effectiveArtistKey(track, knownBatchArtists)
+                artist.isEmpty() || artist !in sessionMood.cooledArtists
+            }
+            if (nonCooled.size >= 4) nonCooled else candidates
+        } else {
+            candidates
+        }
+
+        val scored = effectiveCandidates.map { track ->
+            val primaryArtist = effectiveArtistKey(track, knownBatchArtists)
+            val rawArtistScore = profile.artistWeights[primaryArtist] ?: 0f
+            val normTrackId = normalizeCanonicalTrackId(track.id)
+            val originSeed = originSeedsByTrackId[normTrackId]
+            val isAnchorOrigin = sessionMood.phase == WaveMoodPhase.LOCKED &&
+                originSeed != null &&
+                originSeed in anchorOriginSeedKeys
+            val tasteKeys = trackTasteKeys(track)
+            val isLiked = tasteKeys.any { it in profile.likedKeys }
+            val isSoftLiked = !isLiked && tasteKeys.any { it in profile.softLikedKeys }
+            val freshnessAdjustment = when {
+                nowMs > 0L && !trackStats.isEmpty() ->
+                    trackStats.freshnessAdjustment(tasteKeys, nowMs, isOffline = mode == OurWaveMode.OFFLINE)
+                mode == OurWaveMode.OFFLINE && nowMs > 0L && lastPlayedAtByTasteKey.isNotEmpty() ->
+                    computeOfflineFreshness(tasteKeys, lastPlayedAtByTasteKey, nowMs)
+                else -> 0f
+            }
+            val breakdown = MicroAiRanker.scoreCandidate(
+                track = track,
+                context = rankingContext,
+                rawArtistWeight = rawArtistScore,
+                freshnessAdjustment = freshnessAdjustment,
+                isAnchorOrigin = isAnchorOrigin,
+                isLiked = isLiked,
+                isSoftLiked = isSoftLiked,
+            )
+            val jitter = random.nextFloat() * 0.45f
+            val c = breakdown.contributions
+            val vecPos = c[MicroAiWeightSpec.IDX_COS_ACTIVE] + c[MicroAiWeightSpec.IDX_BEST_CLUSTER_SIM]
+            val vecRep = c[MicroAiWeightSpec.IDX_REPULSION_TWIN] + c[MicroAiWeightSpec.IDX_REPULSION_SUBGENRE]
+            val vecMeta = c[MicroAiWeightSpec.IDX_ERA_PROXIMITY] +
+                c[MicroAiWeightSpec.IDX_SCRIPT_COMFORT] +
+                c[MicroAiWeightSpec.IDX_TIME_OF_DAY_AFFINITY] +
+                breakdown.seasonalAdj
+            RankedCandidate(
+                track = track,
+                primaryArtist = primaryArtist,
+                originSeed = originSeed,
+                isFamiliar = isLiked,
+                baseScore = breakdown.logit,
+                vecScore = breakdown.logit + jitter,
+                artistW = c[MicroAiWeightSpec.IDX_ARTIST_AFFINITY],
+                genreW = c[MicroAiWeightSpec.IDX_FAMILY_MATCH],
+                moodW = c[MicroAiWeightSpec.IDX_ANCHOR_ORIGIN],
+                graphPos = c[MicroAiWeightSpec.IDX_DIRECT_GRAPH_POS],
+                graphCool = c[MicroAiWeightSpec.IDX_DISLIKE_SIM],
+                modeW = c[MicroAiWeightSpec.IDX_IS_FAMILIAR_LIKE],
+                freshW = c[MicroAiWeightSpec.IDX_TRACK_FRESHNESS],
+                cooldownW = c[MicroAiWeightSpec.IDX_SESSION_COOLDOWN],
+                vecW = breakdown.logit,
+                vecPos = vecPos,
+                vecRep = vecRep,
+                vecMeta = vecMeta,
+                jitter = jitter,
+            )
+        }
+
+        val interleaveClusters = sessionMood.phase == WaveMoodPhase.EXPLORING && originSeedsByTrackId.isNotEmpty()
+        val canExplore = safeEpsilon > 0f && focusedArtist == null
+        val picks = selectDiversified(
+            candidates = scored,
+            useVectorScore = true,
+            limit = limit,
+            mode = mode,
+            focusedArtist = focusedArtist,
+            maxPerArtistInBatch = maxPerArtistInBatch,
+            hardMaxPerArtist = hardMaxPerArtist,
+            minArtistSpacing = minArtistSpacing,
+            recentArtistNames = recentArtistNames,
+            startsAfterFamiliar = startsAfterFamiliar,
+            interleaveClusters = interleaveClusters,
+            canExplore = canExplore,
+            safeEpsilon = safeEpsilon,
+            random = random,
+        )
+
+        val selected = ArrayList<FullTrackInfo>(picks.size)
+        val traceItems = ArrayList<WaveScoreTraceItem>(picks.size)
+        val pickedMetaByTrackId = HashMap<String, Triple<Int, Float, Boolean>>(picks.size * 2)
+        picks.forEachIndexed { pos, dp ->
+            selected.add(dp.candidate.track)
+            traceItems.add(
+                dp.candidate.toTraceItem(
+                    scoreOverride = dp.effectiveScore,
+                    propensity = dp.propensity,
+                    explored = dp.explored,
+                )
+            )
+            pickedMetaByTrackId[dp.candidate.track.id] = Triple(pos, dp.propensity, dp.explored)
+        }
+        val topPoolCandidates = scored
+            .sortedByDescending { it.vecScore }
+            .take(ML_POOL_LOG_LIMIT)
+            .map { cand ->
+                val pickedMeta = pickedMetaByTrackId[cand.track.id]
+                cand.toMlPoolItem(
+                    scoreOverride = cand.vecScore,
+                    pickedPos = pickedMeta?.first ?: -1,
+                    propensity = pickedMeta?.second ?: 0f,
+                    explored = pickedMeta?.third ?: false,
+                )
+            }
+        return RankedWaveResult(
+            tracks = selected,
+            traceItems = traceItems,
+            topPoolCandidates = topPoolCandidates,
+            explorationEpsilon = safeEpsilon,
+            experimentName = experimentLabel,
+        )
+    }
+
     private fun selectDiversified(
         candidates: List<RankedCandidate>,
         useVectorScore: Boolean,
@@ -1461,6 +1644,7 @@ internal object OurWaveRanker {
     private const val EXPLORATION_TOP_K = 5
     private const val EXPERIMENT_TDI_V1_VEC32D = "tdi_v1_vec32d"
     private const val EXPERIMENT_VEC32D_V1 = "vec32d_v1"
+    private const val EXPERIMENT_MICROAI_V1 = "microai_v1"
 
     fun buildCalibrationAnchors(
         seedTracks: List<FullTrackInfo>,
@@ -1514,6 +1698,9 @@ data class OurWaveBatchResult internal constructor(
     val totalAvailableClusters: Int = 0,
     val batchId: String? = null,
     internal val traceItemsByTrackId: Map<String, WaveScoreTraceItem> = emptyMap(),
+    val switchbackExp: String? = null,
+    val switchbackArm: String? = null,
+    val switchbackBlockId: String? = null,
 )
 
 class OurWaveEngine internal constructor(
@@ -1534,6 +1721,15 @@ class OurWaveEngine internal constructor(
     private val trackPlayStatsStore: TrackPlayStatsStore? = null,
     private val aiWaveCoordinator: AiWaveCoordinator? = null,
     private val getArtistVectorMap: () -> ArtistVectorMap? = { null },
+    private val tasteModelStore: TasteModelStore? = null,
+    private val getSessionRepulsionRing: () -> SessionRepulsionRing? = { null },
+    private val getLikedTracksVersion: () -> Long = { -1L },
+    private val getHiddenArtistsVersion: () -> Long = { -1L },
+    private val getHiddenArtists: () -> Set<String> = { emptySet() },
+    private val getAiFilterMode: () -> AiFilterMode = { AiFilterMode.LABELS },
+    private val hasYandexAccessToken: () -> Boolean = { repository.getAccessToken().isNotBlank() },
+    private val switchbackController: WaveSwitchbackController? = null,
+    private val catalogGateway: ArtistCatalogGateway = RepositoryArtistCatalogGateway(repository),
     private val rankerExperimentMode: () -> WaveRankerExperimentMode = { WaveRankerExperimentMode.TEAM_DRAFT_INTERLEAVING },
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
@@ -1547,6 +1743,10 @@ class OurWaveEngine internal constructor(
         val cachedAtMs: Long,
     )
 
+    private val vectorCatalogCollector = VectorCatalogPoolCollector(
+        gateway = catalogGateway,
+        nowMs = nowMs,
+    )
     private val radioCache = LinkedHashMap<String, CachedRadioEntry>()
     private val deezerRadioCache = LinkedHashMap<String, CachedRadioEntry>()
     private val soundCloudRadioCache = LinkedHashMap<String, CachedRadioEntry>()
@@ -1560,6 +1760,7 @@ class OurWaveEngine internal constructor(
         lastRateLimitReason = null
         seedSearchCache.entries.removeAll { it.value.videoId == null }
         radioCache.entries.removeAll { it.value.tracks.isEmpty() }
+        vectorCatalogCollector.clearFailureCaches()
     }
 
     suspend fun generateBatch(
@@ -1848,110 +2049,186 @@ class OurWaveEngine internal constructor(
         }
 
         val fallbacksEnabled = isFallbackSourcesEnabled()
-        val ytRadioResult = if (checkYouTubeAvailable()) {
-            collectYouTubeRadioCandidates(
+        val vectorMap = getArtistVectorMap()
+        val sbAssignment = switchbackController?.currentAssignment(mode, vectorMap != null)
+        val wantVectorCatalog = vectorMap != null &&
+            aiRecoverySeeds.isEmpty() &&
+            sbAssignment?.arm == WavePoolArm.VECTOR_CATALOG
+
+        var usingVectorCatalogPool = false
+        var vectorAnchorOriginKeys: Set<String> = emptySet()
+        var vectorSelectedArtistNames: List<String> = emptyList()
+        var vectorClustersSnapshot: io.github.audiz.wave.microai.TasteClusterSnapshot? = null
+        var vectorAggTaste: io.github.audiz.wave.microai.AggregatedTasteModel? = null
+        var vectorRepulsionRing: SessionRepulsionRing? = null
+
+        var usingDeezerFallback = false
+        var usingSoundCloudFallback = false
+        var preCollectedResult: RadioCollectionResult? = null
+
+        if (wantVectorCatalog && vectorMap != null) {
+            val hidden = getHiddenArtists()
+            val aggTaste = tasteModelStore?.snapshotAggregated() ?: MicroAiCrdt.aggregate(emptyMap())
+            val clusters = tasteModelStore?.clustersFor(
+                map = vectorMap,
+                likesVersion = getLikedTracksVersion(),
+                getLikes = { likes },
+                hiddenVersion = getHiddenArtistsVersion(),
+                getHiddenArtists = { hidden },
+            ) ?: MicroAiCrdt.rebuildClusters(vectorMap, aggTaste, likes, hidden, now)
+            val repulsionRing = getSessionRepulsionRing() ?: SessionRepulsionRing()
+            val recentNamesForSelect = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
+            val vecResult = vectorCatalogCollector.collect(
+                map = vectorMap,
+                clusters = clusters,
+                repulsionRing = repulsionRing,
+                sessionMood = effectiveSessionMood,
+                profile = profile,
+                mode = mode,
+                anchorTrack = anchorTrack,
                 seedTracks = seedTracks,
-                userLikesCyrillicRatio = userLikesCyrillicRatio,
-                maxSeeds = if (isExploringRotation) EXPLORE_RADIO_SEEDS_PER_BATCH else MAX_RADIO_SEEDS_PER_BATCH,
-                limitPerSeed = if (isExploringRotation) EXPLORE_CANDIDATES_PER_SEED else RADIO_FETCH_LIMIT,
-                targetCandidates = if (isExploringRotation) EXPLORE_TARGET_RADIO_CANDIDATES else TARGET_RADIO_CANDIDATES,
-                maxPerArtistPerSeed = if (mode == OurWaveMode.AI_PROMPT) Int.MAX_VALUE else MAX_TRACKS_PER_ARTIST_PER_SEED,
+                recentArtistNames = recentNamesForSelect,
+                hiddenArtists = hidden,
+                excludedNormalizedIds = excludedNormalized,
+                excludedTasteKeys = excludedTasteKeys,
+                isTrackDisliked = isTrackDisliked,
+                shouldSkipTrack = shouldSkipTrack,
+                isRecentRepeat = isRecentRepeat,
+                hasYandexAccessToken = hasYandexAccessToken(),
+                isYouTubeAvailable = checkYouTubeAvailable,
+                aiFilterMode = getAiFilterMode(),
             )
-        } else {
-            AppLogger.w(
-                TAG,
-                if (fallbacksEnabled) {
-                    "YouTube недоступен — пропускаем YouTube Radio и пробуем резервные источники"
-                } else {
-                    "YouTube недоступен — резервные источники отключены в настройках"
-                },
-            )
-            RadioCollectionResult(
-                candidates = emptyList(),
-                resolvedVideoIdsBySeedId = emptyMap(),
-                failureReason = "YouTube Music недоступен (проверьте сеть или прокси)",
-            )
-        }
-        val usingDeezerFallback: Boolean
-        val baseRadioResult: RadioCollectionResult = if (ytRadioResult.candidates.isNotEmpty()) {
-            usingDeezerFallback = false
-            val ytOrigins = ytRadioResult.candidates.mapTo(HashSet()) { it.first }
-            val ytUniqueArtistSet = ytRadioResult.candidates.mapNotNullTo(HashSet()) { (_, track) ->
-                normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty()).takeIf { it.isNotEmpty() }
-            }
-            val ytUniqueArtists = ytUniqueArtistSet.size
-            val needsDiversitySupplement = mode != OurWaveMode.AI_PROMPT &&
-                (ytUniqueArtists < MIN_HEALTHY_YT_UNIQUE_ARTISTS ||
-                    (isExploringRotation && seedTracks.size >= 2 && ytOrigins.size < 2))
-            if (needsDiversitySupplement && fallbacksEnabled) {
-                val failedYtSeeds = seedTracks.filter { seed ->
-                    val vid = ytRadioResult.resolvedVideoIdsBySeedId[seed.id] ?: extractYouTubeVideoId(seed.id)
-                    vid == null || "yt:$vid" !in ytOrigins
-                }
-                val supplementSeeds = if (isExploringRotation && failedYtSeeds.isNotEmpty()) {
-                    failedYtSeeds + seedTracks.filter { it !in failedYtSeeds }
-                } else {
-                    seedTracks
-                }
-                val deezerSupplement = collectDeezerRadioCandidates(supplementSeeds)
-                if (deezerSupplement.candidates.isNotEmpty()) {
-                    AppLogger.i(
-                        TAG,
-                        "Дополнили YouTube-пул ($ytUniqueArtists уник. артистов, ${ytOrigins.size} сидов) через Deezer Radio (+${deezerSupplement.candidates.size} кандидатов)",
-                    )
-                    ytRadioResult.copy(
-                        candidates = ytRadioResult.candidates + deezerSupplement.candidates,
-                        freshOriginKeys = ytRadioResult.freshOriginKeys + deezerSupplement.freshOriginKeys,
-                    )
-                } else {
-                    ytRadioResult
-                }
-            } else if (needsDiversitySupplement) {
-                val ytSupplement = supplementYouTubeDiversity(
-                    seedTracks = seedTracks,
-                    existingArtists = ytUniqueArtistSet,
-                    cooledArtists = effectiveSessionMood.cooledArtists,
+            if (vecResult.candidates.size >= MIN_VECTOR_CATALOG_CANDIDATES) {
+                usingVectorCatalogPool = true
+                vectorAnchorOriginKeys = vecResult.anchorOriginSeedKeys
+                vectorSelectedArtistNames = vecResult.selectedArtists.map { "32D: ${it.displayName}" }
+                vectorClustersSnapshot = clusters
+                vectorAggTaste = aggTaste
+                vectorRepulsionRing = repulsionRing
+                preCollectedResult = RadioCollectionResult(
+                    candidates = vecResult.candidates,
+                    resolvedVideoIdsBySeedId = emptyMap(),
+                    failureReason = vecResult.failureReason,
                 )
-                if (ytSupplement.isNotEmpty()) {
-                    AppLogger.i(
-                        TAG,
-                        "Дополнили YouTube-пул ($ytUniqueArtists уник. артистов) похожими артистами YouTube (+${ytSupplement.size} кандидатов)",
+            } else {
+                AppLogger.w(
+                    TAG,
+                    "32D-каталог вернул мало кандидатов (${vecResult.candidates.size}) — резервный откат на радио",
+                )
+            }
+        }
+
+        // Clear switchback arm if vector_catalog had to emergency-fallback so metrics stay uncontaminated.
+        val effectiveSwitchbackExp = if (wantVectorCatalog && !usingVectorCatalogPool) null else sbAssignment?.experimentName
+        val effectiveSwitchbackArm = if (wantVectorCatalog && !usingVectorCatalogPool) null else sbAssignment?.arm?.id
+        val effectiveSwitchbackBlockId = if (wantVectorCatalog && !usingVectorCatalogPool) null else sbAssignment?.blockId
+
+        val radioResult: RadioCollectionResult = if (preCollectedResult != null) {
+            preCollectedResult
+        } else {
+            val ytRadioResult = if (checkYouTubeAvailable()) {
+                collectYouTubeRadioCandidates(
+                    seedTracks = seedTracks,
+                    userLikesCyrillicRatio = userLikesCyrillicRatio,
+                    maxSeeds = if (isExploringRotation) EXPLORE_RADIO_SEEDS_PER_BATCH else MAX_RADIO_SEEDS_PER_BATCH,
+                    limitPerSeed = if (isExploringRotation) EXPLORE_CANDIDATES_PER_SEED else RADIO_FETCH_LIMIT,
+                    targetCandidates = if (isExploringRotation) EXPLORE_TARGET_RADIO_CANDIDATES else TARGET_RADIO_CANDIDATES,
+                    maxPerArtistPerSeed = if (mode == OurWaveMode.AI_PROMPT) Int.MAX_VALUE else MAX_TRACKS_PER_ARTIST_PER_SEED,
+                )
+            } else {
+                AppLogger.w(
+                    TAG,
+                    if (fallbacksEnabled) {
+                        "YouTube недоступен — пропускаем YouTube Radio и пробуем резервные источники"
+                    } else {
+                        "YouTube недоступен — резервные источники отключены в настройках"
+                    },
+                )
+                RadioCollectionResult(
+                    candidates = emptyList(),
+                    resolvedVideoIdsBySeedId = emptyMap(),
+                    failureReason = "YouTube Music недоступен (проверьте сеть или прокси)",
+                )
+            }
+            val baseRadioResult: RadioCollectionResult = if (ytRadioResult.candidates.isNotEmpty()) {
+                usingDeezerFallback = false
+                val ytOrigins = ytRadioResult.candidates.mapTo(HashSet()) { it.first }
+                val ytUniqueArtistSet = ytRadioResult.candidates.mapNotNullTo(HashSet()) { (_, track) ->
+                    normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty()).takeIf { it.isNotEmpty() }
+                }
+                val ytUniqueArtists = ytUniqueArtistSet.size
+                val needsDiversitySupplement = mode != OurWaveMode.AI_PROMPT &&
+                    (ytUniqueArtists < MIN_HEALTHY_YT_UNIQUE_ARTISTS ||
+                        (isExploringRotation && seedTracks.size >= 2 && ytOrigins.size < 2))
+                if (needsDiversitySupplement && fallbacksEnabled) {
+                    val failedYtSeeds = seedTracks.filter { seed ->
+                        val vid = ytRadioResult.resolvedVideoIdsBySeedId[seed.id] ?: extractYouTubeVideoId(seed.id)
+                        vid == null || "yt:$vid" !in ytOrigins
+                    }
+                    val supplementSeeds = if (isExploringRotation && failedYtSeeds.isNotEmpty()) {
+                        failedYtSeeds + seedTracks.filter { it !in failedYtSeeds }
+                    } else {
+                        seedTracks
+                    }
+                    val deezerSupplement = collectDeezerRadioCandidates(supplementSeeds)
+                    if (deezerSupplement.candidates.isNotEmpty()) {
+                        AppLogger.i(
+                            TAG,
+                            "Дополнили YouTube-пул ($ytUniqueArtists уник. артистов, ${ytOrigins.size} сидов) через Deezer Radio (+${deezerSupplement.candidates.size} кандидатов)",
+                        )
+                        ytRadioResult.copy(
+                            candidates = ytRadioResult.candidates + deezerSupplement.candidates,
+                            freshOriginKeys = ytRadioResult.freshOriginKeys + deezerSupplement.freshOriginKeys,
+                        )
+                    } else {
+                        ytRadioResult
+                    }
+                } else if (needsDiversitySupplement) {
+                    val ytSupplement = supplementYouTubeDiversity(
+                        seedTracks = seedTracks,
+                        existingArtists = ytUniqueArtistSet,
+                        cooledArtists = effectiveSessionMood.cooledArtists,
                     )
-                    ytRadioResult.copy(candidates = ytRadioResult.candidates + ytSupplement)
+                    if (ytSupplement.isNotEmpty()) {
+                        AppLogger.i(
+                            TAG,
+                            "Дополнили YouTube-пул ($ytUniqueArtists уник. артистов) похожими артистами YouTube (+${ytSupplement.size} кандидатов)",
+                        )
+                        ytRadioResult.copy(candidates = ytRadioResult.candidates + ytSupplement)
+                    } else {
+                        ytRadioResult
+                    }
                 } else {
                     ytRadioResult
                 }
-            } else {
-                ytRadioResult
-            }
-        } else if (fallbacksEnabled) {
-            val deezerResult = collectDeezerRadioCandidates(seedTracks)
-            if (deezerResult.candidates.isNotEmpty()) {
-                usingDeezerFallback = true
-                AppLogger.i(TAG, "Переключились на Deezer Radio (${deezerResult.candidates.size} кандидатов)")
-                deezerResult.copy(failureReason = ytRadioResult.failureReason)
+            } else if (fallbacksEnabled) {
+                val deezerResult = collectDeezerRadioCandidates(seedTracks)
+                if (deezerResult.candidates.isNotEmpty()) {
+                    usingDeezerFallback = true
+                    AppLogger.i(TAG, "Переключились на Deezer Radio (${deezerResult.candidates.size} кандидатов)")
+                    deezerResult.copy(failureReason = ytRadioResult.failureReason)
+                } else {
+                    usingDeezerFallback = false
+                    ytRadioResult
+                }
             } else {
                 usingDeezerFallback = false
                 ytRadioResult
             }
-        } else {
-            usingDeezerFallback = false
-            ytRadioResult
-        }
-        val usingSoundCloudFallback: Boolean
-        val radioResult: RadioCollectionResult = if (fallbacksEnabled && isSoundCloudWaveEnabled() && baseRadioResult.candidates.isEmpty()) {
-            val scFallback = collectSoundCloudRelatedCandidates(seedTracks, maxSeeds = 2, maxCandidates = 24)
-            if (scFallback.candidates.isNotEmpty()) {
-                usingSoundCloudFallback = true
-                AppLogger.i(TAG, "Переключились на SoundCloud Related (${scFallback.candidates.size} кандидатов)")
-                scFallback.copy(failureReason = baseRadioResult.failureReason)
+            if (fallbacksEnabled && isSoundCloudWaveEnabled() && baseRadioResult.candidates.isEmpty()) {
+                val scFallback = collectSoundCloudRelatedCandidates(seedTracks, maxSeeds = 2, maxCandidates = 24)
+                if (scFallback.candidates.isNotEmpty()) {
+                    usingSoundCloudFallback = true
+                    AppLogger.i(TAG, "Переключились на SoundCloud Related (${scFallback.candidates.size} кандидатов)")
+                    scFallback.copy(failureReason = baseRadioResult.failureReason)
+                } else {
+                    usingSoundCloudFallback = false
+                    baseRadioResult
+                }
             } else {
                 usingSoundCloudFallback = false
                 baseRadioResult
             }
-        } else {
-            usingSoundCloudFallback = false
-            baseRadioResult
         }
         if (radioResult.candidates.isEmpty() && fallbacksEnabled && downloaded.isNotEmpty()) {
             return generateOfflineBatch(
@@ -1995,8 +2272,10 @@ class OurWaveEngine internal constructor(
                 fallbackReason = reason,
             )
         }
-        recordRadioSimilarityEdges(seedTracks, radioResult, likes)
-        val calibrationAnchors = if (allowCalibrationAnchor) {
+        if (!usingVectorCatalogPool) {
+            recordRadioSimilarityEdges(seedTracks, radioResult, likes)
+        }
+        val calibrationAnchors = if (allowCalibrationAnchor && !usingVectorCatalogPool) {
             OurWaveRanker.buildCalibrationAnchors(
                 seedTracks = seedTracks,
                 resolvedVideoIdsBySeedId = radioResult.resolvedVideoIdsBySeedId,
@@ -2246,23 +2525,28 @@ class OurWaveEngine internal constructor(
         }
         val seedHasCyrillic = seedTracks.any(OurWaveRanker::hasCyrillicText)
         val seedHasOtherScript = seedTracks.any(OurWaveRanker::hasOtherNonLatinScript)
-        val sanitizeOutcome = aiWaveCoordinator?.sanitizeBatch(
-            candidates = modeFiltered,
-            timeline = recentOutcomeTimeline,
-            sessionMood = effectiveSessionMood,
-            aiContext = aiContext,
-            mode = mode,
-            preferLatinScript = !seedHasCyrillic && userLikesCyrillicRatio < 0.20f,
-            allowOtherScripts = seedHasOtherScript || userLikesOtherScriptRatio >= 0.05f,
-            likedKeys = profile.likedKeys,
-        )
+        // Step 2.2: skip LLM ai_sanitize in PERSONAL/DISCOVER for the autonomous 32D vector-catalog pool.
+        val sanitizeOutcome = if (usingVectorCatalogPool && (mode == OurWaveMode.PERSONAL || mode == OurWaveMode.DISCOVER)) {
+            null
+        } else {
+            aiWaveCoordinator?.sanitizeBatch(
+                candidates = modeFiltered,
+                timeline = recentOutcomeTimeline,
+                sessionMood = effectiveSessionMood,
+                aiContext = aiContext,
+                mode = mode,
+                preferLatinScript = !seedHasCyrillic && userLikesCyrillicRatio < 0.20f,
+                allowOtherScripts = seedHasOtherScript || userLikesOtherScriptRatio >= 0.05f,
+                likedKeys = profile.likedKeys,
+            )
+        }
         val filtered = sanitizeOutcome?.tracks?.takeIf { it.isNotEmpty() } ?: modeFiltered
         val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name } +
             anchorTracks.mapNotNull { it.artists.firstOrNull()?.name }
         val delayFamiliarAtFront = anchorTracks.isNotEmpty() || !allowCalibrationAnchor
         val anchorOriginSeedKeys = if (effectiveSessionMood.phase == WaveMoodPhase.LOCKED) {
             val activeAnchors = effectiveSessionMood.positiveAnchors.ifEmpty { effectiveSessionMood.softAttentionAnchors.take(2) }
-            activeAnchors.flatMapTo(HashSet()) { anchor ->
+            val keys = activeAnchors.flatMapTo(HashSet()) { anchor ->
                 buildList {
                     val vid = radioResult.resolvedVideoIdsBySeedId[anchor.id] ?: extractYouTubeVideoId(anchor.id)
                     vid?.let { add("yt:$it") }
@@ -2272,28 +2556,75 @@ class OurWaveEngine internal constructor(
                     if (artist.isNotEmpty()) add("$DEEZER_ORIGIN_PREFIX$artist")
                 }
             }
+            keys.addAll(vectorAnchorOriginKeys)
+            keys
         } else {
             emptySet()
         }
-        val tailResult = OurWaveRanker.rankAndDiversifyDetailed(
-            candidates = filtered,
-            profile = profile,
-            mode = mode,
-            limit = tailLimit,
-            recentArtistNames = recentArtists,
-            sessionMood = effectiveSessionMood,
-            originSeedsByTrackId = originByTrackId,
-            anchorOriginSeedKeys = anchorOriginSeedKeys,
-            startsAfterFamiliar = delayFamiliarAtFront,
-            similarityGraph = onlineSimilarityGraph,
-            trackStats = statsView,
-            aiPickedTrackIds = sanitizeOutcome?.pickedTrackIds.orEmpty(),
-            focusedArtist = exclusiveArtist,
-            nowMs = now,
-            explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
-            artistVectorMap = getArtistVectorMap(),
-            experimentMode = rankerExperimentMode(),
-        )
+        val tailResult = if (
+            usingVectorCatalogPool &&
+            vectorMap != null &&
+            vectorClustersSnapshot != null &&
+            vectorAggTaste != null &&
+            vectorRepulsionRing != null
+        ) {
+            val timeCtx = LocalTimeContext.fromEpochMs(now, localTimezoneOffsetMs())
+            val seedAnchorTracks = if (mode == OurWaveMode.TRACK) listOfNotNull(anchorTrack) else emptyList()
+            val microAiCtx = MicroAiRankingContext.build(
+                map = vectorMap,
+                aggregated = vectorAggTaste,
+                clusters = vectorClustersSnapshot,
+                sessionMood = effectiveSessionMood,
+                repulsionRing = vectorRepulsionRing,
+                similarityGraph = onlineSimilarityGraph,
+                mode = mode,
+                focusedArtist = exclusiveArtist,
+                recentArtistNames = recentArtists,
+                timeContext = timeCtx,
+                seedAnchorTracks = seedAnchorTracks,
+            )
+            OurWaveRanker.rankAndDiversifyWithMicroAi(
+                candidates = filtered,
+                profile = profile,
+                rankingContext = microAiCtx,
+                mode = mode,
+                limit = tailLimit,
+                recentArtistNames = recentArtists,
+                sessionMood = effectiveSessionMood,
+                originSeedsByTrackId = originByTrackId,
+                anchorOriginSeedKeys = anchorOriginSeedKeys,
+                startsAfterFamiliar = delayFamiliarAtFront,
+                trackStats = statsView,
+                focusedArtist = exclusiveArtist,
+                nowMs = now,
+                explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+                experimentLabel = effectiveSwitchbackExp ?: "microai_v1",
+            )
+        } else {
+            OurWaveRanker.rankAndDiversifyDetailed(
+                candidates = filtered,
+                profile = profile,
+                mode = mode,
+                limit = tailLimit,
+                recentArtistNames = recentArtists,
+                sessionMood = effectiveSessionMood,
+                originSeedsByTrackId = originByTrackId,
+                anchorOriginSeedKeys = anchorOriginSeedKeys,
+                startsAfterFamiliar = delayFamiliarAtFront,
+                similarityGraph = onlineSimilarityGraph,
+                trackStats = statsView,
+                aiPickedTrackIds = sanitizeOutcome?.pickedTrackIds.orEmpty(),
+                focusedArtist = exclusiveArtist,
+                nowMs = now,
+                explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+                artistVectorMap = vectorMap,
+                experimentMode = if (effectiveSwitchbackExp != null) {
+                    WaveRankerExperimentMode.VECTOR32D_ONLY
+                } else {
+                    rankerExperimentMode()
+                },
+            )
+        }
         val batchId = newBatchId(now)
         val finalTracks = anchorTracks + tailResult.tracks
         val rankedOrigins = buildMap {
@@ -2303,6 +2634,7 @@ class OurWaveEngine internal constructor(
             }
         }
         val effectiveSource = when {
+            usingVectorCatalogPool -> WaveEngineSource.OUR_MICROAI
             usingDeezerFallback -> WaveEngineSource.OUR_DEEZER
             usingSoundCloudFallback -> WaveEngineSource.OUR_SOUNDCLOUD
             mode == OurWaveMode.AI_PROMPT -> WaveEngineSource.OUR_AI
@@ -2338,12 +2670,19 @@ class OurWaveEngine internal constructor(
                 fallbackReason = effectiveFallbackReason,
                 phase = sessionMood.phase.name,
                 moodConfidence = roundedMoodConfidence,
-                seedTracks = seedTracks.map { formatTraceTrack(it) },
+                seedTracks = if (usingVectorCatalogPool && vectorSelectedArtistNames.isNotEmpty()) {
+                    vectorSelectedArtistNames
+                } else {
+                    seedTracks.map { formatTraceTrack(it) }
+                },
                 positiveAnchors = sessionMood.positiveAnchors.map { formatTraceTrack(it) },
                 cooledArtists = sessionMood.cooledArtists.toList(),
                 lockedGenres = sessionMood.lockedGenres.toList(),
                 cooledGenres = sessionMood.cooledGenres.toList(),
                 poolSize = filtered.size,
+                switchbackExp = effectiveSwitchbackExp,
+                switchbackArm = effectiveSwitchbackArm,
+                switchbackBlockId = effectiveSwitchbackBlockId,
                 picked = pickedTraceItems,
             )
         )
@@ -2359,6 +2698,9 @@ class OurWaveEngine internal constructor(
                     poolSize = filtered.size,
                     epsilon = tailResult.explorationEpsilon,
                     experiment = tailResult.experimentName,
+                    switchbackExp = effectiveSwitchbackExp,
+                    switchbackArm = effectiveSwitchbackArm,
+                    switchbackBlockId = effectiveSwitchbackBlockId,
                     topCandidates = tailResult.topPoolCandidates,
                 )
             )
@@ -2410,6 +2752,9 @@ class OurWaveEngine internal constructor(
             totalAvailableClusters = totalAvailableClusters,
             batchId = batchId,
             traceItemsByTrackId = traceItemsByTrackId,
+            switchbackExp = effectiveSwitchbackExp,
+            switchbackArm = effectiveSwitchbackArm,
+            switchbackBlockId = effectiveSwitchbackBlockId,
         )
     }
 
@@ -3103,6 +3448,7 @@ class OurWaveEngine internal constructor(
         private const val EXPLORE_CANDIDATES_PER_SEED = 10
         private const val TARGET_RADIO_CANDIDATES = 28
         private const val EXPLORE_TARGET_RADIO_CANDIDATES = 36
+        private const val MIN_VECTOR_CATALOG_CANDIDATES = 4
         private const val MIN_HEALTHY_YT_UNIQUE_ARTISTS = 6
         private const val MAX_TRACKS_PER_ARTIST_PER_SEED = 3
         private const val INTER_REQUEST_DELAY_MS = 250L

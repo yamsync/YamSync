@@ -9,6 +9,7 @@ enum class WaveEngineSource(
     val headerPrefix: String,
 ) {
     YANDEX(badgeLabel = "Яндекс", compactBadgeLabel = "ЯМ", headerPrefix = "МОЯ ВОЛНА"),
+    OUR_MICROAI(badgeLabel = "Микро-ИИ", compactBadgeLabel = "ИИ", headerPrefix = "НАША ВОЛНА"),
     OUR_YOUTUBE(badgeLabel = "YouTube", compactBadgeLabel = "YT", headerPrefix = "НАША ВОЛНА"),
     OUR_DEEZER(badgeLabel = "Deezer", compactBadgeLabel = "DZ", headerPrefix = "НАША ВОЛНА"),
     OUR_SOUNDCLOUD(badgeLabel = "SoundCloud", compactBadgeLabel = "SC", headerPrefix = "НАША ВОЛНА"),

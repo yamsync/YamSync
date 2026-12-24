@@ -82,6 +82,9 @@ internal data class WaveMlPoolTrace(
     val poolSize: Int,
     val epsilon: Float = 0f,
     val experiment: String? = null,
+    val switchbackExp: String? = null,
+    val switchbackArm: String? = null,
+    val switchbackBlockId: String? = null,
     val topCandidates: List<WaveMlPoolItem> = emptyList(),
 )
 
@@ -118,6 +121,9 @@ internal data class WaveMlOutcomeTrace(
     val tdiTeam: String? = null,
     val tdiRankA: Int = -1,
     val tdiRankB: Int = -1,
+    val switchbackExp: String? = null,
+    val switchbackArm: String? = null,
+    val switchbackBlockId: String? = null,
     val scoreBreakdown: WaveScoreTraceItem? = null,
     val microAiLogit: Float? = null,
     val microAiFeatures: List<Float>? = null,
@@ -149,6 +155,9 @@ internal data class WaveBatchTrace(
     val lockedGenres: List<String> = emptyList(),
     val cooledGenres: List<String> = emptyList(),
     val poolSize: Int = 0,
+    val switchbackExp: String? = null,
+    val switchbackArm: String? = null,
+    val switchbackBlockId: String? = null,
     val picked: List<WaveScoreTraceItem> = emptyList(),
 )
 
@@ -183,6 +192,9 @@ internal data class WaveOutcomeTrace(
     val action: String = "none",
     val reason: String? = null,
     val tdiTeam: String? = null,
+    val switchbackExp: String? = null,
+    val switchbackArm: String? = null,
+    val switchbackBlockId: String? = null,
     val cooledArtists: List<String> = emptyList(),
 )
 

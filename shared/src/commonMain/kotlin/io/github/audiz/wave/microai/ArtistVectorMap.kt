@@ -64,8 +64,22 @@ internal class ArtistVectorMap private constructor(
         lines
     }
 
+    private val slotToYmId: IntArray by lazy {
+        val arr = IntArray(artistCount)
+        for (i in ymIds.indices) {
+            val slot = ymSlots[i]
+            if (slot in 0 until artistCount && arr[slot] == 0) {
+                arr[slot] = ymIds[i]
+            }
+        }
+        arr
+    }
+
     val ymIndexSize: Int get() = ymIds.size
     val nameIndexSize: Int get() = nameHashes.size
+
+    fun ymArtistId(slot: Int): Long =
+        if (slot in 0 until artistCount) slotToYmId[slot].toLong() else 0L
 
     fun findSlotByYmId(ymArtistId: Long): Int {
         if (ymArtistId <= 0L || ymArtistId > Int.MAX_VALUE) return -1
@@ -293,6 +307,22 @@ internal class ArtistVectorMap private constructor(
         excludeConfirmedAi: Boolean = true,
     ): List<NeighborMatch> = topKByScore(k, excludeSlot, excludeConfirmedAi) { slot ->
         localSimilarityNormalized(normalizedQuery, queryLocalScale, slot)
+    }
+
+    fun topKLocalNeighborsOfSlot(
+        anchorSlot: Int,
+        k: Int,
+        excludeConfirmedAi: Boolean = true,
+    ): List<NeighborMatch> {
+        if (anchorSlot < 0 || anchorSlot >= artistCount || k <= 0) return emptyList()
+        val vec = decodeVector(anchorSlot) ?: return emptyList()
+        return topKLocalNeighbors(
+            normalizedQuery = vec,
+            queryLocalScale = localScale(anchorSlot),
+            k = k,
+            excludeSlot = anchorSlot,
+            excludeConfirmedAi = excludeConfirmedAi,
+        )
     }
 
     private inline fun topKByScore(
