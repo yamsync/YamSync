@@ -501,6 +501,7 @@ internal class RecentPlaybackHistory(
 
     companion object {
         const val MIN_TRACKS = 100
+        const val DEFAULT_LOOP_PROTECTION_TRACKS = 300
         const val MAX_TRACKS = 1_000
         private const val DUPLICATE_WINDOW_MS = 30_000L
         private const val INSTANT_FLICK_MS = 2_500L

@@ -723,7 +723,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     var waveLoopProtectionEnabled by mutableStateOf(false)
         private set
 
-    var waveLoopHistoryLimit by mutableIntStateOf(RecentPlaybackHistory.MAX_TRACKS)
+    var waveLoopHistoryLimit by mutableIntStateOf(RecentPlaybackHistory.DEFAULT_LOOP_PROTECTION_TRACKS)
         private set
 
     private val recentPlaybackHistory = RecentPlaybackHistory(viewModelScope)

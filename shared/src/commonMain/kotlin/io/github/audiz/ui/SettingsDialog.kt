@@ -74,7 +74,7 @@ data class SettingsState(
     val aiFilterMode: AiFilterMode = AiFilterMode.LABELS,
     val aiBlacklistVersion: Int? = null,
     val waveLoopProtectionEnabled: Boolean = false,
-    val waveLoopHistoryLimit: Int = RecentPlaybackHistory.MAX_TRACKS,
+    val waveLoopHistoryLimit: Int = RecentPlaybackHistory.DEFAULT_LOOP_PROTECTION_TRACKS,
     val waveFallbacksEnabled: Boolean = false,
     val waveSoundCloudEnabled: Boolean = false,
     val backgroundPattern: BackgroundPattern = BackgroundPattern.Plain,
