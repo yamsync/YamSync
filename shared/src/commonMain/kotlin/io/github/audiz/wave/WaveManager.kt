@@ -1774,7 +1774,8 @@ class WaveManager(
         microAiTasteModelStore?.resetAutoplayStreak()
 
         val snapBefore = ourWaveSessionMood.snapshot()
-        val action = ourWaveSessionMood.onNotInMood(track)
+        val famId = if (artistSlot >= 0 && map != null) map.familyId(artistSlot) else 0
+        val action = ourWaveSessionMood.onNotInMood(track, familyId = famId)
         pruneVectorTwinsFromTail(artistSlot, artistKey)
         pruneRejectedTracksFromTail(dropRejectedSeeds = true)
         if (!isStillCurrent) {
@@ -1880,7 +1881,10 @@ class WaveManager(
         } else {
             markTrackReinforcedOnceInSession(track)
         }
-        val action = ourWaveSessionMood.onTrackLiked(track)
+        val likedMap = getArtistVectorMap()
+        val likedSlot = likedMap?.resolveTrackSlots(track.artists, track.artists.firstOrNull()?.name.orEmpty())?.primarySlot ?: -1
+        val likedFamilyId = if (likedSlot >= 0 && likedMap != null) likedMap.familyId(likedSlot) else 0
+        val action = ourWaveSessionMood.onTrackLiked(track, familyId = likedFamilyId)
         if (isCurrent) {
             // Defer G-counter artist delta to final track outcome so accidental like->unlike does not pollute taste,
             // and avoid triple-counting on top of LikedTracksStore warm-start + outcome learning.
@@ -2005,6 +2009,19 @@ class WaveManager(
             completed = completed,
             seekForwardCount = seekForwardCount,
         )
+        val startSnap = activeWaveStartSnapshot?.takeIf { PlaybackQueueManager.isSameTrack(track, it.trackId) }
+        val rawArtist = track.artists.firstOrNull()?.name.orEmpty()
+        val artistKey = startSnap?.microAiArtistKey?.takeIf { it.isNotEmpty() }
+            ?: ArtistNameNormalizer.normalizeArtistMatchKey(rawArtist)
+        val vectorMapForOutcome = getArtistVectorMap()
+        val artistSlot = startSnap?.microAiArtistSlot?.takeIf { it >= 0 }
+            ?: vectorMapForOutcome?.resolveTrackSlots(track.artists, rawArtist)?.primarySlot
+            ?: -1
+        val outcomeFamilyId = if (artistSlot >= 0 && vectorMapForOutcome != null) {
+            vectorMapForOutcome.familyId(artistSlot)
+        } else {
+            0
+        }
         val action = if (updateSessionMood) {
             appendAiTimeline(
                 track = track,
@@ -2037,6 +2054,7 @@ class WaveManager(
                 durationMs = durationMs,
                 completed = completed,
                 seekForwardCount = seekForwardCount,
+                familyId = outcomeFamilyId,
             )
         } else {
             SessionMoodAction()
@@ -2049,13 +2067,6 @@ class WaveManager(
         }
 
         if (trainMicroAiAndLogMl) {
-            val startSnap = activeWaveStartSnapshot?.takeIf { PlaybackQueueManager.isSameTrack(track, it.trackId) }
-            val rawArtist = track.artists.firstOrNull()?.name.orEmpty()
-            val artistKey = startSnap?.microAiArtistKey?.takeIf { it.isNotEmpty() }
-                ?: ArtistNameNormalizer.normalizeArtistMatchKey(rawArtist)
-            val artistSlot = startSnap?.microAiArtistSlot?.takeIf { it >= 0 }
-                ?: getArtistVectorMap()?.resolveTrackSlots(track.artists, rawArtist)?.primarySlot
-                ?: -1
             val learnRes = microAiTasteModelStore?.recordOutcome(
                 event = MicroAiTrainingEvent(
                     artistKey = artistKey,

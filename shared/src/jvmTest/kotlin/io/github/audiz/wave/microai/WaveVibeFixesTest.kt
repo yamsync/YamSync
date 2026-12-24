@@ -295,8 +295,12 @@ class WaveVibeFixesTest {
         val avalonCluster = snap.clusters.firstOrNull { it.label.contains("Timo Tolkki", ignoreCase = true) }
         assertTrue(avalonCluster == null || avalonCluster.alpha <= 6.5f, "Single artist alpha must be capped: $avalonCluster")
 
-        val allTried = snap.clusters.dropLast(3).mapTo(HashSet()) { "cluster:${it.index}" }
-        val expectedRemaining = snap.clusters.takeLast(3).mapTo(HashSet()) { it.index }
+        val allTried = snap.clusters.dropLast(3).mapTo(HashSet()) {
+            VectorCatalogPoolCollector.clusterOriginKey(it.medoidSlot)
+        }
+        val expectedRemaining = snap.clusters.takeLast(3).mapTo(HashSet()) {
+            VectorCatalogPoolCollector.clusterOriginKey(it.medoidSlot)
+        }
         val plan = VectorCatalogPoolCollector.selectTargetArtists(
             map = map,
             clusters = snap,
@@ -314,6 +318,206 @@ class WaveVibeFixesTest {
             aiFilterMode = AiFilterMode.LABELS,
             random = Random(7),
         )
-        assertEquals(expectedRemaining, plan.exploredClusterIndices.toSet())
+        assertEquals(expectedRemaining, plan.exploredClusterKeys.toSet())
+    }
+
+    @Test
+    fun `exploring stratifies families, cools skipped family, prioritizes core scenes and survives index renumbering`() {
+        val map = loadBundledMap()
+        val roxetteSlot = map.findSlotByName("Roxette")
+        val enigmaSlot = map.findSlotByName("Enigma")
+        val gregorianSlot = map.findSlotByName("Gregorian")
+        val nightwishSlot = map.findSlotByName("Nightwish")
+        val marvelSlot = map.findSlotByName("Marvel83'")
+        val dynatronSlot = map.findSlotByName("Dynatron")
+        val garbageSlot = map.findSlotByName("Garbage")
+        assertTrue(listOf(roxetteSlot, enigmaSlot, gregorianSlot, nightwishSlot, marvelSlot, dynatronSlot, garbageSlot).all { it >= 0 })
+
+        // Build clusters where index order differs from medoid identity and family 1 (synth/electronic) has multiple scenes.
+        val synthFam = map.familyId(marvelSlot)
+        val snap = TasteClusterSnapshot(
+            basisEpoch = map.basisEpoch,
+            clusters = listOf(
+                TasteCluster(0, marvelSlot, intArrayOf(marvelSlot), "Marvel83'", 10f, 10f, 3f, FloatArray(8), synthFam, likesCount = 6),
+                TasteCluster(1, dynatronSlot, intArrayOf(dynatronSlot), "Dynatron", 6f, 5f, 2f, FloatArray(8), synthFam, likesCount = 3),
+                TasteCluster(2, roxetteSlot, intArrayOf(roxetteSlot), "Roxette", 12f, 13f, 7f, FloatArray(8), map.familyId(roxetteSlot), likesCount = 12),
+                TasteCluster(3, enigmaSlot, intArrayOf(enigmaSlot), "Enigma", 12f, 12f, 6f, FloatArray(8), map.familyId(enigmaSlot), likesCount = 11),
+                TasteCluster(4, nightwishSlot, intArrayOf(nightwishSlot), "Nightwish", 9f, 15f, 7f, FloatArray(8), map.familyId(nightwishSlot), likesCount = 5),
+                TasteCluster(5, garbageSlot, intArrayOf(garbageSlot), "Garbage", 1.5f, 1.8f, 1.0f, FloatArray(8), map.familyId(garbageSlot), likesCount = 1),
+            ),
+            dislikedSlots = IntArray(0),
+            scriptComfortByClass = emptyMap(),
+        )
+
+        // Legacy index-renumbered key "cluster:99:<marvelSlot>" must still exclude marvelSlot even though its current index is 0.
+        val mood = OurWaveSessionMood()
+        val dummyTrack = makeTrack("s1", "Marvel83'", "Lost Highway")
+        mood.onTrackOutcome(dummyTrack, listenedMs = 2_000L, durationMs = 200_000L, completed = false, familyId = synthFam)
+        mood.onTrackOutcome(dummyTrack, listenedMs = 2_000L, durationMs = 200_000L, completed = false, familyId = synthFam)
+        val cooledSnap = mood.snapshot()
+        assertTrue(synthFam in cooledSnap.cooledFamilies, "Expected skipped family $synthFam to cool after 2 EXPLORING skips")
+
+        val plan = VectorCatalogPoolCollector.selectTargetArtists(
+            map = map,
+            clusters = snap,
+            repulsionRing = SessionRepulsionRing(),
+            sessionMood = cooledSnap.copy(triedExploreClusters = setOf("cluster:99:$marvelSlot")),
+            profile = OurWaveTasteProfile(emptyMap(), emptyMap(), emptySet()),
+            mode = OurWaveMode.PERSONAL,
+            anchorTrack = null,
+            seedTracks = emptyList(),
+            recentArtistNames = emptyList(),
+            hiddenArtists = emptySet(),
+            aiFilterMode = AiFilterMode.LABELS,
+            random = Random(3),
+        )
+        val pickedFamilies = plan.exploredClusterKeys.mapNotNull { key ->
+            val slot = VectorCatalogPoolCollector.parseMedoidSlotKey(key)
+            snap.clusters.firstOrNull { it.medoidSlot == slot }?.familyId
+        }
+        assertTrue(synthFam !in pickedFamilies, "Cooled family must be avoided when non-cooled alternatives exist: $pickedFamilies")
+        assertEquals(pickedFamilies.size, pickedFamilies.distinct().size, "Each picked cluster must represent a distinct family: $pickedFamilies")
+
+        // Core scenes (>=2 likes) must dominate the first 2 slots even when a 1-like cluster has higher variance.
+        val corePlan = VectorCatalogPoolCollector.selectTargetArtists(
+            map = map,
+            clusters = snap,
+            repulsionRing = SessionRepulsionRing(),
+            sessionMood = OurWaveSessionSnapshot(phase = WaveMoodPhase.EXPLORING),
+            profile = OurWaveTasteProfile(emptyMap(), emptyMap(), emptySet()),
+            mode = OurWaveMode.PERSONAL,
+            anchorTrack = null,
+            seedTracks = emptyList(),
+            recentArtistNames = emptyList(),
+            hiddenArtists = emptySet(),
+            aiFilterMode = AiFilterMode.LABELS,
+            random = Random(11),
+        )
+        val firstTwoSlots = corePlan.exploredClusterKeys.take(2).mapNotNull { VectorCatalogPoolCollector.parseMedoidSlotKey(it) }
+        val firstTwoCoreCount = firstTwoSlots.count { sl ->
+            (snap.clusters.firstOrNull { it.medoidSlot == sl }?.likesCount ?: 0) >= MicroAiCrdt.CORE_CLUSTER_MIN_LIKES
+        }
+        assertEquals(2, firstTwoCoreCount, "First two EXPLORING scenes must come from core (>=2 likes) clusters: $firstTwoSlots")
+    }
+
+    @Test
+    fun `exploring skips dampen bias drop relative to locked skips`() {
+        val baseFeatures = FloatArray(MicroAiWeightSpec.FEATURE_COUNT).apply {
+            this[MicroAiWeightSpec.IDX_BEST_CLUSTER_SIM] = 0.6f
+        }
+        val baseAgg = MicroAiCrdt.aggregate(emptyMap())
+        val tc = LocalTimeContext(month = 12, dayOfMonth = 24, isWeekend = false, dayBucket = 3)
+        val exploringRes = MicroAiLearner.processOutcome(
+            localReplica = MicroAiDeviceReplica(),
+            aggregated = baseAgg,
+            event = MicroAiTrainingEvent(
+                artistKey = "test",
+                artistSlot = 1,
+                artistAffinityBeforePlay = 0f,
+                featuresBeforePlay = baseFeatures,
+                mode = OurWaveMode.PERSONAL,
+                phaseAtStart = WaveMoodPhase.EXPLORING,
+                isFocusedArtist = false,
+                endReason = PlaybackEndReason.USER_SKIP,
+                listenedMs = 2_000L,
+                durationMs = 200_000L,
+                completed = false,
+                liked = false,
+                isForeground = true,
+                seekBackCount = 0,
+                seekForwardCount = 0,
+                replayCount = 0,
+                timeContext = tc,
+            ),
+            repulsionRing = SessionRepulsionRing(),
+            autoplayStreakBefore = 0,
+        )
+        val lockedRes = MicroAiLearner.processOutcome(
+            localReplica = MicroAiDeviceReplica(),
+            aggregated = baseAgg,
+            event = MicroAiTrainingEvent(
+                artistKey = "test",
+                artistSlot = 1,
+                artistAffinityBeforePlay = 0f,
+                featuresBeforePlay = baseFeatures,
+                mode = OurWaveMode.PERSONAL,
+                phaseAtStart = WaveMoodPhase.LOCKED,
+                isFocusedArtist = false,
+                endReason = PlaybackEndReason.USER_SKIP,
+                listenedMs = 2_000L,
+                durationMs = 200_000L,
+                completed = false,
+                liked = false,
+                isForeground = true,
+                seekBackCount = 0,
+                seekForwardCount = 0,
+                replayCount = 0,
+                timeContext = tc,
+            ),
+            repulsionRing = SessionRepulsionRing(),
+            autoplayStreakBefore = 0,
+        )
+        assertTrue(
+            exploringRes.updatedReplica.deltaBias > lockedRes.updatedReplica.deltaBias * 0.25f,
+            "EXPLORING skip bias drop (${exploringRes.updatedReplica.deltaBias}) must be far smaller than LOCKED (${lockedRes.updatedReplica.deltaBias})",
+        )
+    }
+
+    @Test
+    fun `exploring opens with familiar hook track even when cluster candidates have origins`() {
+        val map = loadBundledMap()
+        val enigmaSlot = map.findSlotByName("Enigma")
+        val marvelSlot = map.findSlotByName("Marvel83'")
+        val dynatronSlot = map.findSlotByName("Dynatron")
+        assertTrue(enigmaSlot >= 0 && marvelSlot >= 0 && dynatronSlot >= 0)
+
+        val hook = makeTrack("h1", "Enigma", "Sadeness")
+        val c1 = makeTrack("c1", "Unknown Artist A", "Track A")
+        val c2 = makeTrack("c2", "Unknown Artist B", "Track B")
+        val c3 = makeTrack("c3", "Unknown Artist C", "Track C")
+        val hookKeys = OurWaveRanker.trackTasteKeys(hook).toSet()
+        val snap = TasteClusterSnapshot(
+            basisEpoch = map.basisEpoch,
+            clusters = listOf(
+                TasteCluster(0, enigmaSlot, intArrayOf(enigmaSlot), "Enigma", 12f, 12f, 5f, FloatArray(8), map.familyId(enigmaSlot), likesCount = 11),
+                TasteCluster(1, marvelSlot, intArrayOf(marvelSlot), "Marvel83'", 10f, 10f, 3f, FloatArray(8), map.familyId(marvelSlot), likesCount = 6),
+            ),
+            dislikedSlots = IntArray(0),
+            scriptComfortByClass = emptyMap(),
+        )
+        val ctx = MicroAiRankingContext.build(
+            map = map,
+            aggregated = MicroAiCrdt.aggregate(emptyMap()),
+            clusters = snap,
+            sessionMood = OurWaveSessionSnapshot(phase = WaveMoodPhase.EXPLORING),
+            repulsionRing = SessionRepulsionRing(),
+            similarityGraph = ArtistSimilarityGraph.EMPTY,
+            mode = OurWaveMode.PERSONAL,
+            focusedArtist = null,
+            recentArtistNames = emptyList(),
+            timeContext = LocalTimeContext(month = 12, dayOfMonth = 24, isWeekend = false, dayBucket = 3),
+        )
+        val ranked = OurWaveRanker.rankAndDiversifyWithMicroAi(
+            candidates = listOf(c1, c2, c3, hook),
+            profile = OurWaveTasteProfile(
+                artistWeights = mapOf("enigma" to 5.0f),
+                genreWeights = emptyMap(),
+                likedKeys = hookKeys,
+            ),
+            rankingContext = ctx,
+            mode = OurWaveMode.PERSONAL,
+            limit = 4,
+            recentArtistNames = emptyList(),
+            sessionMood = OurWaveSessionSnapshot(phase = WaveMoodPhase.EXPLORING),
+            originSeedsByTrackId = mapOf(
+                "c1" to "medoid:$marvelSlot",
+                "c2" to "medoid:$marvelSlot",
+                "c3" to "medoid:$dynatronSlot",
+            ),
+            startsAfterFamiliar = false,
+            explorationEpsilon = 0f,
+            random = Random(1),
+        )
+        assertEquals("h1", ranked.tracks.firstOrNull()?.id, "Expected familiar hook at index 0, got ${ranked.tracks.map { it.id }}")
     }
 }

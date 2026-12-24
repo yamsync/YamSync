@@ -64,6 +64,8 @@ internal data class TasteCluster(
     val alpha: Float,
     val beta: Float,
     val hourHist: FloatArray, // normalized probability across 8 weekday/weekend x 4-part buckets
+    val familyId: Int = 0,
+    val likesCount: Int = 0,
 ) {
     val meanPreference: Float get() = alpha / (alpha + beta)
 }
@@ -94,6 +96,7 @@ internal data class LikesWarmStartSlot(
     val slot: Int,
     val posW: Float,
     val alphaDelta: Float,
+    val likeCount: Int = 0,
 )
 
 internal data class LikesWarmStartBase(
@@ -106,9 +109,11 @@ internal data class LikesWarmStartBase(
 )
 
 internal object MicroAiCrdt {
-    const val CURRENT_WEIGHTS_EPOCH: Int = 2
+    const val CURRENT_WEIGHTS_EPOCH: Int = 3
     const val HOUR_HIST_BUCKETS: Int = 8
     const val MAX_CLUSTERS: Int = 64
+    const val CORE_CLUSTER_MIN_LIKES: Int = 2
+    private const val MAX_CLUSTER_SAMPLE_EVIDENCE: Float = 8.0f
     private const val MAX_SINGLE_ARTIST_POS_W: Float = 6.0f
     private const val MAX_SINGLE_ARTIST_TRIAL_DELTA: Float = 4.0f
     private const val MAX_TRACKED_ARTISTS_PER_REPLICA: Int = 1_500
@@ -362,7 +367,7 @@ internal object MicroAiCrdt {
         nowMs: Long = 0L,
         likesVersion: Long = 0L,
     ): LikesWarmStartBase {
-        class Acc(var posW: Float = 0f, var alphaDelta: Float = 0f)
+        class Acc(var posW: Float = 0f, var alphaDelta: Float = 0f, var likeCount: Int = 0)
         val bySlot = LinkedHashMap<Int, Acc>()
         val scriptWeights = HashMap<ScriptClass, Float>()
         for (entry in likes) {
@@ -384,6 +389,7 @@ internal object MicroAiCrdt {
                 val acc = bySlot.getOrPut(wholeSlot) { Acc() }
                 acc.posW += freshness
                 acc.alphaDelta += 0.5f
+                acc.likeCount++
                 continue
             }
             val artistNames = rawArtistField.split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -394,10 +400,11 @@ internal object MicroAiCrdt {
                 val acc = bySlot.getOrPut(slot) { Acc() }
                 acc.posW += freshness * mult
                 acc.alphaDelta += 0.5f * mult
+                if (idx == 0) acc.likeCount++
             }
         }
         val slots = bySlot.entries.map { (slot, acc) ->
-            LikesWarmStartSlot(slot = slot, posW = acc.posW, alphaDelta = acc.alphaDelta)
+            LikesWarmStartSlot(slot = slot, posW = acc.posW, alphaDelta = acc.alphaDelta, likeCount = acc.likeCount)
         }
         return LikesWarmStartBase(
             basisEpoch = map.basisEpoch,
@@ -427,6 +434,7 @@ internal object MicroAiCrdt {
             var negW: Float = 0f,
             var alpha: Float = 1f,
             var beta: Float = 1f,
+            var likeCount: Int = 0,
             val hourHist: FloatArray = FloatArray(HOUR_HIST_BUCKETS),
         )
 
@@ -437,6 +445,7 @@ internal object MicroAiCrdt {
             val sig = bySlot.getOrPut(item.slot) { SlotSignal(item.slot) }
             sig.posW += item.posW
             sig.alpha += item.alphaDelta
+            sig.likeCount += item.likeCount
         }
 
         for ((artistKey, taste) in aggregated.artistTaste) {
@@ -508,12 +517,14 @@ internal object MicroAiCrdt {
             var totalW = 0f
             var sumAlpha = 1f
             var sumBeta = 1f
+            var totalLikes = 0
             val hist = FloatArray(HOUR_HIST_BUCKETS)
             for (m in members) {
                 val net = (m.posW - m.negW).coerceAtLeast(0.1f)
                 totalW += net
                 sumAlpha += (m.alpha - 1f).coerceAtLeast(0f)
                 sumBeta += (m.beta - 1f).coerceAtLeast(0f)
+                totalLikes += m.likeCount
                 for (b in 0 until HOUR_HIST_BUCKETS) hist[b] += m.hourHist[b]
             }
             val histSum = hist.sum()
@@ -533,6 +544,8 @@ internal object MicroAiCrdt {
                 alpha = sumAlpha.coerceAtLeast(1f),
                 beta = sumBeta.coerceAtLeast(1f),
                 hourHist = hist,
+                familyId = map.familyId(medoid.slot),
+                likesCount = totalLikes,
             )
         }
 
@@ -562,28 +575,35 @@ internal object MicroAiCrdt {
     fun sampleExploreCluster(
         clusters: List<TasteCluster>,
         excludedClusterIndices: Set<Int> = emptySet(),
+        excludedMedoidSlots: Set<Int> = emptySet(),
+        excludedFamilies: Set<Int> = emptySet(),
+        coreOnly: Boolean = false,
         random: Random = Random.Default,
     ): ThompsonClusterPick? {
-        val eligible = clusters.filter { it.index !in excludedClusterIndices }
+        val eligible = clusters.filter { cluster ->
+            cluster.index !in excludedClusterIndices &&
+                cluster.medoidSlot !in excludedMedoidSlots &&
+                (cluster.familyId <= 0 || cluster.familyId !in excludedFamilies) &&
+                (!coreOnly || cluster.likesCount >= CORE_CLUSTER_MIN_LIKES)
+        }
         if (eligible.isEmpty()) return null
         if (eligible.size == 1) {
             return ThompsonClusterPick(eligible[0], eligible[0].meanPreference, 1.0f)
         }
         val draws = FloatArray(eligible.size) { i ->
-            sampleBeta(eligible[i].alpha, eligible[i].beta, random)
+            drawClusterValue(eligible[i], random)
         }
         var bestIdx = 0
         for (i in 1 until draws.size) {
             if (draws[i] > draws[bestIdx]) bestIdx = i
         }
-        // Lightweight 32-trial Monte-Carlo propensity estimate (costs < 20 microseconds).
         val mcTrials = 32
         var wins = 1
         for (t in 0 until mcTrials) {
             var mcBest = 0
             var mcBestVal = -1f
             for (i in eligible.indices) {
-                val v = sampleBeta(eligible[i].alpha, eligible[i].beta, random)
+                val v = drawClusterValue(eligible[i], random)
                 if (v > mcBestVal) {
                     mcBestVal = v
                     mcBest = i
@@ -597,6 +617,13 @@ internal object MicroAiCrdt {
             sampledValue = draws[bestIdx],
             propensity = propensity,
         )
+    }
+
+    // Cap effective evidence while keeping the posterior mean so mature favorites do not lose variance to 1-like scenes.
+    private fun drawClusterValue(cluster: TasteCluster, random: Random): Float {
+        val total = cluster.alpha + cluster.beta
+        val scale = if (total > MAX_CLUSTER_SAMPLE_EVIDENCE) MAX_CLUSTER_SAMPLE_EVIDENCE / total else 1f
+        return sampleBeta(cluster.alpha * scale, cluster.beta * scale, random)
     }
 
     internal fun sampleBeta(alpha: Float, beta: Float, random: Random): Float {

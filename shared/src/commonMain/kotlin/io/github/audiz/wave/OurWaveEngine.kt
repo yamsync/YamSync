@@ -1269,7 +1269,12 @@ internal object OurWaveRanker {
         val originCountsInBatch = HashMap<String, Int>()
         var lastOriginSeed: String? = null
         var lastSelectedArtist: String? = null
-        var tracksSinceLastFamiliar = if (startsAfterFamiliar) 0 else FAMILIAR_MIN_SPACING
+        val effectiveFamiliarSpacing = if (interleaveClusters && mode == OurWaveMode.PERSONAL) {
+            EXPLORING_FAMILIAR_MIN_SPACING
+        } else {
+            FAMILIAR_MIN_SPACING
+        }
+        var tracksSinceLastFamiliar = if (startsAfterFamiliar) 0 else effectiveFamiliarSpacing
         val strictEligible = if (canExplore) ArrayList<Pair<Int, Float>>(pool.size) else null
         val fallbackEligible = if (canExplore) ArrayList<Pair<Int, Float>>(pool.size) else null
 
@@ -1293,7 +1298,7 @@ internal object OurWaveRanker {
                     continue
                 }
                 val recentOccurrences = if (artist.isEmpty()) 0 else recentWindow.count { it == artist }
-                val familiarSpacingOk = isFocused || !cand.isFamiliar || mode == OurWaveMode.OFFLINE || tracksSinceLastFamiliar >= FAMILIAR_MIN_SPACING
+                val familiarSpacingOk = isFocused || !cand.isFamiliar || mode == OurWaveMode.OFFLINE || tracksSinceLastFamiliar >= effectiveFamiliarSpacing
                 val satisfiesStrict = isFocused || ((artist.isEmpty() || (batchCount < maxPerArtistInBatch && recentOccurrences == 0)) && familiarSpacingOk)
                 val clusterBonus = if (interleaveClusters && cand.originSeed != null) {
                     val originCount = originCountsInBatch[cand.originSeed] ?: 0
@@ -1302,13 +1307,20 @@ internal object OurWaveRanker {
                         1 -> 0.4f
                         else -> 0f
                     }
-                    val alternateBoost = if (cand.originSeed != lastOriginSeed) 0.55f else 0f
+                    val alternateBoost = if (lastOriginSeed != null && cand.originSeed != lastOriginSeed) 0.55f else 0f
                     coverageBoost + alternateBoost
                 } else {
                     0f
                 }
+                val hookBonus = if (interleaveClusters && mode == OurWaveMode.PERSONAL && cand.isFamiliar && familiarSpacingOk) {
+                    val originParity = if (cand.originSeed == null) 1.4f else 0f
+                    val leadHook = if (pickedList.isEmpty()) 0.55f else 0f
+                    originParity + leadHook
+                } else {
+                    0f
+                }
                 val candScore = if (useVectorScore) cand.vecScore else cand.baseScore
-                val effectiveBase = candScore + clusterBonus
+                val effectiveBase = candScore + clusterBonus + hookBonus
 
                 if (satisfiesStrict) {
                     strictEligible?.add(i to effectiveBase)
@@ -1692,6 +1704,7 @@ internal object OurWaveRanker {
     private const val MIN_ONLINE_TRACK_DURATION_MS = 85_000L
     private const val SESSION_COOLDOWN_WINDOW = 14
     private const val FAMILIAR_MIN_SPACING = 5
+    private const val EXPLORING_FAMILIAR_MIN_SPACING = 3
 }
 
 data class OurWaveBatchResult internal constructor(
@@ -2129,7 +2142,7 @@ class OurWaveEngine internal constructor(
             if (vecResult.candidates.size >= MIN_VECTOR_CATALOG_CANDIDATES) {
                 usingVectorCatalogPool = true
                 vectorAnchorOriginKeys = vecResult.anchorOriginSeedKeys
-                vectorExploredClusterKeys = vecResult.exploredClusterIndices.mapTo(LinkedHashSet()) { "cluster:$it" }
+                vectorExploredClusterKeys = vecResult.exploredClusterKeys.toCollection(LinkedHashSet())
                 vectorSelectedArtistNames = vecResult.selectedArtists.map { "32D: ${it.displayName}" }
                 vectorClustersSnapshot = clusters
                 vectorAggTaste = aggTaste
@@ -2344,13 +2357,24 @@ class OurWaveEngine internal constructor(
         }
 
         if (mode == OurWaveMode.PERSONAL && radioResult.candidates.isNotEmpty()) {
-            val familiarLimit = if (calibrationAnchors.isNotEmpty()) 2 else 3
+            val isVectorExploring = usingVectorCatalogPool && sessionMood.phase == WaveMoodPhase.EXPLORING
+            val familiarLimit = when {
+                isVectorExploring -> 4
+                calibrationAnchors.isNotEmpty() -> 2
+                else -> 3
+            }
             val radioArtists = radioResult.candidates
                 .mapNotNull { (_, track) -> track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
                 .filterTo(HashSet()) { it.isNotEmpty() }
             val eligibleLikes = likes.filter { entry ->
                 val primaryArtist = normalizeTrackTastePart(entry.artist.substringBefore(","))
-                primaryArtist !in sessionMood.cooledArtists && entry.key !in fatiguedKeys
+                if (primaryArtist in sessionMood.cooledArtists || entry.key in fatiguedKeys) return@filter false
+                if (isVectorExploring && vectorMap != null && sessionMood.cooledFamilies.isNotEmpty()) {
+                    val slot = vectorMap.findSlotByName(primaryArtist)
+                    val fam = if (slot >= 0) vectorMap.familyId(slot) else 0
+                    if (fam > 0 && fam in sessionMood.cooledFamilies) return@filter false
+                }
+                true
             }
             val anchorArtistsForMix = sessionMood.positiveAnchors
                 .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
@@ -2453,21 +2477,34 @@ class OurWaveEngine internal constructor(
                 }
             }
             var addedFamiliar = 0
-            for (fam in prioritizedFamiliar) {
+            val addedHookFamilies = HashSet<Int>()
+            val passList = if (isVectorExploring && vectorMap != null) listOf(true, false) else listOf(false)
+            for (requireDistinctFamily in passList) {
                 if (addedFamiliar >= familiarLimit) break
-                if (fam.id.startsWith("liked:")) continue
-                val famArtist = normalizeTrackTastePart(fam.artists.firstOrNull()?.name.orEmpty())
-                if (famArtist.isNotEmpty() && (poolArtistCounts[famArtist] ?: 0) >= 2) continue
-                if (normalizeCanonicalTrackId(fam.id) !in excludedNormalized &&
-                    !isTrackDisliked(fam) && !shouldSkipTrack(fam) && !isRecentRepeat(fam)
-                ) {
-                    val prevSize = combinedPool.size
-                    addCandidate(fam)
-                    if (combinedPool.size > prevSize) {
-                        if (famArtist.isNotEmpty()) {
-                            poolArtistCounts[famArtist] = (poolArtistCounts[famArtist] ?: 0) + 1
+                for (fam in prioritizedFamiliar) {
+                    if (addedFamiliar >= familiarLimit) break
+                    if (fam.id.startsWith("liked:")) continue
+                    val famArtist = normalizeTrackTastePart(fam.artists.firstOrNull()?.name.orEmpty())
+                    if (famArtist.isNotEmpty() && (poolArtistCounts[famArtist] ?: 0) >= 2) continue
+                    val hookFam = if (isVectorExploring && vectorMap != null) {
+                        val slot = vectorMap.findSlotByName(famArtist)
+                        if (slot >= 0) vectorMap.familyId(slot) else 0
+                    } else {
+                        0
+                    }
+                    if (requireDistinctFamily && hookFam > 0 && hookFam in addedHookFamilies) continue
+                    if (normalizeCanonicalTrackId(fam.id) !in excludedNormalized &&
+                        !isTrackDisliked(fam) && !shouldSkipTrack(fam) && !isRecentRepeat(fam)
+                    ) {
+                        val prevSize = combinedPool.size
+                        addCandidate(fam)
+                        if (combinedPool.size > prevSize) {
+                            if (famArtist.isNotEmpty()) {
+                                poolArtistCounts[famArtist] = (poolArtistCounts[famArtist] ?: 0) + 1
+                            }
+                            if (hookFam > 0) addedHookFamilies.add(hookFam)
+                            addedFamiliar++
                         }
-                        addedFamiliar++
                     }
                 }
             }
@@ -2606,7 +2643,10 @@ class OurWaveEngine internal constructor(
         val filtered = sanitizeOutcome?.tracks?.takeIf { it.isNotEmpty() } ?: modeFiltered
         val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name } +
             anchorTracks.mapNotNull { it.artists.firstOrNull()?.name }
-        val delayFamiliarAtFront = anchorTracks.isNotEmpty() || !allowCalibrationAnchor
+        val keepLeadHookInExplore = usingVectorCatalogPool &&
+            mode == OurWaveMode.PERSONAL &&
+            effectiveSessionMood.phase == WaveMoodPhase.EXPLORING
+        val delayFamiliarAtFront = anchorTracks.isNotEmpty() || (!allowCalibrationAnchor && !keepLeadHookInExplore)
         val anchorOriginSeedKeys = if (effectiveSessionMood.phase == WaveMoodPhase.LOCKED) {
             val activeAnchors = effectiveSessionMood.positiveAnchors.ifEmpty { effectiveSessionMood.softAttentionAnchors.take(2) }
             val keys = activeAnchors.flatMapTo(HashSet()) { anchor ->

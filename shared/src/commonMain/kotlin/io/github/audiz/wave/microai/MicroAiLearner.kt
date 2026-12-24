@@ -251,7 +251,8 @@ internal object MicroAiLearner {
         val err = predP - soft.targetP
         val eta = learningRate(aggregated.totalSteps)
 
-        val stepBias = -eta * soft.sampleWeight * err
+        val biasSkipScale = if (event.phaseAtStart == WaveMoodPhase.EXPLORING && soft.isSkip) 0.25f else 1.0f
+        val stepBias = -eta * soft.sampleWeight * err * biasSkipScale - eta * L2_LAMBDA * aggregated.bias
         val stepW = FloatArray(MicroAiWeightSpec.FEATURE_COUNT)
         for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
             if (!activeMask[k]) continue

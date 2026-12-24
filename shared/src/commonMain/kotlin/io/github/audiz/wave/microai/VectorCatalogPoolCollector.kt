@@ -59,7 +59,7 @@ internal data class CatalogTargetArtist(
 internal data class SelectedArtistsPlan(
     val targets: List<CatalogTargetArtist>,
     val anchorOriginSeedKeys: Set<String>,
-    val exploredClusterIndices: List<Int>,
+    val exploredClusterKeys: List<String>,
     val thompsonPropensity: Float = 1.0f,
 )
 
@@ -71,7 +71,7 @@ internal data class VectorCatalogCollectionResult(
     val youtubeTrackCount: Int,
     val cacheHitArtists: Int,
     val networkFetchedArtists: Int,
-    val exploredClusterIndices: List<Int> = emptyList(),
+    val exploredClusterKeys: List<String> = emptyList(),
     val failureReason: String? = null,
 )
 
@@ -427,7 +427,7 @@ internal class VectorCatalogPoolCollector(
             youtubeTrackCount = ytTracks,
             cacheHitArtists = cacheHits,
             networkFetchedArtists = networkFetches,
-            exploredClusterIndices = plan.exploredClusterIndices,
+            exploredClusterKeys = plan.exploredClusterKeys,
             failureReason = if (candidates.isEmpty()) lastError else null,
         )
     }
@@ -762,65 +762,67 @@ internal class VectorCatalogPoolCollector(
                     return SelectedArtistsPlan(
                         targets = targets,
                         anchorOriginSeedKeys = anchorOriginKeys,
-                        exploredClusterIndices = emptyList(),
+                        exploredClusterKeys = emptyList(),
                     )
                 }
             }
 
-            val rejectedClusterIndices = HashSet<Int>()
+            // Key rotation and rejection by stable medoidSlot rather than list index so rebuilds never renumber history.
+            val rejectedMedoidSlots = HashSet<Int>()
             for (rej in sessionMood.rejectedSeedIds) {
-                if (rej.startsWith("cluster:")) {
-                    rej.removePrefix("cluster:").substringBefore(':').toIntOrNull()?.let { rejectedClusterIndices.add(it) }
-                }
+                parseMedoidSlotKey(rej)?.let { rejectedMedoidSlots.add(it) }
             }
-            val triedClusterIndices = HashSet<Int>()
+            val triedMedoidSlots = HashSet<Int>()
             for (tried in sessionMood.triedExploreClusters) {
-                if (tried.startsWith("cluster:")) {
-                    tried.removePrefix("cluster:").substringBefore(':').toIntOrNull()?.let { triedClusterIndices.add(it) }
-                }
+                parseMedoidSlotKey(tried)?.let { triedMedoidSlots.add(it) }
             }
-            val pickedClusters = ArrayList<TasteCluster>(3)
-            val excludedForPick = HashSet<Int>(rejectedClusterIndices.size + triedClusterIndices.size).apply {
-                addAll(rejectedClusterIndices)
-                addAll(triedClusterIndices)
+            val targetClusterCount = minOf(3, clusters.clusters.size)
+            val pickedClusters = ArrayList<TasteCluster>(targetClusterCount)
+            val pickedMedoidSlots = HashSet<Int>(targetClusterCount)
+            val pickedFamilies = HashSet<Int>(targetClusterCount)
+            val unvisitedExcluded = HashSet<Int>(rejectedMedoidSlots.size + triedMedoidSlots.size).apply {
+                addAll(rejectedMedoidSlots)
+                addAll(triedMedoidSlots)
+            }
+            val cooledAndPickedFamilies = HashSet<Int>(sessionMood.cooledFamilies.size + targetClusterCount).apply {
+                addAll(sessionMood.cooledFamilies)
             }
             var primaryPropensity = 1.0f
-            repeat(minOf(3, clusters.clusters.size)) { idx ->
-                val pick = MicroAiCrdt.sampleExploreCluster(
-                    clusters = clusters.clusters,
-                    excludedClusterIndices = excludedForPick,
-                    random = random,
-                ) ?: return@repeat
-                if (idx == 0) primaryPropensity = pick.propensity
+
+            fun tryPick(
+                excludedMedoids: Set<Int>,
+                excludedFamilies: Set<Int>,
+                coreOnly: Boolean,
+            ): ThompsonClusterPick? = MicroAiCrdt.sampleExploreCluster(
+                clusters = clusters.clusters,
+                excludedMedoidSlots = excludedMedoids,
+                excludedFamilies = excludedFamilies,
+                coreOnly = coreOnly,
+                random = random,
+            )
+
+            repeat(targetClusterCount) { slotIdx ->
+                val preferCore = slotIdx < 2
+                val relaxedExcluded = HashSet<Int>(rejectedMedoidSlots).apply { addAll(pickedMedoidSlots) }
+                val pick = (if (preferCore) tryPick(unvisitedExcluded, cooledAndPickedFamilies, coreOnly = true) else null)
+                    ?: tryPick(unvisitedExcluded, cooledAndPickedFamilies, coreOnly = false)
+                    ?: tryPick(unvisitedExcluded, pickedFamilies, coreOnly = false)
+                    ?: tryPick(unvisitedExcluded, sessionMood.cooledFamilies, coreOnly = false)
+                    ?: tryPick(unvisitedExcluded, emptySet(), coreOnly = false)
+                    ?: (if (preferCore) tryPick(relaxedExcluded, cooledAndPickedFamilies, coreOnly = true) else null)
+                    ?: tryPick(relaxedExcluded, cooledAndPickedFamilies, coreOnly = false)
+                    ?: tryPick(relaxedExcluded, pickedFamilies, coreOnly = false)
+                    ?: tryPick(relaxedExcluded, sessionMood.cooledFamilies, coreOnly = false)
+                    ?: tryPick(pickedMedoidSlots, pickedFamilies, coreOnly = false)
+                    ?: tryPick(pickedMedoidSlots, emptySet(), coreOnly = false)
+                    ?: return@repeat
+                if (slotIdx == 0) primaryPropensity = pick.propensity
                 pickedClusters.add(pick.cluster)
-                excludedForPick.add(pick.cluster.index)
-            }
-            // If fewer than 3 unvisited clusters remain, top up from previously tried (non-rejected) scenes, then all.
-            if (pickedClusters.size < minOf(3, clusters.clusters.size) && clusters.clusters.isNotEmpty()) {
-                val alreadyPicked = pickedClusters.mapTo(HashSet()) { it.index }
-                val relaxedExcluded = HashSet<Int>(rejectedClusterIndices).apply { addAll(alreadyPicked) }
-                while (pickedClusters.size < minOf(3, clusters.clusters.size)) {
-                    val pick = MicroAiCrdt.sampleExploreCluster(
-                        clusters = clusters.clusters,
-                        excludedClusterIndices = relaxedExcluded,
-                        random = random,
-                    ) ?: break
-                    if (pickedClusters.isEmpty()) primaryPropensity = pick.propensity
-                    pickedClusters.add(pick.cluster)
-                    relaxedExcluded.add(pick.cluster.index)
-                }
-            }
-            if (pickedClusters.isEmpty() && clusters.clusters.isNotEmpty()) {
-                val relaxedExcluded = HashSet<Int>()
-                repeat(minOf(3, clusters.clusters.size)) { idx ->
-                    val pick = MicroAiCrdt.sampleExploreCluster(
-                        clusters = clusters.clusters,
-                        excludedClusterIndices = relaxedExcluded,
-                        random = random,
-                    ) ?: return@repeat
-                    if (idx == 0) primaryPropensity = pick.propensity
-                    pickedClusters.add(pick.cluster)
-                    relaxedExcluded.add(pick.cluster.index)
+                pickedMedoidSlots.add(pick.cluster.medoidSlot)
+                unvisitedExcluded.add(pick.cluster.medoidSlot)
+                if (pick.cluster.familyId > 0) {
+                    pickedFamilies.add(pick.cluster.familyId)
+                    cooledAndPickedFamilies.add(pick.cluster.familyId)
                 }
             }
 
@@ -828,9 +830,9 @@ internal class VectorCatalogPoolCollector(
             val usedSlots = HashSet<Int>()
             val exploreSelectedAliases = ArrayList<Pair<Int, String>>(maxArtists)
             for (cluster in pickedClusters) {
-                val origin = "cluster:${cluster.index}:${cluster.medoidSlot}"
+                val origin = clusterOriginKey(cluster.medoidSlot)
                 val bucket = ArrayList<CatalogTargetArtist>()
-                if (mode != OurWaveMode.DISCOVER && !isSlotBlocked(cluster.medoidSlot)) {
+                if (mode != OurWaveMode.DISCOVER && !isSlotBlocked(cluster.medoidSlot, allowRecentAnchor = true)) {
                     val medoidCanon = normalizeGraphArtist(map.displayName(cluster.medoidSlot))
                     if (!isAliasOfSelected(cluster.medoidSlot, medoidCanon, exploreSelectedAliases, map) &&
                         usedSlots.add(cluster.medoidSlot)
@@ -918,9 +920,22 @@ internal class VectorCatalogPoolCollector(
             return SelectedArtistsPlan(
                 targets = interleaved.take(maxArtists),
                 anchorOriginSeedKeys = emptySet(),
-                exploredClusterIndices = pickedClusters.map { it.index },
+                exploredClusterKeys = pickedClusters.map { clusterOriginKey(it.medoidSlot) },
                 thompsonPropensity = primaryPropensity,
             )
+        }
+
+        private const val MEDOID_KEY_PREFIX = "medoid:"
+
+        internal fun clusterOriginKey(medoidSlot: Int): String = "$MEDOID_KEY_PREFIX$medoidSlot"
+
+        internal fun parseMedoidSlotKey(key: String): Int? = when {
+            key.startsWith(MEDOID_KEY_PREFIX) -> key.removePrefix(MEDOID_KEY_PREFIX).substringBefore(':').toIntOrNull()
+            key.startsWith("cluster:") -> {
+                val rest = key.removePrefix("cluster:")
+                if (':' in rest) rest.substringAfter(':').substringBefore(':').toIntOrNull() else null
+            }
+            else -> null
         }
     }
 }

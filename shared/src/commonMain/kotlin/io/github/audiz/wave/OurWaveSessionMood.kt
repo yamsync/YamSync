@@ -36,6 +36,7 @@ data class OurWaveSessionSnapshot(
     val lockedGenres: Set<String> = emptySet(),
     val lockedYears: List<Int> = emptyList(),
     val triedExploreClusters: Set<String> = emptySet(),
+    val cooledFamilies: Set<Int> = emptySet(),
 ) {
     companion object {
         val EMPTY = OurWaveSessionSnapshot()
@@ -113,6 +114,7 @@ internal class OurWaveSessionMood {
     private val weightedAnchors = LinkedHashMap<String, WeightedAnchor>()
     private val genreWeights = HashMap<String, Float>()
     private val cooledArtistWeights = HashMap<String, Float>()
+    private val cooledFamilyWeights = HashMap<Int, Float>()
     private val weightedYears = ArrayList<WeightedYear>()
     private val trackOriginSeeds = HashMap<String, String>()
     private val seedSkipCounts = HashMap<String, Int>()
@@ -130,6 +132,7 @@ internal class OurWaveSessionMood {
         weightedAnchors.clear()
         genreWeights.clear()
         cooledArtistWeights.clear()
+        cooledFamilyWeights.clear()
         weightedYears.clear()
         trackOriginSeeds.clear()
         seedSkipCounts.clear()
@@ -184,7 +187,7 @@ internal class OurWaveSessionMood {
     }
 
     /** Pure in-session mood rejection ("Не в настроение сейчас"): cools artist & genre without long-term penalty. */
-    fun onNotInMood(track: FullTrackInfo): SessionMoodAction = synchronized(lock) {
+    fun onNotInMood(track: FullTrackInfo, familyId: Int = 0): SessionMoodAction = synchronized(lock) {
         _generation++
         val artist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
         if (artist.isNotEmpty()) {
@@ -193,6 +196,9 @@ internal class OurWaveSessionMood {
         val genre = track.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart).orEmpty()
         if (genre.isNotEmpty()) {
             genreWeights[genre] = minOf((genreWeights[genre] ?: 0f) - 0.8f, -0.8f)
+        }
+        if (familyId > 0) {
+            cooledFamilyWeights[familyId] = maxOf(cooledFamilyWeights[familyId] ?: 0f, FAMILY_SHIFT_COOLDOWN_WEIGHT)
         }
         val normTrack = normalizeCanonicalTrackId(track.id)
         val originSeed = if (normTrack.isNotEmpty()) trackOriginSeeds[normTrack] else null
@@ -230,7 +236,8 @@ internal class OurWaveSessionMood {
         trackOriginSeeds[normalizeCanonicalTrackId(trackId)]
     }
 
-    fun onTrackLiked(track: FullTrackInfo): SessionMoodAction = synchronized(lock) {
+    fun onTrackLiked(track: FullTrackInfo, familyId: Int = 0): SessionMoodAction = synchronized(lock) {
+        if (familyId > 0) cooledFamilyWeights.remove(familyId)
         applyPositiveVibe(track, liked = true, reason = "лайк «${track.title}»")
     }
 
@@ -240,6 +247,7 @@ internal class OurWaveSessionMood {
         durationMs: Long,
         completed: Boolean,
         seekForwardCount: Int = 0,
+        familyId: Int = 0,
     ): SessionMoodAction = synchronized(lock) {
         val verdict = classifyTrackListen(
             listenedMs = listenedMs,
@@ -249,6 +257,7 @@ internal class OurWaveSessionMood {
         )
         when (verdict) {
             TrackListenVerdict.POSITIVE_VIBE -> {
+                if (familyId > 0) cooledFamilyWeights.remove(familyId)
                 applyPositiveVibe(track, liked = false, reason = "дослушивание «${track.title}»")
             }
             TrackListenVerdict.NEUTRAL -> {
@@ -257,6 +266,7 @@ internal class OurWaveSessionMood {
                 val wasLocked = currentPhaseLocked() == WaveMoodPhase.LOCKED
                 val normId = normalizeCanonicalTrackId(track.id)
                 decayAll(NEUTRAL_DECAY)
+                if (familyId > 0) cooledFamilyWeights.remove(familyId)
                 _consecutiveMoodSkips = 0
                 _totalSkipStreak = 0
                 skipStreakStartConfidence = 0f
@@ -324,9 +334,19 @@ internal class OurWaveSessionMood {
                 if (genre.isNotEmpty()) {
                     genreWeights[genre] = ((genreWeights[genre] ?: 0f) - 0.80f).coerceAtLeast(-2.0f)
                 }
+                if (familyId > 0 && !wasLocked) {
+                    cooledFamilyWeights[familyId] = ((cooledFamilyWeights[familyId] ?: 0f) + 1.0f)
+                        .coerceAtMost(MAX_FAMILY_COOLDOWN_WEIGHT)
+                }
 
                 val droppedOutOfLocked = wasLocked && currentPhaseLocked() == WaveMoodPhase.EXPLORING
                 if (_consecutiveMoodSkips >= requiredSkipsForShift || droppedOutOfLocked) {
+                    if (familyId > 0) {
+                        cooledFamilyWeights[familyId] = maxOf(
+                            cooledFamilyWeights[familyId] ?: 0f,
+                            FAMILY_SHIFT_COOLDOWN_WEIGHT,
+                        )
+                    }
                     val skippedCount = _consecutiveMoodSkips
                     val streakSnapshot = _totalSkipStreak
                     for ((anchorId, weighted) in weightedAnchors) {
@@ -404,6 +424,10 @@ internal class OurWaveSessionMood {
             .filter { it.value >= ACTIVE_GENRE_THRESHOLD }
             .sortedByDescending { it.value }
             .mapTo(LinkedHashSet()) { it.key }
+        val cooledFamilies = cooledFamilyWeights.entries
+            .filter { it.value >= COOLED_FAMILY_THRESHOLD }
+            .sortedByDescending { it.value }
+            .mapTo(LinkedHashSet()) { it.key }
         val years = weightedYears
             .filter { it.weight >= ACTIVE_GENRE_THRESHOLD }
             .sortedByDescending { it.weight }
@@ -422,6 +446,7 @@ internal class OurWaveSessionMood {
             lockedGenres = lockedGenres,
             lockedYears = years,
             triedExploreClusters = triedExploreClusters.toSet(),
+            cooledFamilies = cooledFamilies,
         )
     }
 
@@ -514,6 +539,15 @@ internal class OurWaveSessionMood {
                 cooledIt.remove()
             }
         }
+        val cooledFamilyFactor = if (negativeFactor > anchorFactor) COOLED_FAMILY_SKIP_DECAY else anchorFactor
+        val cooledFamIt = cooledFamilyWeights.entries.iterator()
+        while (cooledFamIt.hasNext()) {
+            val entry = cooledFamIt.next()
+            entry.setValue(entry.value * cooledFamilyFactor)
+            if (entry.value < MIN_WEIGHT_CUTOFF) {
+                cooledFamIt.remove()
+            }
+        }
         val yearIt = weightedYears.iterator()
         while (yearIt.hasNext()) {
             val item = yearIt.next()
@@ -547,6 +581,10 @@ internal class OurWaveSessionMood {
         const val NEUTRAL_DECAY = 0.82f
         const val SKIP_DECAY = 0.65f
         const val COOLED_SKIP_DECAY = 0.94f
+        const val COOLED_FAMILY_SKIP_DECAY = 0.90f
+        const val COOLED_FAMILY_THRESHOLD = 1.5f
+        const val FAMILY_SHIFT_COOLDOWN_WEIGHT = 2.0f
+        const val MAX_FAMILY_COOLDOWN_WEIGHT = 3.5f
         const val MIN_WEIGHT_CUTOFF = 0.12f
         const val STRONG_ANCHOR_THRESHOLD = 0.60f
         const val ACTIVE_GENRE_THRESHOLD = 0.25f
