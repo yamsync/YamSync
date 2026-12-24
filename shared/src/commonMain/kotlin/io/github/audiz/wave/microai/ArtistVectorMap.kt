@@ -77,15 +77,45 @@ internal class ArtistVectorMap private constructor(
 
     fun findSlotByYmId(ymArtistId: Long): Int {
         if (ymArtistId <= 0L || ymArtistId > Int.MAX_VALUE) return -1
-        val pos = ymIds.binarySearch(ymArtistId.toInt())
+        val pos = binarySearchInt(ymIds, ymArtistId.toInt())
         return if (pos >= 0) ymSlots[pos] else -1
     }
 
     fun findSlotByName(rawName: String): Int {
         val candidates = ArtistNameNormalizer.lookupCandidates(rawName)
         for (key in candidates) {
-            val pos = nameHashes.binarySearch(XxHash64.hashUtf8(key))
+            val pos = binarySearchLong(nameHashes, XxHash64.hashUtf8(key))
             if (pos >= 0) return nameSlots[pos]
+        }
+        return -1
+    }
+
+    private fun binarySearchInt(array: IntArray, target: Int): Int {
+        var lo = 0
+        var hi = array.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val value = array[mid]
+            when {
+                value < target -> lo = mid + 1
+                value > target -> hi = mid - 1
+                else -> return mid
+            }
+        }
+        return -1
+    }
+
+    private fun binarySearchLong(array: LongArray, target: Long): Int {
+        var lo = 0
+        var hi = array.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val value = array[mid]
+            when {
+                value < target -> lo = mid + 1
+                value > target -> hi = mid - 1
+                else -> return mid
+            }
         }
         return -1
     }
