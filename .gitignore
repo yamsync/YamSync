@@ -24,6 +24,7 @@ hs_err_pid*.log
 AGENTS.md
 GEMINI.md
 GEMINI.md.txt
+*.py
 .android/
 .gradle_home/
 .rbpo-cache/
