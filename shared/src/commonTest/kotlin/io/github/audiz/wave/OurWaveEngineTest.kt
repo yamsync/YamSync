@@ -221,16 +221,23 @@ class OurWaveEngineTest {
         assertEquals(false, s2.shouldRebuildTail)
         assertEquals("yt:seed2", s2.dropOriginSeedId)
 
-        // 3-й скип в сильном вайбе делает мягкую коррекцию хвоста, сохраняя LOCKED и якоря.
+        // 4-й скип соседа делает мягкий пересбор, сохраняя LOCKED и якоря.
         val s3 = mood.onTrackOutcome(skip3, listenedMs = 25_000L, durationMs = 210_000L, completed = false)
         assertEquals(WaveMoodPhase.LOCKED, mood.phase)
-        assertTrue(s3.shouldRebuildTail)
+        assertFalse(s3.shouldRebuildTail)
+        val s4 = mood.onTrackOutcome(skip4, listenedMs = 15_000L, durationMs = 210_000L, completed = false)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertTrue(s4.shouldRebuildTail)
         assertTrue(mood.snapshot().positiveAnchors.isNotEmpty())
 
-        // 4-й скип подряд окончательно переводит сильный вайб в EXPLORING и очищает якоря.
-        val s4 = mood.onTrackOutcome(skip4, listenedMs = 15_000L, durationMs = 210_000L, completed = false)
+        // Продолжительная серия скипов соседей (7 подряд) или 3 скипа самого якоря сбрасывают LOCKED в EXPLORING.
+        repeat(2) { idx ->
+            mood.onTrackOutcome(sampleTrack("yt:extra$idx", "Other $idx", "Miss $idx"), 10_000L, 210_000L, completed = false)
+            assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        }
+        val s7 = mood.onTrackOutcome(sampleTrack("yt:extra2", "Other 2", "Miss 2"), 10_000L, 210_000L, completed = false)
         assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
-        assertTrue(s4.shouldRebuildTail)
+        assertTrue(s7.shouldRebuildTail)
         assertTrue(mood.snapshot().positiveAnchors.isEmpty())
 
         // Проверка затухания старых якорей: через 10 новых треков самый первый якорь сам выветривается
@@ -469,10 +476,16 @@ class OurWaveEngineTest {
         assertEquals(false, s2.shouldRebuildTail)
         assertNull(s2.dropOriginSeedId)
 
-        // 3-й скип подряд — чистый выход в EXPLORING и пересборка хвоста.
+        // 3 скипа соседей не ломают пойманный якорь; 3 скипа самого якоря чисто переводят в EXPLORING.
         val s3 = mood.onTrackOutcome(bad2, listenedMs = 3_000L, durationMs = 240_000L, completed = false)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertFalse(s3.shouldRebuildTail)
+
+        mood.onTrackOutcome(sampleTrack("yt:rox2", "Roxette", "Track 2"), 3_000L, 240_000L, completed = false)
+        mood.onTrackOutcome(sampleTrack("yt:rox3", "Roxette", "Track 3"), 3_000L, 240_000L, completed = false)
+        val anchorExit = mood.onTrackOutcome(sampleTrack("yt:rox4", "Roxette", "Track 4"), 3_000L, 240_000L, completed = false)
         assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
-        assertTrue(s3.shouldRebuildTail)
+        assertTrue(anchorExit.shouldRebuildTail)
     }
 
     @Test
@@ -543,11 +556,11 @@ class OurWaveEngineTest {
         assertEquals(WaveMoodPhase.LOCKED, mood.phase)
         assertFalse(s1.shouldRebuildTail)
 
-        // Второй скип подряд при soft-lock чисто возвращает в EXPLORING и пересобирает хвост.
+        // Скипы чужих артистов не сносят только что пойманный вайб — якоря остаются до серии из 7 или скипа самого якоря.
         val s2 = mood.onTrackOutcome(sampleTrack("yt:bad", "Other Band", "Miss"), 5_000L, 210_000L, completed = false)
-        assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
-        assertTrue(s2.shouldRebuildTail)
-        assertTrue(mood.snapshot().positiveAnchors.isEmpty())
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertFalse(s2.shouldRebuildTail)
+        assertTrue(mood.snapshot().positiveAnchors.isNotEmpty())
     }
 
     @Test

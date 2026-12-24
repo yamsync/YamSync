@@ -60,7 +60,7 @@ internal data class LocalTimeContext(
 
 internal object MicroAiTextClassifier {
     private val HOLIDAY_REGEX = Regex(
-        """\b(?:jingle\s+bells|merry\s+christmas|silent\s+night|feliz\s+navidad|last\s+christmas|santa\s+claus|sleigh\s+ride|winter\s+wonderland|white\s+christmas|all\s+i\s+want\s+for\s+christmas|we\s+wish\s+you\s+a\s+merry|deck\s+the\s+halls|frosty\s+the\s+snowman|rudolph\s+the\s+red|happy\s+new\s+year|let\s+it\s+snow|rockin'?\s+around\s+the\s+christmas\s+tree|carol\s+of\s+the\s+bells|holly\s+jolly\s+christmas|it'?s\s+beginning\s+to\s+look\s+a\s+lot\s+like\s+christmas|driving\s+home\s+for\s+christmas|wonderful\s+christmastime)\b|новый\s+год|новогодн|рождеств|в\s+лесу\s+родилась\s+елочк|дед\s+мороз|снегурочк|с\s+новым\s+годом""",
+        """\b(?:jingle\s+bells|merry\s+christmas|silent\s+night|feliz\s+navidad|last\s+christmas|santa\s+claus|sleigh\s+ride|winter\s+wonderland|white\s+christmas|all\s+i\s+want\s+for\s+christmas|we\s+wish\s+you\s+a\s+merry|deck\s+the\s+halls|frosty\s+the\s+snowman|rudolph\s+the\s+red|happy\s+new\s+year|let\s+it\s+snow|rockin'?\s+around\s+the\s+christmas\s+tree|carol\s+of\s+the\s+bells|holly\s+jolly\s+christmas|it'?s\s+beginning\s+to\s+look\s+a\s+lot\s+like\s+christmas|driving\s+home\s+for\s+christmas|wonderful\s+christmastime|do\s+they\s+know\s+it'?s\s+christmas|christmas|x-?mas)\b|новый\s+год|новогодн|рождеств|в\s+лесу\s+родилась\s+елочк|дед\s+мороз|снегурочк|с\s+новым\s+годом""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -96,9 +96,9 @@ internal object MicroAiTextClassifier {
         return HOLIDAY_REGEX.containsMatchIn(album)
     }
 
-    fun seasonalAdjustment(track: FullTrackInfo, timeContext: LocalTimeContext): Float {
+    fun seasonalAdjustment(track: FullTrackInfo, @Suppress("UNUSED_PARAMETER") timeContext: LocalTimeContext): Float {
         if (!isWinterHolidayTrack(track)) return 0f
-        return if (timeContext.isWinterHolidaySeason) 0f else -3.00f
+        return -3.00f
     }
 }
 

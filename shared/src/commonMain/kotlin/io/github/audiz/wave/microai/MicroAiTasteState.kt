@@ -473,7 +473,9 @@ internal object MicroAiCrdt {
             if (slot >= 0) dislikedSet.add(slot)
         }
         for (sig in bySlot.values) {
-            if (sig.negW >= 2.0f && sig.negW > sig.posW * 1.5f) {
+            val strictlySkipped = sig.negW >= 1.5f && sig.posW <= 0.01f
+            val stronglyDisliked = sig.negW >= 2.0f && sig.negW > sig.posW * 1.5f
+            if (strictlySkipped || stronglyDisliked) {
                 dislikedSet.add(sig.slot)
             }
         }

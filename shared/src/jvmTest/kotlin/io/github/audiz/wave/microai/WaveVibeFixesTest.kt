@@ -520,4 +520,170 @@ class WaveVibeFixesTest {
         )
         assertEquals("h1", ranked.tracks.firstOrNull()?.id, "Expected familiar hook at index 0, got ${ranked.tracks.map { it.id }}")
     }
+
+    @Test
+    fun `skipping neighbor never poisons anchor via repulsion ring or disliked slots`() {
+        val map = loadBundledMap()
+        val gregorianSlot = map.findSlotByName("Gregorian")
+        val avscvltateSlot = map.findSlotByName("Avscvltate")
+        val enigmaSlot = map.findSlotByName("Enigma")
+        val deepForestSlot = map.findSlotByName("Deep Forest")
+        assertTrue(listOf(gregorianSlot, avscvltateSlot, enigmaSlot, deepForestSlot).all { it >= 0 })
+
+        // Verify the real dataset has strong reverse similarity (>= 0.35) where old code poisoned anchors.
+        assertTrue(map.localSimilarityToAnchor(gregorianSlot, avscvltateSlot) >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD)
+        assertTrue(map.localSimilarityToAnchor(enigmaSlot, deepForestSlot) >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD)
+
+        val ring = SessionRepulsionRing()
+        ring.recordSkip("Avscvltate", avscvltateSlot, artistAffinity = 0f, explicitNotInMood = true)
+        ring.recordSkip("Deep Forest", deepForestSlot, artistAffinity = 0f, explicitNotInMood = true)
+
+        val gregRep = ring.evaluate(
+            map = map,
+            candSlots = TrackSlotMatch(gregorianSlot),
+            candArtistKey = "Gregorian",
+            protectedSlots = setOf(gregorianSlot),
+            protectedArtistKeys = setOf("gregorian"),
+        )
+        assertEquals(0f, gregRep.twinHit, 1e-6f)
+        assertEquals(0f, gregRep.subgenreRamp, 1e-6f)
+        assertFalse(
+            ring.isImmediateTwinOf(
+                map = map,
+                skippedSlot = avscvltateSlot,
+                skippedArtistKey = "Avscvltate",
+                candidateSlots = TrackSlotMatch(gregorianSlot),
+                candidateArtistKey = "Gregorian",
+                protectedSlots = setOf(gregorianSlot),
+                protectedArtistKeys = setOf("gregorian"),
+            )
+        )
+        assertEquals(1f, ring.evaluate(map, TrackSlotMatch(deepForestSlot), "Deep Forest").twinHit, 1e-6f)
+
+        // Deep Forest with negW=1.75, posW=0 must enter dislikedSlots without blocking Enigma.
+        val agg = MicroAiCrdt.aggregate(
+            mapOf(
+                "d" to MicroAiDeviceReplica(
+                    seq = 10L,
+                    artistDeltas = mapOf(
+                        "deep forest" to MicroAiArtistDelta(posW = 0f, negW = 1.75f, beta = 2.8f),
+                        "enigma" to MicroAiArtistDelta(posW = 4.9f, alpha = 4.9f),
+                    ),
+                )
+            )
+        )
+        val snap = MicroAiCrdt.rebuildClusters(map, agg, emptyList())
+        assertTrue(deepForestSlot in snap.dislikedSlots, "Strictly skipped Deep Forest (negW=1.75) should enter dislikedSlots")
+
+        val plan = VectorCatalogPoolCollector.selectTargetArtists(
+            map = map,
+            clusters = snap,
+            repulsionRing = ring,
+            sessionMood = OurWaveSessionSnapshot(
+                phase = WaveMoodPhase.LOCKED,
+                moodConfidence = 0.8f,
+                positiveAnchors = listOf(makeTrack("e1", "Enigma", "Mea Culpa")),
+            ),
+            profile = OurWaveTasteProfile(
+                artistWeights = mapOf("enigma" to 4.9f),
+                genreWeights = emptyMap(),
+                likedKeys = emptySet(),
+            ),
+            mode = OurWaveMode.PERSONAL,
+            anchorTrack = null,
+            seedTracks = emptyList(),
+            recentArtistNames = listOf("Enigma", "Enigma", "Enigma"),
+            hiddenArtists = emptySet(),
+            aiFilterMode = AiFilterMode.LABELS,
+            random = Random(5),
+        )
+        assertTrue(plan.targets.any { it.slot == enigmaSlot && it.isDirectAnchor }, "Enigma must remain direct anchor despite Deep Forest dislike/skip and recency")
+        assertTrue(plan.targets.none { it.slot == deepForestSlot }, "Disliked Deep Forest must stay excluded")
+    }
+
+    @Test
+    fun `session retains dominant anchor across neighbor skips and secondary listens, exits on 3 anchor skips`() {
+        val mood = OurWaveSessionMood()
+        val g1 = makeTrack("g1", "Gregorian", "So Sad")
+        val g2 = makeTrack("g2", "Gregorian", "Engel")
+        val era = makeTrack("e1", "Era", "Ameno")
+
+        mood.onTrackOutcome(g1, 200_000L, 210_000L, completed = true)
+        mood.onTrackOutcome(g2, 200_000L, 210_000L, completed = true)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+
+        mood.onTrackOutcome(makeTrack("n1", "Lesiëm", "Navigator"), 2_000L, 210_000L, completed = false)
+        mood.onTrackOutcome(makeTrack("n2", "Deep Forest", "Night Bird"), 2_000L, 210_000L, completed = false)
+        mood.onTrackOutcome(makeTrack("n3", "Avscvltate", "Last Christmas"), 2_000L, 210_000L, completed = false)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+
+        mood.onTrackOutcome(era, 200_000L, 210_000L, completed = true)
+        val afterEra = mood.snapshot()
+        assertEquals(WaveMoodPhase.LOCKED, afterEra.phase)
+        assertEquals("Gregorian", afterEra.positiveAnchors.first().artists.first().name)
+
+        mood.onTrackOutcome(makeTrack("g3", "Gregorian", "Track 3"), 2_000L, 210_000L, completed = false)
+        mood.onTrackOutcome(makeTrack("g4", "Gregorian", "Track 4"), 2_000L, 210_000L, completed = false)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        val exit = mood.onTrackOutcome(makeTrack("g5", "Gregorian", "Track 5"), 2_000L, 210_000L, completed = false)
+        assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
+        assertTrue(exit.shouldRebuildTail)
+        assertTrue("gregorian" in mood.snapshot().cooledArtists)
+    }
+
+    @Test
+    fun `locked personal allows up to 5 tracks of primary anchor and filters holiday and sound-a-like spam`() {
+        val map = loadBundledMap()
+        val gregorianSlot = map.findSlotByName("Gregorian")
+        assertTrue(gregorianSlot >= 0)
+        val gregTracks = (1..6).map { makeTrack("g$it", "Gregorian", "Chant $it") }
+        val others = (1..6).map { makeTrack("o$it", "Artist $it", "Song $it") }
+        val snap = TasteClusterSnapshot(
+            basisEpoch = map.basisEpoch,
+            clusters = listOf(
+                TasteCluster(0, gregorianSlot, intArrayOf(gregorianSlot), "Gregorian", 10f, 10f, 2f, FloatArray(8), map.familyId(gregorianSlot), likesCount = 5),
+            ),
+            dislikedSlots = IntArray(0),
+            scriptComfortByClass = emptyMap(),
+        )
+        val moodSnap = OurWaveSessionSnapshot(
+            phase = WaveMoodPhase.LOCKED,
+            moodConfidence = 0.9f,
+            positiveAnchors = listOf(gregTracks.first()),
+        )
+        val ctx = MicroAiRankingContext.build(
+            map = map,
+            aggregated = MicroAiCrdt.aggregate(emptyMap()),
+            clusters = snap,
+            sessionMood = moodSnap,
+            repulsionRing = SessionRepulsionRing(),
+            similarityGraph = ArtistSimilarityGraph.EMPTY,
+            mode = OurWaveMode.PERSONAL,
+            focusedArtist = null,
+            recentArtistNames = emptyList(),
+            timeContext = LocalTimeContext(month = 12, dayOfMonth = 25, isWeekend = false, dayBucket = 0),
+        )
+        val ranked = OurWaveRanker.rankAndDiversifyWithMicroAi(
+            candidates = gregTracks + others,
+            profile = OurWaveTasteProfile(
+                artistWeights = mapOf("gregorian" to 6.0f),
+                genreWeights = emptyMap(),
+                likedKeys = emptySet(),
+            ),
+            rankingContext = ctx,
+            mode = OurWaveMode.PERSONAL,
+            limit = 12,
+            recentArtistNames = emptyList(),
+            sessionMood = moodSnap,
+            explorationEpsilon = 0f,
+            random = Random(1),
+        )
+        val gregCount = ranked.tracks.count { it.artists.firstOrNull()?.name == "Gregorian" }
+        assertTrue(gregCount in 3..5, "Expected 3..5 Gregorian tracks in LOCKED batch, got $gregCount")
+
+        val decCtx = LocalTimeContext(month = 12, dayOfMonth = 25, isWeekend = false, dayBucket = 0)
+        assertEquals(-3.00f, MicroAiTextClassifier.seasonalAdjustment(makeTrack("x1", "Avscvltate", "Do They Know It's Christmas?"), decCtx), 1e-5f)
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("sq1", "Studio Group", "Runaway - Sound-A-Like")))
+        assertTrue(OurWaveRanker.isLowQualityArtistName("Studio Group"))
+    }
 }

@@ -1717,19 +1717,43 @@ class WaveManager(
         }
     }
 
-    /** 0-ms reaction on skip / "Not in mood now": prunes immediate local twins from upcoming queue. */
+    /** 0-ms reaction on skip / "Not in mood now": prunes immediate local twins from upcoming queue without touching anchors or liked tracks. */
     private fun pruneVectorTwinsFromTail(skippedSlot: Int, skippedArtistKey: String) {
         val map = getArtistVectorMap()
         if (map == null && skippedArtistKey.isBlank()) return
         val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
         if (start >= waveTracks.size) return
+        val protectedSlots = HashSet<Int>()
+        val protectedKeys = HashSet<String>()
+        for (anc in ourWaveSessionMood.snapshot().positiveAnchors) {
+            val ancRaw = anc.artists.firstOrNull()?.name.orEmpty()
+            val ancKey = ArtistNameNormalizer.normalizeArtistMatchKey(ancRaw)
+            if (ancKey.isNotEmpty()) protectedKeys.add(ancKey)
+            map?.resolveTrackSlots(anc.artists, ancRaw)?.primarySlot?.takeIf { it >= 0 }?.let { protectedSlots.add(it) }
+        }
         var removed = 0
         for (i in waveTracks.lastIndex downTo start) {
             val cand = waveTracks[i]
             val rawName = cand.artists.firstOrNull()?.name.orEmpty()
             val allNames = if (cand.artists.size > 1) cand.artists.map { it.name } else emptyList()
             val candSlots = map?.resolveTrackSlots(cand.artists, rawName)
-            if (sessionRepulsionRing.isImmediateTwinOf(map, skippedSlot, skippedArtistKey, candSlots, rawName, allNames)) {
+            val candKey = ArtistNameNormalizer.normalizeArtistMatchKey(rawName)
+            val isExactSkip = skippedArtistKey.isNotBlank() && (
+                candKey == ArtistNameNormalizer.normalizeArtistMatchKey(skippedArtistKey) ||
+                    allNames.any { ArtistNameNormalizer.normalizeArtistMatchKey(it) == ArtistNameNormalizer.normalizeArtistMatchKey(skippedArtistKey) }
+                )
+            if (!isExactSkip && isTrackCurrentlyLiked(cand)) continue
+            if (sessionRepulsionRing.isImmediateTwinOf(
+                    map = map,
+                    skippedSlot = skippedSlot,
+                    skippedArtistKey = skippedArtistKey,
+                    candidateSlots = candSlots,
+                    candidateArtistKey = rawName,
+                    candidateAllArtistKeys = allNames,
+                    protectedSlots = protectedSlots,
+                    protectedArtistKeys = protectedKeys,
+                )
+            ) {
                 waveTracks.removeAt(i)
                 removed++
             }

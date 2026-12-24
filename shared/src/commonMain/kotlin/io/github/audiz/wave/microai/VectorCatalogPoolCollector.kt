@@ -371,14 +371,22 @@ internal class VectorCatalogPoolCollector(
         }
 
         // Step C: Assemble diverse candidate pool preserving cluster/artist interleaving.
-        val perArtistLimit = 2
-        val candidates = ArrayList<Pair<String, FullTrackInfo>>(plan.targets.size * perArtistLimit)
+        val candidates = ArrayList<Pair<String, FullTrackInfo>>(plan.targets.size * DEFAULT_PER_ARTIST_LIMIT + 4)
         val seenIds = HashSet<String>(excludedNormalizedIds.size + 48)
         val seenTaste = HashSet<String>(excludedTasteKeys.size + 48)
         var ymTracks = 0
         var ytTracks = 0
 
         for (target in plan.targets) {
+            val perArtistLimit = if (
+                target.isDirectAnchor &&
+                sessionMood.phase == WaveMoodPhase.LOCKED &&
+                mode == OurWaveMode.PERSONAL
+            ) {
+                LOCKED_ANCHOR_TRACK_LIMIT
+            } else {
+                DEFAULT_PER_ARTIST_LIMIT
+            }
             val rawList = tracksBySlot[target.slot].orEmpty()
             if (rawList.isEmpty()) continue
             val usable = rawList.filter { track ->
@@ -401,7 +409,11 @@ internal class VectorCatalogPoolCollector(
             // Mild stratification inside artist's top-10: mix top-4 hits with deep cuts (ranks 5..10).
             val head = usable.take(4).shuffled(random)
             val tail = usable.drop(4).shuffled(random)
-            val picked = (head.take(2) + tail.take(1) + head.drop(2) + tail.drop(1)).take(perArtistLimit)
+            val picked = if (perArtistLimit > DEFAULT_PER_ARTIST_LIMIT) {
+                (head + tail).take(perArtistLimit)
+            } else {
+                (head.take(2) + tail.take(1) + head.drop(2) + tail.drop(1)).take(perArtistLimit)
+            }
 
             for (track in picked) {
                 val normId = normalizeCanonicalTrackId(track.id)
@@ -500,6 +512,8 @@ internal class VectorCatalogPoolCollector(
         private const val YT_RATE_LIMIT_COOLDOWN_MS = 60_000L
         private const val INTER_YT_REQUEST_DELAY_MS = 180L
         private const val DEFAULT_TARGET_ARTISTS = 12
+        private const val DEFAULT_PER_ARTIST_LIMIT = 2
+        private const val LOCKED_ANCHOR_TRACK_LIMIT = 6
         private const val MIN_NEIGHBOR_LOCAL_SIM = 0.10f
         private const val MIN_COLLAB_LOCAL_SIM = 0.08f
         private const val MIN_ALIAS_DEDUP_LOCAL_SIM = 0.25f
@@ -598,6 +612,28 @@ internal class VectorCatalogPoolCollector(
                 .takeLast(4)
                 .map(::normalizeTrackTastePart)
                 .filterTo(HashSet()) { it.isNotEmpty() }
+            val protectedSlots = HashSet<Int>()
+            val protectedKeys = HashSet<String>()
+            val (initSolo, initCollab) = sessionMood.positiveAnchors.partition { it.artists.size <= 1 }
+            val initFams = HashSet<Int>()
+            for (anc in initSolo + initCollab) {
+                val rawName = anc.artists.firstOrNull()?.name.orEmpty()
+                val matchKey = ArtistNameNormalizer.normalizeArtistMatchKey(rawName)
+                if (matchKey.isNotEmpty()) protectedKeys.add(matchKey)
+                val slot = map.resolveAnchorSlotForSession(anc.artists, rawName, initFams)
+                if (slot >= 0) {
+                    protectedSlots.add(slot)
+                    val fam = map.familyId(slot)
+                    if (fam > 0) initFams.add(fam)
+                }
+            }
+            for ((artistTaste, weight) in profile.artistWeights) {
+                if (weight > 0.35f) {
+                    val mk = ArtistNameNormalizer.normalizeArtistMatchKey(artistTaste)
+                    if (mk.isNotEmpty()) protectedKeys.add(mk)
+                }
+            }
+            val dislikedSlotSet = clusters.dislikedSlots.toHashSet()
 
             fun isSlotBlocked(slot: Int, allowRecentAnchor: Boolean = false): Boolean {
                 if (slot < 0 || slot >= map.artistCount) return true
@@ -611,19 +647,34 @@ internal class VectorCatalogPoolCollector(
                 if (matchKey in hiddenKeys || tasteKey in cooledTaste || tasteKey in profile.highSkipArtists) {
                     return true
                 }
-                if (allowRecentAnchor) {
-                    if (tasteKey in veryRecentTaste) return true
-                } else {
-                    if (tasteKey in recentCooldownTaste) return true
+                val skipRecentForLockedAnchor = allowRecentAnchor &&
+                    sessionMood.phase == WaveMoodPhase.LOCKED &&
+                    mode == OurWaveMode.PERSONAL
+                if (!skipRecentForLockedAnchor) {
+                    if (allowRecentAnchor) {
+                        if (tasteKey in veryRecentTaste) return true
+                    } else {
+                        if (tasteKey in recentCooldownTaste) return true
+                    }
                 }
                 if (mode == OurWaveMode.DISCOVER) {
                     val knownW = profile.artistWeights[tasteKey] ?: 0f
                     if (knownW > 0.35f) return true
                 }
-                val rep = repulsionRing.evaluate(map, TrackSlotMatch(slot), matchKey)
+                val isProtected = slot in protectedSlots || matchKey in protectedKeys || (profile.artistWeights[tasteKey] ?: 0f) > 0.35f
+                val rep = repulsionRing.evaluate(
+                    map = map,
+                    candSlots = TrackSlotMatch(slot),
+                    candArtistKey = matchKey,
+                    protectedSlots = if (isProtected) setOf(slot) else emptySet(),
+                    protectedArtistKeys = if (isProtected) setOf(matchKey) else emptySet(),
+                )
                 if (rep.twinHit > 0f) return true
-                for (dSlot in clusters.dislikedSlots) {
-                    if (map.localSimilarityToAnchor(slot, dSlot) >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD) return true
+                if (slot in dislikedSlotSet) return true
+                if (!isProtected) {
+                    for (dSlot in clusters.dislikedSlots) {
+                        if (map.localSimilarityToAnchor(slot, dSlot) >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD) return true
+                    }
                 }
                 return false
             }
@@ -747,7 +798,10 @@ internal class VectorCatalogPoolCollector(
                             val score = agg.bestSim + graphBonus + famBonus + eraBonus + ymBonus - subRep * 0.35f + random.nextFloat() * 0.06f
                             agg to score
                         }
-                        .sortedByDescending { it.second }
+                        .sortedWith(
+                            compareByDescending<Pair<CandidateAgg, Float>> { it.first.isDirectAnchor }
+                                .thenByDescending { it.second }
+                        )
                         .map { it.first }
                     val targets = ArrayList<CatalogTargetArtist>(maxArtists)
                     val selectedAliases = ArrayList<Pair<Int, String>>(maxArtists)

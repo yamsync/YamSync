@@ -1189,6 +1189,15 @@ internal object OurWaveRanker {
         }
 
         val interleaveClusters = sessionMood.phase == WaveMoodPhase.EXPLORING && originSeedsByTrackId.isNotEmpty()
+        val primaryAnchorArtistNorm = if (
+            sessionMood.phase == WaveMoodPhase.LOCKED &&
+            mode == OurWaveMode.PERSONAL &&
+            focusedArtist == null
+        ) {
+            rankingContext.positiveAnchorArtists.firstOrNull()?.let(::normalizeTrackTastePart)?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
         val canExplore = safeEpsilon > 0f && focusedArtist == null
         val picks = selectDiversified(
             candidates = scored,
@@ -1205,6 +1214,7 @@ internal object OurWaveRanker {
             canExplore = canExplore,
             safeEpsilon = safeEpsilon,
             random = random,
+            primaryAnchorArtistNorm = primaryAnchorArtistNorm,
         )
 
         val selected = ArrayList<FullTrackInfo>(picks.size)
@@ -1257,6 +1267,7 @@ internal object OurWaveRanker {
         canExplore: Boolean,
         safeEpsilon: Float,
         random: Random,
+        primaryAnchorArtistNorm: String? = null,
     ): List<DiversifiedPick> {
         val pool = candidates.toMutableList()
         val pickedList = ArrayList<DiversifiedPick>(minOf(limit, pool.size))
@@ -1293,13 +1304,23 @@ internal object OurWaveRanker {
                 val cand = pool[i]
                 val artist = cand.primaryArtist
                 val isFocused = focusedArtist != null && artist == focusedArtist
+                val isPrimaryAnchor = primaryAnchorArtistNorm != null && artist == primaryAnchorArtistNorm
                 val batchCount = if (artist.isEmpty()) 0 else artistCountsInBatch[artist] ?: 0
-                if (!isFocused && hardMaxPerArtist != null && artist.isNotEmpty() && batchCount >= hardMaxPerArtist) {
+                val effectiveHardMax = if (isPrimaryAnchor) LOCKED_ANCHOR_MAX_IN_BATCH else hardMaxPerArtist
+                val effectiveMaxInBatch = if (isPrimaryAnchor) LOCKED_ANCHOR_MAX_IN_BATCH else maxPerArtistInBatch
+                if (!isFocused && effectiveHardMax != null && artist.isNotEmpty() && batchCount >= effectiveHardMax) {
                     continue
                 }
-                val recentOccurrences = if (artist.isEmpty()) 0 else recentWindow.count { it == artist }
+                val recentOccurrences = if (artist.isEmpty()) {
+                    0
+                } else if (isPrimaryAnchor) {
+                    val tailSize = minOf(recentWindow.size, LOCKED_ANCHOR_MIN_SPACING)
+                    (recentWindow.size - tailSize until recentWindow.size).count { recentWindow[it] == artist }
+                } else {
+                    recentWindow.count { it == artist }
+                }
                 val familiarSpacingOk = isFocused || !cand.isFamiliar || mode == OurWaveMode.OFFLINE || tracksSinceLastFamiliar >= effectiveFamiliarSpacing
-                val satisfiesStrict = isFocused || ((artist.isEmpty() || (batchCount < maxPerArtistInBatch && recentOccurrences == 0)) && familiarSpacingOk)
+                val satisfiesStrict = isFocused || ((artist.isEmpty() || (batchCount < effectiveMaxInBatch && recentOccurrences == 0)) && familiarSpacingOk)
                 val clusterBonus = if (interleaveClusters && cand.originSeed != null) {
                     val originCount = originCountsInBatch[cand.originSeed] ?: 0
                     val coverageBoost = when (originCount) {
@@ -1639,11 +1660,11 @@ internal object OurWaveRanker {
     }
 
     private val LOW_QUALITY_TITLE_REGEX = Regex(
-        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|remix\s+this\s+short|youtube\s+shorts?)\b|\b(?:128|192|256|320)kbit|[\(\[]\s*(?:lyrics?|outro|intro|interlude|skit|beats\s+intro)\s*[\)\]]|\blyrics?\s+video\b|\b(?:outro|interlude|skit)\s*$|\|\s*(?:female\s+|male\s+|acoustic\s+)?cover\b|#(?:shorts?|findamelody)\b""",
+        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|sound[- ]?a[- ]?like|remix\s+this\s+short|youtube\s+shorts?)\b|\b(?:128|192|256|320)kbit|[\(\[]\s*(?:lyrics?|outro|intro|interlude|skit|beats\s+intro)\s*[\)\]]|\blyrics?\s+video\b|\b(?:outro|interlude|skit)\s*$|\|\s*(?:female\s+|male\s+|acoustic\s+)?cover\b|#(?:shorts?|findamelody)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val LOW_QUALITY_ARTIST_REGEX = Regex(
-        """\b(?:7clouds|tribute\s+band|greatest\s+hits|the\s+big\s+80s\s+guys|classic\s+sounds|movie\s+sounds\s+unlimited|karaoke|cover\s+band|(?:80|90)'?s\s+hits)\b""",
+        """\b(?:7clouds|tribute\s+band|studio\s+group|greatest\s+hits|the\s+big\s+80s\s+guys|classic\s+sounds|movie\s+sounds\s+unlimited|karaoke|cover\s+band|(?:80|90)'?s\s+hits)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val PROMPT_ALLOWS_EDITS_REGEX = Regex(
@@ -1705,6 +1726,8 @@ internal object OurWaveRanker {
     private const val SESSION_COOLDOWN_WINDOW = 14
     private const val FAMILIAR_MIN_SPACING = 5
     private const val EXPLORING_FAMILIAR_MIN_SPACING = 3
+    private const val LOCKED_ANCHOR_MAX_IN_BATCH = 5
+    private const val LOCKED_ANCHOR_MIN_SPACING = 2
 }
 
 data class OurWaveBatchResult internal constructor(

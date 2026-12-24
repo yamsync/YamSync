@@ -165,9 +165,30 @@ internal object MicroAiRanker {
         val bestClusterIdx = bestCluster?.index ?: -1
         x[MicroAiWeightSpec.IDX_BEST_CLUSTER_SIM] = bestClusterScore.coerceIn(0f, 1f)
 
+        val isProtectedAnchorOrLiked = isLiked ||
+            rawArtistWeight > 0.35f ||
+            (candPrimary >= 0 && candPrimary in context.positiveAnchorSlots)
+        val protectedSlotsForCand = if (isProtectedAnchorOrLiked && candPrimary >= 0) {
+            setOf(candPrimary)
+        } else {
+            emptySet()
+        }
+        val protectedKeysForCand = if (isProtectedAnchorOrLiked && primaryArtistRaw.isNotEmpty()) {
+            setOf(ArtistNameNormalizer.normalizeArtistMatchKey(primaryArtistRaw))
+        } else {
+            emptySet()
+        }
+
         // 2 & 3: repulsion_twin & repulsion_subgenre from SessionRepulsionRing.
         val allArtistNames = if (track.artists.size > 1) track.artists.map { it.name } else emptyList()
-        val rep = context.repulsionRing.evaluate(map, candSlots, primaryArtistRaw, allArtistNames)
+        val rep = context.repulsionRing.evaluate(
+            map = map,
+            candSlots = candSlots,
+            candArtistKey = primaryArtistRaw,
+            candAllArtistKeys = allArtistNames,
+            protectedSlots = protectedSlotsForCand,
+            protectedArtistKeys = protectedKeysForCand,
+        )
         if (rep.twinHit > 0f || rep.subgenreRamp > 0f) {
             x[MicroAiWeightSpec.IDX_REPULSION_TWIN] = rep.twinHit
             x[MicroAiWeightSpec.IDX_REPULSION_SUBGENRE] = rep.subgenreRamp
@@ -176,11 +197,13 @@ internal object MicroAiRanker {
             x[MicroAiWeightSpec.IDX_REPULSION_SUBGENRE] = 1f
         }
 
-        // 4: dislike_sim against V_dislike slots (unattenuated across collaboration participants).
+        // 4: dislike_sim against V_dislike slots (never spread a neighbor's dislike onto anchors/liked artists).
         var maxDislikeRamp = 0f
         if (map != null && candSlots != null && context.clusters.dislikedSlots.isNotEmpty()) {
             for (dSlot in context.clusters.dislikedSlots) {
-                val s = map.trackToAnchorMaxLocalSimilarity(candSlots, dSlot)
+                val isExactDislike = candSlots.primarySlot == dSlot || candSlots.secondarySlot == dSlot
+                if (!isExactDislike && isProtectedAnchorOrLiked) continue
+                val s = if (isExactDislike) 1f else map.trackToAnchorMaxLocalSimilarity(candSlots, dSlot)
                 if (s > ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD) {
                     val ramp = ((s - ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD) /
                         (1f - ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD)).coerceIn(0f, 1f)

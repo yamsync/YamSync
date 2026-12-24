@@ -74,6 +74,8 @@ internal class SessionRepulsionRing(
         candSlots: TrackSlotMatch?,
         candArtistKey: String,
         candAllArtistKeys: List<String> = emptyList(),
+        protectedSlots: Set<Int> = emptySet(),
+        protectedArtistKeys: Set<String> = emptySet(),
     ): RepulsionSignals {
         val (snap, currentStep) = snapshot()
         if (snap.isEmpty()) return RepulsionSignals(0f, 0f)
@@ -83,6 +85,8 @@ internal class SessionRepulsionRing(
         } else {
             emptyList()
         }
+        val isProtected = (candSlots != null && candSlots.primarySlot in protectedSlots) ||
+            (normCand.isNotEmpty() && normCand in protectedArtistKeys)
         var twinHit = 0f
         var maxSubgenre = 0f
 
@@ -94,6 +98,8 @@ internal class SessionRepulsionRing(
             val exactNameMatch = entry.artistKey.isNotEmpty() && (
                 normCand == entry.artistKey || normExtras.any { it == entry.artistKey }
             )
+            // Never let skipping a neighbor poison an active anchor or positively-rated artist via reverse vector similarity.
+            if (!exactNameMatch && isProtected) continue
             val sim = when {
                 exactNameMatch -> 1.0f
                 map != null && candSlots != null && entry.slot >= 0 ->
@@ -120,6 +126,8 @@ internal class SessionRepulsionRing(
         candidateSlots: TrackSlotMatch?,
         candidateArtistKey: String,
         candidateAllArtistKeys: List<String> = emptyList(),
+        protectedSlots: Set<Int> = emptySet(),
+        protectedArtistKeys: Set<String> = emptySet(),
     ): Boolean {
         val normSkip = ArtistNameNormalizer.normalizeArtistMatchKey(skippedArtistKey)
         val normCand = ArtistNameNormalizer.normalizeArtistMatchKey(candidateArtistKey)
@@ -130,6 +138,11 @@ internal class SessionRepulsionRing(
             ) {
                 return true
             }
+        }
+        if ((candidateSlots != null && candidateSlots.primarySlot in protectedSlots) ||
+            (normCand.isNotEmpty() && normCand in protectedArtistKeys)
+        ) {
+            return false
         }
         if (map == null || skippedSlot < 0 || candidateSlots == null) return false
         return map.trackToAnchorMaxLocalSimilarity(candidateSlots, skippedSlot) >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD
