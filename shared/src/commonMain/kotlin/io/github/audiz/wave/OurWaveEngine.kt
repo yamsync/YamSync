@@ -2057,10 +2057,16 @@ class OurWaveEngine internal constructor(
 
         val fallbacksEnabled = isFallbackSourcesEnabled()
         val vectorMap = getArtistVectorMap()
-        val sbAssignment = switchbackController?.currentAssignment(mode, vectorMap != null)
+        val youtubeAvailable = checkYouTubeAvailable()
+        val forceYandexMicroAi = !youtubeAvailable && hasYandexAccessToken() && mode != OurWaveMode.AI_PROMPT
+        val sbAssignment = if (forceYandexMicroAi) {
+            null
+        } else {
+            switchbackController?.currentAssignment(mode, vectorMap != null)
+        }
         val wantVectorCatalog = vectorMap != null &&
             aiRecoverySeeds.isEmpty() &&
-            sbAssignment?.arm == WavePoolArm.VECTOR_CATALOG
+            (forceYandexMicroAi || sbAssignment?.arm == WavePoolArm.VECTOR_CATALOG)
 
         var usingVectorCatalogPool = false
         var vectorAnchorOriginKeys: Set<String> = emptySet()
@@ -2110,7 +2116,7 @@ class OurWaveEngine internal constructor(
                 shouldSkipTrack = shouldSkipTrack,
                 isRecentRepeat = isRecentRepeat,
                 hasYandexAccessToken = hasYandexAccessToken(),
-                isYouTubeAvailable = checkYouTubeAvailable,
+                isYouTubeAvailable = { youtubeAvailable },
                 aiFilterMode = getAiFilterMode(),
                 localCatalog = localCatalog,
                 deadTrackIds = deadTrackIdsStore,
@@ -2143,7 +2149,7 @@ class OurWaveEngine internal constructor(
         val radioResult: RadioCollectionResult = if (preCollectedResult != null) {
             preCollectedResult
         } else {
-            val ytRadioResult = if (checkYouTubeAvailable()) {
+            val ytRadioResult = if (youtubeAvailable) {
                 collectYouTubeRadioCandidates(
                     seedTracks = seedTracks,
                     userLikesCyrillicRatio = userLikesCyrillicRatio,

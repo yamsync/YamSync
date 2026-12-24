@@ -60,6 +60,8 @@ internal class LocalTrackCatalog(
         artistSlot: Int,
         mode: OurWaveMode,
         preferYandex: Boolean,
+        allowYandex: Boolean = true,
+        allowYouTube: Boolean = true,
         maxTracks: Int = 10,
     ): List<FullTrackInfo> {
         if (artistSlot < 0 || artistSlot >= map.artistCount || maxTracks <= 0) return emptyList()
@@ -68,8 +70,16 @@ internal class LocalTrackCatalog(
         val seenTaste = HashSet<String>(maxTracks * 2)
         val isDead: (String) -> Boolean = { id -> deadTrackIds?.isDead(id) == true }
 
+        fun isAllowedSource(trackId: String): Boolean {
+            if (trackId.startsWith("local:")) return true
+            if (trackId.startsWith("yt:")) return allowYouTube
+            if (trackId.startsWith("sc:") || trackId.startsWith("dz:")) return true
+            return allowYandex
+        }
+
         fun addIfFresh(track: FullTrackInfo): Boolean {
             if (out.size >= maxTracks) return false
+            if (!isAllowedSource(track.id)) return false
             if (isDead(track.id)) return false
             val normId = normalizeCanonicalTrackId(track.id)
             if (normId.isBlank() || !seenIds.add(normId)) return false
@@ -98,6 +108,8 @@ internal class LocalTrackCatalog(
                 artistSlot = artistSlot,
                 map = map,
                 preferYandex = preferYandex,
+                allowYandex = allowYandex,
+                allowYouTube = allowYouTube,
                 isDeadTrackId = isDead,
             )
             for (t in seedTracks) {

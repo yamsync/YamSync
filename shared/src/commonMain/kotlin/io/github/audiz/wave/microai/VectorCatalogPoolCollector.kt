@@ -118,6 +118,7 @@ internal class VectorCatalogPoolCollector(
         deadTrackIds: DeadTrackIdsStore? = null,
         random: Random = Random.Default,
     ): VectorCatalogCollectionResult {
+        val allowYouTube = isYouTubeAvailable()
         val plan = selectTargetArtists(
             map = map,
             clusters = clusters,
@@ -131,6 +132,7 @@ internal class VectorCatalogPoolCollector(
             hiddenArtists = hiddenArtists,
             aiFilterMode = aiFilterMode,
             preferYandexIds = hasYandexAccessToken,
+            requireYandexId = hasYandexAccessToken && !allowYouTube,
             random = random,
         )
         if (plan.targets.isEmpty()) {
@@ -268,6 +270,8 @@ internal class VectorCatalogPoolCollector(
                     artistSlot = target.slot,
                     mode = mode,
                     preferYandex = hasYandexAccessToken,
+                    allowYandex = hasYandexAccessToken,
+                    allowYouTube = allowYouTube,
                     maxTracks = TOP_TRACKS_CACHE_PER_ARTIST,
                 )
                 if (localTracks.isNotEmpty()) {
@@ -282,7 +286,7 @@ internal class VectorCatalogPoolCollector(
         val missingForYt = needYouTubeCheck.filter { target ->
             (tracksBySlot[target.slot]?.size ?: 0) < MIN_USABLE_TRACKS_PER_ARTIST
         }
-        if (missingForYt.isNotEmpty()) {
+        if (allowYouTube && missingForYt.isNotEmpty()) {
             val ytFetchQueue = ArrayList<CatalogTargetArtist>()
             for (target in missingForYt) {
                 val cached = getCachedYouTube(target.matchKey, now)
@@ -298,7 +302,7 @@ internal class VectorCatalogPoolCollector(
                     ytFetchQueue.add(target)
                 }
             }
-            if (ytFetchQueue.isNotEmpty() && !isYtRateLimited(now) && isYouTubeAvailable()) {
+            if (ytFetchQueue.isNotEmpty() && !isYtRateLimited(now)) {
                 var ytCalls = 0
                 for (target in ytFetchQueue) {
                     if (ytCalls >= MAX_YT_ARTIST_FETCHES_PER_BATCH) break
@@ -347,6 +351,8 @@ internal class VectorCatalogPoolCollector(
                     artistSlot = target.slot,
                     mode = mode,
                     preferYandex = hasYandexAccessToken,
+                    allowYandex = hasYandexAccessToken,
+                    allowYouTube = allowYouTube,
                     maxTracks = TOP_TRACKS_CACHE_PER_ARTIST,
                 )
                 if (localTracks.isNotEmpty()) {
@@ -516,6 +522,7 @@ internal class VectorCatalogPoolCollector(
             hiddenArtists: Set<String>,
             aiFilterMode: AiFilterMode,
             preferYandexIds: Boolean = true,
+            requireYandexId: Boolean = false,
             maxArtists: Int = DEFAULT_TARGET_ARTISTS,
             random: Random = Random.Default,
         ): SelectedArtistsPlan {
@@ -534,6 +541,7 @@ internal class VectorCatalogPoolCollector(
             fun isSlotBlocked(slot: Int, allowRecentAnchor: Boolean = false): Boolean {
                 if (slot < 0 || slot >= map.artistCount) return true
                 if (excludeConfirmedAi && map.aiLevel(slot) >= 2) return true
+                if (requireYandexId && map.ymArtistId(slot) <= 0L) return true
                 val display = map.displayName(slot)
                 if (display.isBlank()) return true
                 val matchKey = ArtistNameNormalizer.normalizeArtistMatchKey(display)
@@ -616,20 +624,24 @@ internal class VectorCatalogPoolCollector(
                             }
                         }
                     }
-                    val ranked = bySlot.values.sortedByDescending { agg ->
-                        val famBonus = if (anchorFamilies.isNotEmpty() && map.familyId(agg.slot) in anchorFamilies) 0.06f else 0f
-                        val yr = map.canonicalYear(agg.slot)
-                        val eraBonus = if (yr > 0 && anchorYears.isNotEmpty()) {
-                            val minDiff = anchorYears.minOf { abs(it - yr) }
-                            (1f - minDiff / 15f).coerceIn(0f, 1f) * 0.04f
-                        } else {
-                            0f
+                    val ranked = bySlot.values
+                        .map { agg ->
+                            val famBonus = if (anchorFamilies.isNotEmpty() && map.familyId(agg.slot) in anchorFamilies) 0.06f else 0f
+                            val yr = map.canonicalYear(agg.slot)
+                            val eraBonus = if (yr > 0 && anchorYears.isNotEmpty()) {
+                                val minDiff = anchorYears.minOf { abs(it - yr) }
+                                (1f - minDiff / 15f).coerceIn(0f, 1f) * 0.04f
+                            } else {
+                                0f
+                            }
+                            val ymBonus = if (preferYandexIds && map.ymArtistId(agg.slot) > 0L) 0.04f else 0f
+                            val matchKey = ArtistNameNormalizer.normalizeArtistMatchKey(map.displayName(agg.slot))
+                            val subRep = repulsionRing.evaluate(map, TrackSlotMatch(agg.slot), matchKey).subgenreRamp
+                            val score = agg.bestSim + famBonus + eraBonus + ymBonus - subRep * 0.35f + random.nextFloat() * 0.08f
+                            agg to score
                         }
-                        val ymBonus = if (preferYandexIds && map.ymArtistId(agg.slot) > 0L) 0.04f else 0f
-                        val matchKey = ArtistNameNormalizer.normalizeArtistMatchKey(map.displayName(agg.slot))
-                        val subRep = repulsionRing.evaluate(map, TrackSlotMatch(agg.slot), matchKey).subgenreRamp
-                        agg.bestSim + famBonus + eraBonus + ymBonus - subRep * 0.35f + random.nextFloat() * 0.08f
-                    }
+                        .sortedByDescending { it.second }
+                        .map { it.first }
                     val targets = ranked.take(maxArtists).map { agg ->
                         makeTarget(agg.slot, agg.bestOrigin, agg.bestSim, agg.isDirectAnchor)
                     }
@@ -691,10 +703,12 @@ internal class VectorCatalogPoolCollector(
                             !isSlotBlocked(nbr.slot) &&
                             (mode != OurWaveMode.DISCOVER || nbr.score <= 0.88f)
                     }
-                    .sortedByDescending { nbr ->
+                    .map { nbr ->
                         val ymBonus = if (preferYandexIds && map.ymArtistId(nbr.slot) > 0L) 0.05f else 0f
-                        nbr.score + ymBonus + random.nextFloat() * 0.14f
+                        nbr to (nbr.score + ymBonus + random.nextFloat() * 0.14f)
                     }
+                    .sortedByDescending { it.second }
+                    .map { it.first }
                 for (nbr in neighbors) {
                     if (bucket.size >= 4) break
                     if (usedSlots.add(nbr.slot)) {

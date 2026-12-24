@@ -96,8 +96,11 @@ internal class SeedCatalog private constructor(
         artistSlot: Int,
         map: ArtistVectorMap,
         preferYandex: Boolean,
+        allowYandex: Boolean = true,
+        allowYouTube: Boolean = true,
         isDeadTrackId: (String) -> Boolean = { false },
     ): List<FullTrackInfo> {
+        if (!allowYandex && !allowYouTube) return emptyList()
         val entries = entriesForSlot(artistSlot)
         if (entries.isEmpty()) return emptyList()
         val artistName = map.displayName(artistSlot)
@@ -105,8 +108,8 @@ internal class SeedCatalog private constructor(
         val artistInfo = listOf(FullArtistInfo(id = ymArtistId, name = artistName))
         val out = ArrayList<FullTrackInfo>(entries.size)
         for (entry in entries) {
-            val ymIdStr = if (entry.ymAvailable) entry.ymTrackId.toString() else null
-            val ytIdStr = entry.ytVideoId?.let { "yt:$it" }
+            val ymIdStr = if (allowYandex && entry.ymAvailable) entry.ymTrackId.toString() else null
+            val ytIdStr = if (allowYouTube) entry.ytVideoId?.let { "yt:$it" } else null
             val ymUsable = ymIdStr != null && !isDeadTrackId(ymIdStr)
             val ytUsable = ytIdStr != null && !isDeadTrackId(ytIdStr)
             val primaryId: String

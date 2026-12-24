@@ -149,9 +149,9 @@ class MicroAiStep22Test {
             aiFilterMode = AiFilterMode.SKIP_IN_WAVE,
             random = Random(7),
         )
-        assertTrue(explorePlan.targets.size >= 6, "Expected >=6 targets in EXPLORING, got ${explorePlan.targets.size}")
-        assertTrue(explorePlan.targets.none { it.slot == kinoSlot }, "Repulsed Кино must be excluded")
-        assertTrue(explorePlan.targets.all { map.aiLevel(it.slot) < 2 }, "Confirmed AI must be excluded in SKIP_IN_WAVE")
+        assertTrue(explorePlan.targets.size >= 6, "FAILED explore size=${explorePlan.targets.size} clusters=${clusters.clusters.size}")
+        assertTrue(explorePlan.targets.none { it.slot == kinoSlot }, "FAILED Repulsed Кино must be excluded")
+        assertTrue(explorePlan.targets.all { map.aiLevel(it.slot) < 2 }, "FAILED Confirmed AI must be excluded")
 
         // DISCOVER: excludes known liked artists (weights > 0.35).
         val discoverPlan = VectorCatalogPoolCollector.selectTargetArtists(
@@ -168,10 +168,10 @@ class MicroAiStep22Test {
             aiFilterMode = AiFilterMode.SKIP_IN_WAVE,
             random = Random(9),
         )
-        assertTrue(discoverPlan.targets.size >= 5)
+        assertTrue(discoverPlan.targets.size >= 5, "FAILED discover size=${discoverPlan.targets.size}")
         assertTrue(
             discoverPlan.targets.none { it.matchKey in setOf("кино", "daft punk", "enigma", "within temptation") },
-            "DISCOVER must not pick already known liked artists",
+            "FAILED DISCOVER picked known artist: ${discoverPlan.targets.map { it.matchKey }}",
         )
 
         // LOCKED on Enigma: selects close Enigma peers & tags anchorOriginSeedKeys.
@@ -193,11 +193,14 @@ class MicroAiStep22Test {
             aiFilterMode = AiFilterMode.SKIP_IN_WAVE,
             random = Random(11),
         )
-        assertTrue(lockedPlan.targets.size >= 6)
-        assertTrue("anchor:$enigmaSlot" in lockedPlan.anchorOriginSeedKeys)
-        assertTrue(lockedPlan.targets.all { it.originSeed == "anchor:$enigmaSlot" })
+        assertTrue(lockedPlan.targets.size >= 6, "FAILED locked size=${lockedPlan.targets.size}")
+        assertTrue("anchor:$enigmaSlot" in lockedPlan.anchorOriginSeedKeys, "FAILED anchorOrigin missing")
+        assertTrue(lockedPlan.targets.all { it.originSeed == "anchor:$enigmaSlot" }, "FAILED origin mismatch")
         // Every non-anchor target must have real density-normalized localSimilarity >= 0.10 to Enigma.
-        assertTrue(lockedPlan.targets.all { it.slot == enigmaSlot || map.localSimilarity(it.slot, enigmaSlot) >= 0.10f })
+        assertTrue(
+            lockedPlan.targets.all { it.slot == enigmaSlot || map.localSimilarity(it.slot, enigmaSlot) >= 0.10f },
+            "FAILED locked localSim < 0.10",
+        )
     }
 
     @Test

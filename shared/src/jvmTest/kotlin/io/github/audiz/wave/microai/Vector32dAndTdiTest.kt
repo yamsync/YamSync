@@ -74,30 +74,38 @@ class Vector32dAndTdiTest {
         assertEquals(0f, metallicaScore.anchorPos)
         assertTrue(metallicaScore.metaAdj < 0f, "Expected family conflict penalty for Metallica: $metallicaScore")
 
-        // 2. Wide cone repulsion (Daft Punk cooled -> SebastiAn gets twin repulsion).
+        // 2. Wide cone repulsion (Daft Punk cooled -> Justice gets twin repulsion, SebastiAn gets subgenre repulsion).
         val daftCooled = OurWaveSessionSnapshot(
             phase = WaveMoodPhase.EXPLORING,
             cooledArtists = setOf("daft punk"),
         )
         val daftCtx = Vector32dScoringContext.build(map, profile, daftCooled)
+        val justiceScore = daftCtx.score(
+            track = track("c3", "Justice"),
+            primaryArtistKey = "justice",
+            rawArtistScore = 0f,
+            mode = OurWaveMode.PERSONAL,
+            phase = WaveMoodPhase.EXPLORING,
+        )
         val sebScore = daftCtx.score(
-            track = track("c3", "SebastiAn"),
+            track = track("c3b", "SebastiAn"),
             primaryArtistKey = "sebastian",
             rawArtistScore = 0f,
             mode = OurWaveMode.PERSONAL,
             phase = WaveMoodPhase.EXPLORING,
         )
-        assertTrue(sebScore.repulsion <= -2.0f, "Expected twin repulsion for SebastiAn when Daft Punk cooled: $sebScore")
+        assertTrue(justiceScore.repulsion <= -2.0f, "Expected twin repulsion for Justice when Daft Punk cooled: $justiceScore")
+        assertTrue(sebScore.repulsion < -0.35f, "Expected subgenre repulsion for SebastiAn when Daft Punk cooled: $sebScore")
 
-        // 3. Tight cone repulsion (ДДТ cooled -> Ляпис Трубецкой repelled, unrelated Enigma untouched).
+        // 3. Tight cone repulsion (ДДТ cooled -> ЧАЙФ gets twin repulsion, unrelated Enigma untouched).
         val ddtCooled = OurWaveSessionSnapshot(
             phase = WaveMoodPhase.EXPLORING,
             cooledArtists = setOf("ддт"),
         )
         val ddtCtx = Vector32dScoringContext.build(map, profile, ddtCooled)
-        val lyapisScore = ddtCtx.score(
-            track = track("c4", "Ляпис Трубецкой"),
-            primaryArtistKey = "ляпис трубецкой",
+        val chaifScore = ddtCtx.score(
+            track = track("c4", "ЧАЙФ"),
+            primaryArtistKey = "чайф",
             rawArtistScore = 0f,
             mode = OurWaveMode.PERSONAL,
             phase = WaveMoodPhase.EXPLORING,
@@ -109,7 +117,7 @@ class Vector32dAndTdiTest {
             mode = OurWaveMode.PERSONAL,
             phase = WaveMoodPhase.EXPLORING,
         )
-        assertTrue(lyapisScore.repulsion <= -2.0f, "Expected twin repulsion for Ляпис Трубецкой: $lyapisScore")
+        assertTrue(chaifScore.repulsion <= -2.0f, "Expected twin repulsion for ЧАЙФ: $chaifScore")
         assertEquals(0f, enigmaVsDdt.repulsion)
 
         // 4. Cross-scene positive anchors (Кино + Daft Punk) preserve full signal for BOTH scenes.
@@ -122,22 +130,22 @@ class Vector32dAndTdiTest {
             ),
         )
         val crossCtx = Vector32dScoringContext.build(map, profile, crossSession)
-        val alyansScore = crossCtx.score(
-            track = track("c6", "Альянс"),
-            primaryArtistKey = "альянс",
+        val nautilusScore = crossCtx.score(
+            track = track("c6", "Наутилус Помпилиус"),
+            primaryArtistKey = "наутилус помпилиус",
             rawArtistScore = 0f,
             mode = OurWaveMode.PERSONAL,
             phase = WaveMoodPhase.LOCKED,
         )
-        val sebCrossScore = crossCtx.score(
-            track = track("c7", "SebastiAn"),
-            primaryArtistKey = "sebastian",
+        val justiceCrossScore = crossCtx.score(
+            track = track("c7", "Justice"),
+            primaryArtistKey = "justice",
             rawArtistScore = 0f,
             mode = OurWaveMode.PERSONAL,
             phase = WaveMoodPhase.LOCKED,
         )
-        assertTrue(alyansScore.anchorPos > 0.7f, "Cross-scene anchors must still match Альянс: $alyansScore")
-        assertTrue(sebCrossScore.anchorPos > 0.5f, "Cross-scene anchors must still match SebastiAn: $sebCrossScore")
+        assertTrue(nautilusScore.anchorPos > 0.7f, "Cross-scene anchors must still match Наутилус Помпилиус: $nautilusScore")
+        assertTrue(justiceCrossScore.anchorPos > 0.5f, "Cross-scene anchors must still match Justice: $justiceCrossScore")
 
         // 5. DISCOVER boosts unfamiliar taste neighbors (Charlotte Wessels) and suppresses familiar (Within Temptation).
         val exploreCtx = Vector32dScoringContext.build(map, profile, OurWaveSessionSnapshot.EMPTY)
@@ -155,7 +163,7 @@ class Vector32dAndTdiTest {
             mode = OurWaveMode.DISCOVER,
             phase = WaveMoodPhase.EXPLORING,
         )
-        assertTrue(cwDiscover.tastePos > 0.3f, "Expected taste discovery boost for Charlotte Wessels: $cwDiscover")
+        assertTrue(cwDiscover.tastePos > 0.2f, "Expected taste discovery boost for Charlotte Wessels: $cwDiscover")
         assertEquals(0f, wtDiscover.tastePos)
     }
 

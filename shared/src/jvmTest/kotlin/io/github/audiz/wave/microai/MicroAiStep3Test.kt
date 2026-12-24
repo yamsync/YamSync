@@ -96,6 +96,28 @@ class MicroAiStep3Test {
         val bothDead = setOf(firstDual.ymTrackId.toString(), "yt:${firstDual.ytVideoId}")
         val afterBothDead = catalog.playableTracksForSlot(enigmaSlot, map, preferYandex = true) { it in bothDead }
         assertTrue(afterBothDead.none { it.title == firstDual.title })
+
+        // Strict Yandex-only mode (allowYouTube = false): zero yt: tracks and no yt: backupId, even if YM is dead.
+        val ymOnly = catalog.playableTracksForSlot(
+            artistSlot = enigmaSlot,
+            map = map,
+            preferYandex = true,
+            allowYandex = true,
+            allowYouTube = false,
+            isDeadTrackId = { it in deadYm },
+        )
+        assertTrue(ymOnly.all { !it.id.startsWith("yt:") && it.realId == null })
+        assertTrue(ymOnly.none { it.title == firstDual.title })
+
+        // Strict YouTube-only mode (allowYandex = false): zero numeric YM track IDs.
+        val ytOnly = catalog.playableTracksForSlot(
+            artistSlot = enigmaSlot,
+            map = map,
+            preferYandex = false,
+            allowYandex = false,
+            allowYouTube = true,
+        )
+        assertTrue(ytOnly.isNotEmpty() && ytOnly.all { it.id.startsWith("yt:") && it.realId == null })
     }
 
     @Test
@@ -227,6 +249,16 @@ class MicroAiStep3Test {
         val discoverTracks = localCat.tracksForArtistSlot(enigmaSlot, OurWaveMode.DISCOVER, preferYandex = true, maxTracks = 4)
         assertTrue(discoverTracks.none { it.id == diskTrack.id }, "DISCOVER must skip Layer 1 disk tracks")
         assertTrue(discoverTracks.size >= 3, "DISCOVER must still yield seed_catalog tracks")
+
+        val ymOnlyTracks = localCat.tracksForArtistSlot(
+            artistSlot = enigmaSlot,
+            mode = OurWaveMode.PERSONAL,
+            preferYandex = true,
+            allowYandex = true,
+            allowYouTube = false,
+            maxTracks = 6,
+        )
+        assertTrue(ymOnlyTracks.none { it.id.startsWith("yt:") }, "Yandex-only mode must filter out yt: likes and seed tracks")
     }
 
     @Test
