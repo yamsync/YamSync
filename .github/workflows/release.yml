@@ -146,11 +146,19 @@ jobs:
           path: release-android/*
 
   # ========================================================
-  # 4. Сборка для macOS (.dmg)
+  # 4. Сборка для macOS (.dmg: Apple Silicon и Intel)
   # ========================================================
   build-macos:
-    name: Build macOS DMG
-    runs-on: macos-latest
+    name: Build macOS DMG (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - name: Checkout repository
@@ -172,13 +180,17 @@ jobs:
 
       - name: Collect macOS Artifacts
         run: |
+          set -euo pipefail
           mkdir -p release-macos
-          find desktopApp/build/compose/binaries/main-release -name "*.dmg" -exec cp {} release-macos/ \;
+          DMG_FILE=$(find desktopApp/build/compose/binaries/main-release -name "*.dmg" | head -n 1)
+          test -n "$DMG_FILE"
+          BASE_NAME=$(basename "$DMG_FILE" .dmg)
+          cp "$DMG_FILE" "release-macos/${BASE_NAME}-${{ matrix.arch }}.dmg"
 
       - name: Upload macOS Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: macos-binaries
+          name: macos-binaries-${{ matrix.arch }}
           path: release-macos/*
 
   # ========================================================

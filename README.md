@@ -73,7 +73,7 @@
 | 🤖 **Android** | `.apk` | Android 8.0+ | [Скачать APK](https://github.com/yamsync/YamSync/releases/latest) |
 | 🪟 **Windows** | `.msi` / `.exe` | Windows 10 / 11 (x64) | [Скачать для Windows](https://github.com/yamsync/YamSync/releases/latest) |
 | 🐧 **Linux** | `.deb` | Ubuntu, Debian, Linux Mint и др. | [Скачать для Linux](https://github.com/yamsync/YamSync/releases/latest) |
-| 🍏 **macOS** | `.dmg` | macOS 12+ (Apple Silicon / Intel) | [Скачать DMG](https://github.com/yamsync/YamSync/releases/latest) |
+| 🍏 **macOS** | `.dmg` (`arm64` / `x64`) | macOS 12+ (Apple Silicon — `arm64`, Intel — `x64`) | [Скачать DMG](https://github.com/yamsync/YamSync/releases/latest) |
 | 📱 **iOS** | `.ipa` | iOS 15+ | [Скачать IPA](https://github.com/yamsync/YamSync/releases/latest) |
 
 > [!NOTE]
