@@ -279,7 +279,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         get() = waveManager.buildQuickWaveChips(
             artistWaves = suggestedWaveArtists,
             limit = 4,
-            includeYouTube = isYouTubeEnabled,
+            includeOnlineOurWave = isYouTubeEnabled || settingsManager.currentAccessToken.isNotBlank(),
         )
     val currentWaveTrackCandidate: WaveThemeOption?
         get() = buildCurrentTrackWaveCandidate()

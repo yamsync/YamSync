@@ -343,6 +343,7 @@ internal fun AppDialogsHost(
                     activeWaveSource = searchViewModel.activeWaveSource,
                     isWaveFallback = searchViewModel.isWaveFallback,
                     isYouTubeEnabled = searchViewModel.isYouTubeEnabled,
+                    hasYandexAccessToken = searchViewModel.currentAccessToken.isNotBlank(),
                     isWaveMode = searchViewModel.isWaveMode,
                     isWaveLoading = searchViewModel.isWaveLoading,
                     isWaveCatalogLoading = searchViewModel.isWaveCatalogLoading,
@@ -364,10 +365,6 @@ internal fun AppDialogsHost(
                     onStartAiPromptWave = searchViewModel::startAiPromptWave,
                     onStartAiDailyWave = searchViewModel::startAiDailyWave,
                     onLoadAiDailyWaves = { forceRefresh -> searchViewModel.loadAiDailyWaves(forceRefresh = forceRefresh) },
-                    onOpenAiWaveSettings = {
-                        openWaveSectionOnShow = true
-                        nav.settingsExpanded = true
-                    },
                     onTranscribeVoicePrompt = searchViewModel::transcribeVoicePromptWav,
                     onVoiceRecordingChanged = { recording ->
                         if (recording) {

@@ -87,6 +87,7 @@ internal data class WaveThemesUiState(
     val activeWaveSource: WaveEngineSource = WaveEngineSource.YANDEX,
     val isWaveFallback: Boolean = false,
     val isYouTubeEnabled: Boolean = false,
+    val hasYandexAccessToken: Boolean = false,
     val isWaveMode: Boolean,
     val isWaveLoading: Boolean,
     val isWaveCatalogLoading: Boolean,
@@ -109,7 +110,6 @@ internal data class WaveThemesActions(
     val onStartAiPromptWave: (prompt: String) -> Unit = {},
     val onStartAiDailyWave: (card: AiDailyWaveCard) -> Unit = {},
     val onLoadAiDailyWaves: (forceRefresh: Boolean) -> Unit = {},
-    val onOpenAiWaveSettings: () -> Unit = {},
     val onTranscribeVoicePrompt: (suspend (ByteArray) -> Result<String>)? = null,
     val onVoiceRecordingChanged: (Boolean) -> Unit = {},
 )
@@ -178,8 +178,18 @@ internal fun WaveThemesDialog(
         }
     }
 
-    val visibleRecent = remember(recent, trimmedQuery, state.isYouTubeEnabled) {
-        val allowed = if (state.isYouTubeEnabled) {
+    val canShowOnlineOurWave = state.isYouTubeEnabled || state.hasYandexAccessToken
+    fun resolveDisplayWaveSource(seeds: List<String>): WaveEngineSource {
+        val resolved = resolveWaveEngineSource(seeds)
+        return if (resolved == WaveEngineSource.OUR_YOUTUBE && !state.isYouTubeEnabled && state.hasYandexAccessToken) {
+            WaveEngineSource.OUR_MICROAI
+        } else {
+            resolved
+        }
+    }
+
+    val visibleRecent = remember(recent, trimmedQuery, canShowOnlineOurWave) {
+        val allowed = if (canShowOnlineOurWave) {
             recent
         } else {
             recent.filter { resolveWaveEngineSource(it.seeds) != WaveEngineSource.OUR_YOUTUBE }
@@ -199,12 +209,12 @@ internal fun WaveThemesDialog(
         query = trimmedQuery
     ) > 0
     val visibleCurrentTrack = currentTrackCandidate?.takeIf {
-        (state.isYouTubeEnabled || resolveWaveEngineSource(it.seeds) != WaveEngineSource.OUR_YOUTUBE) &&
+        (canShowOnlineOurWave || resolveWaveEngineSource(it.seeds) != WaveEngineSource.OUR_YOUTUBE) &&
             (!isSearching || WaveCatalogOrganizer.matchesQuery(it, trimmedQuery))
     }
-    val ourWaveOptions = remember(state.isYouTubeEnabled) {
+    val ourWaveOptions = remember(canShowOnlineOurWave) {
         OurWaveSeeds.PRESETS
-            .filter { state.isYouTubeEnabled || resolveWaveEngineSource(it.seeds) != WaveEngineSource.OUR_YOUTUBE }
+            .filter { canShowOnlineOurWave || resolveWaveEngineSource(it.seeds) != WaveEngineSource.OUR_YOUTUBE }
             .map { preset ->
                 WaveThemeOption(
                     id = preset.seeds.first(),
@@ -429,7 +439,12 @@ internal fun WaveThemesDialog(
                                 if (visibleOurWaveOptions.isNotEmpty()) {
                                     item(key = "our_wave_header") {
                                         WaveThemesHeading(
-                                            if (state.isYouTubeEnabled) "Наша Волна · YouTube и диск" else "Офлайн-волна · диск"
+                                            when {
+                                                state.isYouTubeEnabled && state.hasYandexAccessToken -> "Наша Волна · Яндекс, YouTube и диск"
+                                                state.isYouTubeEnabled -> "Наша Волна · YouTube и диск"
+                                                state.hasYandexAccessToken -> "Наша Волна · Яндекс и диск"
+                                                else -> "Офлайн-волна · диск"
+                                            }
                                         )
                                     }
                                     items(visibleOurWaveOptions, key = { "our_${it.id}" }) { option ->
@@ -438,7 +453,7 @@ internal fun WaveThemesDialog(
                                         WaveThemeItem(
                                             title = option.title,
                                             subtitle = option.subtitle,
-                                            source = if (isSelected) state.activeWaveSource else resolveWaveEngineSource(option.seeds),
+                                            source = if (isSelected) state.activeWaveSource else resolveDisplayWaveSource(option.seeds),
                                             isFallback = isSelected && state.isWaveFallback,
                                             compact = compact,
                                             theme = preset,
@@ -450,16 +465,6 @@ internal fun WaveThemesDialog(
                                                 onDismiss()
                                             },
                                         )
-                                    }
-                                    if (!isSearching && !state.isAiWaveReady) {
-                                        item(key = "ai_setup_hint") {
-                                            AiWaveSetupHintRow(
-                                                onOpenSettings = {
-                                                    onDismiss()
-                                                    actions.onOpenAiWaveSettings()
-                                                },
-                                            )
-                                        }
                                     }
                                 }
 
@@ -497,7 +502,7 @@ internal fun WaveThemesDialog(
                                         WaveThemeItem(
                                             title = visibleCurrentTrack.title,
                                             subtitle = visibleCurrentTrack.subtitle,
-                                            source = if (isSelected) state.activeWaveSource else resolveWaveEngineSource(visibleCurrentTrack.seeds),
+                                            source = if (isSelected) state.activeWaveSource else resolveDisplayWaveSource(visibleCurrentTrack.seeds),
                                             isFallback = isSelected && state.isWaveFallback,
                                             compact = compact,
                                             theme = trackTheme,
@@ -520,7 +525,7 @@ internal fun WaveThemesDialog(
                                         WaveThemeItem(
                                             title = display.compactTitle,
                                             subtitle = display.fullTitle.takeIf { display.tags.size > 1 },
-                                            source = if (isSelected) state.activeWaveSource else resolveWaveEngineSource(theme.seeds),
+                                            source = if (isSelected) state.activeWaveSource else resolveDisplayWaveSource(theme.seeds),
                                             isFallback = isSelected && state.isWaveFallback,
                                             compact = compact,
                                             theme = theme,

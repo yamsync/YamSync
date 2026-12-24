@@ -362,13 +362,13 @@ class WaveManager(
     fun buildQuickWaveChips(
         artistWaves: List<WaveThemeOption> = emptyList(),
         limit: Int = 4,
-        includeYouTube: Boolean = true,
+        includeOnlineOurWave: Boolean = true,
     ): List<ThematicWavePreset> {
         val result = mutableListOf<ThematicWavePreset>()
         val seenSeeds = mutableSetOf<List<String>>()
         fun addUnique(preset: ThematicWavePreset): Boolean {
             if (preset.seeds.isEmpty() || !seenSeeds.add(preset.seeds)) return false
-            if (!includeYouTube && resolveWaveEngineSource(preset.seeds) == WaveEngineSource.OUR_YOUTUBE) return false
+            if (!includeOnlineOurWave && resolveWaveEngineSource(preset.seeds) == WaveEngineSource.OUR_YOUTUBE) return false
             result.add(preset)
             return result.size >= limit
         }
