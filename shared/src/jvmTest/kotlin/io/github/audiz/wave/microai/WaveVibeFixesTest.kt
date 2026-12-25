@@ -2,6 +2,7 @@ package io.github.audiz.wave.microai
 
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.toPlaybackTrackInfo
 import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
@@ -826,6 +827,233 @@ class WaveVibeFixesTest {
         val decCtx = LocalTimeContext(month = 12, dayOfMonth = 25, isWeekend = false, dayBucket = 0)
         assertEquals(-3.00f, MicroAiTextClassifier.seasonalAdjustment(makeTrack("x1", "Avscvltate", "Do They Know It's Christmas?"), decCtx), 1e-5f)
         assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("sq1", "Studio Group", "Runaway - Sound-A-Like")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("mv1", "Lavaros", "Bitter Sweet Symphony (Retrowave Remix) - Music Video")))
         assertTrue(OurWaveRanker.isLowQualityArtistName("Studio Group"))
+    }
+
+    @Test
+    fun `source isolation blocks yt leaks in hooks and resolves dual likes cleanly in both single-source modes`() {
+        val dualLike = LikedTrackEntry(
+            key = "enigma::sadeness",
+            artist = "Enigma",
+            title = "Sadeness",
+            sourceIds = mapOf("ym" to "437924", "yt" to "4F9DxYhqmKw"),
+        )
+        val ytOnlyLike = LikedTrackEntry(
+            key = "neon nox::into the storm",
+            artist = "Neon Nox",
+            title = "Into the Storm",
+            sourceIds = mapOf("yt" to "A_xcdt-o_m8"),
+        )
+
+        val ymOnlyDual = dualLike.toPlaybackTrackInfo(
+            allowYandex = true,
+            allowYouTube = false,
+            allowFallbackSources = false,
+            preferYandex = true,
+        )
+        val ymOnlyYtLike = ytOnlyLike.toPlaybackTrackInfo(
+            allowYandex = true,
+            allowYouTube = false,
+            allowFallbackSources = false,
+            preferYandex = true,
+        )
+        assertEquals("437924", ymOnlyDual.id)
+        assertTrue(ymOnlyYtLike.id.startsWith("liked:"))
+
+        val ytOnlyDual = dualLike.toPlaybackTrackInfo(
+            allowYandex = false,
+            allowYouTube = true,
+            allowFallbackSources = false,
+            preferYandex = false,
+        )
+        assertEquals("yt:4F9DxYhqmKw", ytOnlyDual.id)
+
+        val hooksYmOnly = ExploreHookQuotaSelector.selectHooks(
+            likes = listOf(ymOnlyDual, makeTrack("yt:A_xcdt-o_m8", "Neon Nox", "Into the Storm")),
+            softLikes = listOf(
+                makeTrack("yt:CumWUl5-CpQ", "Sarah Brightman", "Fleurs du Mal"),
+                makeTrack("529649", "Sting", "Fields Of Gold"),
+            ),
+            playlistTracks = listOf(makeTrack("local:/music/rox.mp3", "Roxette", "Listen To Your Heart")),
+            popularFlagshipTracks = listOf(
+                makeTrack("yt:IGEvpLPZSCI", "Miami Nights 1984", "Ocean Drive"),
+                makeTrack("60266659", "Gregorian", "Join Me"),
+            ),
+            limit = 6,
+            familyResolver = { 0 },
+            allowYandex = true,
+            allowYouTube = false,
+            allowFallbackSources = false,
+            random = Random(7),
+        )
+        assertTrue(hooksYmOnly.isNotEmpty())
+        assertTrue(hooksYmOnly.none { it.track.id.startsWith("yt:") }, "Leaked yt: in YM-only hooks: ${hooksYmOnly.map { it.track.id }}")
+
+        val hooksYtOnly = ExploreHookQuotaSelector.selectHooks(
+            likes = listOf(ytOnlyDual, makeTrack("437924", "Enigma", "Sadeness")),
+            softLikes = listOf(makeTrack("529649", "Sting", "Fields Of Gold"), makeTrack("yt:CumWUl5-CpQ", "Sarah Brightman", "Fleurs du Mal")),
+            playlistTracks = emptyList(),
+            popularFlagshipTracks = emptyList(),
+            limit = 4,
+            familyResolver = { 0 },
+            allowYandex = false,
+            allowYouTube = true,
+            allowFallbackSources = false,
+            random = Random(7),
+        )
+        assertTrue(hooksYtOnly.isNotEmpty())
+        assertTrue(hooksYtOnly.all { it.track.id.startsWith("yt:") }, "Leaked numeric YM ID in YT-only hooks: ${hooksYtOnly.map { it.track.id }}")
+    }
+
+    @Test
+    fun `graph gate blocks cross-family pop and metal homonyms from Enigma locked pool and filters holiday tracks`(): Unit = runBlocking {
+        val map = loadBundledMap()
+        val noisyGraph = ArtistSimilarityGraph(
+            mapOf(
+                "enigma" to mapOf(
+                    "madonna" to 0.75f,
+                    "duran duran" to 0.70f,
+                    "dieez" to 0.65f,
+                    "antaeus" to 0.68f,
+                    "gregorian" to 0.80f,
+                )
+            )
+        )
+        val plan = VectorCatalogPoolCollector.selectTargetArtists(
+            map = map,
+            clusters = TasteClusterSnapshot.EMPTY,
+            repulsionRing = SessionRepulsionRing(),
+            sessionMood = OurWaveSessionSnapshot(
+                phase = WaveMoodPhase.LOCKED,
+                moodConfidence = 0.9f,
+                positiveAnchors = listOf(makeTrack("437924", "Enigma", "Sadeness", genre = "newage", year = 1990)),
+            ),
+            profile = OurWaveTasteProfile(emptyMap(), emptyMap(), emptySet()),
+            mode = OurWaveMode.PERSONAL,
+            anchorTrack = null,
+            seedTracks = emptyList(),
+            recentArtistNames = emptyList(),
+            hiddenArtists = emptySet(),
+            aiFilterMode = AiFilterMode.SKIP_IN_WAVE,
+            similarityGraph = noisyGraph,
+            random = Random(11),
+        )
+        val pickedArtists = plan.targets.map { it.matchKey }.toSet()
+        assertFalse("madonna" in pickedArtists, "Cross-family pop Madonna leaked into Enigma LOCKED: $pickedArtists")
+        assertFalse("duran duran" in pickedArtists, "Cross-family pop Duran Duran leaked into Enigma LOCKED: $pickedArtists")
+        assertFalse("dieez" in pickedArtists, "Cross-family dance DIEEZ leaked into Enigma LOCKED: $pickedArtists")
+        assertFalse("antaeus" in pickedArtists, "Black-metal homonym Antaeus leaked into Enigma LOCKED: $pickedArtists")
+        assertTrue("gregorian" in pickedArtists, "Same-family graph peer Gregorian must stay eligible for Enigma LOCKED: $pickedArtists")
+
+        val gateway = object : ArtistCatalogGateway {
+            override suspend fun fetchYandexArtistTrackIds(ymArtistId: Long): List<String> = listOf("33355224", "60266659", "33355226")
+            override suspend fun fetchYandexTracksDetails(trackIds: List<String>): List<FullTrackInfo> = listOf(
+                makeTrack("33355224", "Gregorian", "Happy X-Mas (War Is Over)", genre = "newage", year = 2011),
+                makeTrack("60266659", "Gregorian", "Join Me", genre = "newage", year = 2000),
+                makeTrack("33355226", "Gregorian", "Sadness, Pt. 1", genre = "newage", year = 1999),
+            )
+            override suspend fun searchYouTubeArtistTracks(artistName: String, limit: Int): List<FullTrackInfo> = emptyList()
+        }
+        val collector = VectorCatalogPoolCollector(gateway)
+        val collected = collector.collect(
+            map = map,
+            clusters = TasteClusterSnapshot.EMPTY,
+            repulsionRing = SessionRepulsionRing(),
+            sessionMood = OurWaveSessionSnapshot(
+                phase = WaveMoodPhase.LOCKED,
+                moodConfidence = 0.9f,
+                positiveAnchors = listOf(makeTrack("60266659", "Gregorian", "Join Me", genre = "newage", year = 2000)),
+            ),
+            profile = OurWaveTasteProfile(mapOf("gregorian" to 6f), emptyMap(), emptySet()),
+            mode = OurWaveMode.PERSONAL,
+            anchorTrack = null,
+            seedTracks = emptyList(),
+            recentArtistNames = emptyList(),
+            hiddenArtists = emptySet(),
+            excludedNormalizedIds = emptySet(),
+            excludedTasteKeys = emptySet(),
+            isTrackDisliked = { false },
+            shouldSkipTrack = { false },
+            isRecentRepeat = { false },
+            hasYandexAccessToken = true,
+            isYouTubeAvailable = { false },
+            aiFilterMode = AiFilterMode.SKIP_IN_WAVE,
+            random = Random(5),
+        )
+        assertTrue(collected.candidates.isNotEmpty())
+        assertTrue(
+            collected.candidates.none { it.second.id == "33355224" || it.second.title.contains("X-Mas", ignoreCase = true) },
+            "Holiday track Happy X-Mas must be hard-filtered from collector pool: ${collected.candidates.map { it.second.title }}",
+        )
+    }
+
+    @Test
+    fun `session mood deduplicates anchor artists and retains multi-listen dominant anchor across secondary completions`() {
+        val mood = OurWaveSessionMood()
+        mood.onTrackOutcome(makeTrack("r1", "Roxette", "The Look", genre = "pop", year = 1989), 200_000L, 200_000L, completed = true)
+        mood.onTrackOutcome(makeTrack("r2", "Roxette", "Joyride", genre = "pop", year = 1991), 200_000L, 200_000L, completed = true)
+        mood.onTrackOutcome(makeTrack("m1", "Martika", "Toy Soldiers", genre = "pop", year = 1989), 200_000L, 200_000L, completed = true)
+
+        val roxSnap = mood.snapshot()
+        val roxAnchorArtists = roxSnap.positiveAnchors.map { it.artists.first().name }
+        assertEquals(listOf("Roxette", "Martika"), roxAnchorArtists, "Duplicate artist must not occupy two anchor slots")
+
+        val enigmaSession = OurWaveSessionMood()
+        enigmaSession.onTrackOutcome(makeTrack("e1", "Enigma", "Sadeness", genre = "newage", year = 1990), 200_000L, 200_000L, completed = true)
+        enigmaSession.onTrackOutcome(makeTrack("e2", "Enigma", "Return To Innocence", genre = "newage", year = 1993), 200_000L, 200_000L, completed = true)
+        enigmaSession.onTrackOutcome(makeTrack("e3", "Enigma", "Beyond The Invisible", genre = "newage", year = 1996), 200_000L, 200_000L, completed = true)
+        enigmaSession.onTrackOutcome(makeTrack("n1", "La Musica De Los Dioses", "Lullaby", genre = "newage", year = 2005), 200_000L, 200_000L, completed = true)
+        enigmaSession.onTrackOutcome(makeTrack("n2", "Schiller", "Let Me Love You", genre = "electronic", year = 2008), 200_000L, 200_000L, completed = true)
+        enigmaSession.onTrackOutcome(makeTrack("n3", "Sting", "Fields Of Gold", genre = "rock", year = 1993), 200_000L, 200_000L, completed = true)
+
+        val afterThreeNeighbors = enigmaSession.snapshot()
+        val anchorArtists = afterThreeNeighbors.positiveAnchors.map { it.artists.first().name }
+        assertEquals("Enigma", anchorArtists.firstOrNull(), "3x-confirmed Enigma must remain #1 anchor after 3 secondary completions: $anchorArtists")
+    }
+
+    @Test
+    fun `weightsEpoch 4 migration clamps legacy duplicate-storm posW spike while preserving genuine favorites`(): Unit = runBlocking {
+        val storage = HashMap<String, String>()
+        val oldFile = MicroAiTasteModelFile(
+            version = 1,
+            weightsEpoch = 3,
+            localDeviceId = "dev_pc",
+            replicas = mapOf(
+                "dev_pc" to MicroAiDeviceReplica(
+                    seq = 1219L,
+                    deltaBias = -0.725f,
+                    deltaWeights = List(MicroAiWeightSpec.FEATURE_COUNT) { -0.35f },
+                    artistDeltas = mapOf(
+                        "timo tolkki's avalon" to MicroAiArtistDelta(posW = 32.9f, negW = 1.5f, alpha = 32.9f, beta = 1.5f),
+                        "enigma" to MicroAiArtistDelta(posW = 9.1f, negW = 1.25f, alpha = 9.1f, beta = 1.25f),
+                        "gregorian" to MicroAiArtistDelta(posW = 8.4f, negW = 0.25f, alpha = 8.4f, beta = 0.25f),
+                    ),
+                )
+            ),
+        )
+        val path = TasteModelStore.modelFilePath("/mem")
+        storage[path] = Json { encodeDefaults = true }.encodeToString(MicroAiTasteModelFile.serializer(), oldFile)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = TasteModelStore(
+                scope = scope,
+                getMusicStoragePath = { "/mem" },
+                readStorage = { storage[it] },
+                writeStorage = { p, content -> storage[p] = content; true },
+                debounceMs = 0L,
+            )
+            store.awaitLoaded()
+            store.flushNowForTest()
+            val agg = store.snapshotAggregated()
+            assertEquals(0f, agg.bias, 1e-6f)
+            assertTrue(agg.deltaWeights.all { it == 0f })
+            assertEquals(6.0f, agg.artistTaste["timo tolkki's avalon"]?.posW ?: 0f, 1e-5f)
+            assertEquals(9.1f, agg.artistTaste["enigma"]?.posW ?: 0f, 1e-5f)
+            assertEquals(8.4f, agg.artistTaste["gregorian"]?.posW ?: 0f, 1e-5f)
+        } finally {
+            scope.cancel()
+        }
     }
 }

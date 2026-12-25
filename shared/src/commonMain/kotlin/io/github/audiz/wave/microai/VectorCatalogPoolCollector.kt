@@ -149,7 +149,7 @@ internal class VectorCatalogPoolCollector(
                 youtubeTrackCount = 0,
                 cacheHitArtists = 0,
                 networkFetchedArtists = 0,
-                failureReason = "32D-карта не нашла подходящих артистов для текущей сессии",
+                failureReason = "Локальный индекс не нашёл подходящих артистов для текущей сессии",
             )
         }
 
@@ -237,7 +237,10 @@ internal class VectorCatalogPoolCollector(
                     }
                     for (track in details) {
                         if (!track.available) continue
-                        if (OurWaveRanker.isShortNonMusicClip(track) || OurWaveRanker.isLowQualityUpload(track)) continue
+                        if (OurWaveRanker.isShortNonMusicClip(track) ||
+                            OurWaveRanker.isLowQualityUpload(track) ||
+                            MicroAiTextClassifier.isWinterHolidayTrack(track)
+                        ) continue
                         val numeric = track.id.substringBefore(':')
                         val owners = ownerByNumericId[numeric] ?: continue
                         for (owner in owners) {
@@ -266,7 +269,6 @@ internal class VectorCatalogPoolCollector(
             }
         }
 
-        // Step B: Local 3-layer catalog (seed_catalog.bin / personal cache) + YouTube catalog fallback.
         val missingAfterYm = needYouTubeCheck.filter { target ->
             (tracksBySlot[target.slot]?.size ?: 0) < MIN_USABLE_TRACKS_PER_ARTIST
         }
@@ -336,6 +338,7 @@ internal class VectorCatalogPoolCollector(
                     val verified = rawTracks.filter { track ->
                         !OurWaveRanker.isLowQualityUpload(track) &&
                             !OurWaveRanker.isShortNonMusicClip(track) &&
+                            !MicroAiTextClassifier.isWinterHolidayTrack(track) &&
                             artistMatchesCatalogTarget(track, target.displayName, target.matchKey)
                     }.distinctBy { normalizeCanonicalTrackId(it.id) }
                         .take(TOP_TRACKS_CACHE_PER_ARTIST)
@@ -349,7 +352,6 @@ internal class VectorCatalogPoolCollector(
                 }
             }
         }
-        // Final local catalog top-up for any Yandex-selected artist that failed network fetch.
         if (localCatalog != null) {
             for (target in plan.targets) {
                 if ((tracksBySlot[target.slot]?.size ?: 0) >= MIN_USABLE_TRACKS_PER_ARTIST) continue
@@ -370,7 +372,6 @@ internal class VectorCatalogPoolCollector(
             }
         }
 
-        // Step C: Assemble diverse candidate pool preserving cluster/artist interleaving.
         val candidates = ArrayList<Pair<String, FullTrackInfo>>(plan.targets.size * DEFAULT_PER_ARTIST_LIMIT + 4)
         val seenIds = HashSet<String>(excludedNormalizedIds.size + 48)
         val seenTaste = HashSet<String>(excludedTasteKeys.size + 48)
@@ -398,7 +399,11 @@ internal class VectorCatalogPoolCollector(
                 if (isTrackDisliked(track) || shouldSkipTrack(track) || isRecentRepeat(track)) return@filter false
                 val isLikedTrack = keys.any { it in profile.likedKeys }
                 if (mode == OurWaveMode.DISCOVER && isLikedTrack) return@filter false
-                if (!isLikedTrack && (OurWaveRanker.isShortNonMusicClip(track) || OurWaveRanker.isLowQualityUpload(track))) {
+                if (!isLikedTrack &&
+                    (OurWaveRanker.isShortNonMusicClip(track) ||
+                        OurWaveRanker.isLowQualityUpload(track) ||
+                        MicroAiTextClassifier.isWinterHolidayTrack(track))
+                ) {
                     return@filter false
                 }
                 if (!isLikedTrack && hasMismatchedCollaboration(track, target.slot, map)) return@filter false
@@ -406,7 +411,6 @@ internal class VectorCatalogPoolCollector(
             }
             if (usable.isEmpty()) continue
 
-            // Mild stratification inside artist's top-10: mix top-4 hits with deep cuts (ranks 5..10).
             val head = usable.take(4).shuffled(random)
             val tail = usable.drop(4).shuffled(random)
             val picked = if (perArtistLimit > DEFAULT_PER_ARTIST_LIMIT) {
@@ -427,7 +431,7 @@ internal class VectorCatalogPoolCollector(
 
         AppLogger.i(
             TAG,
-            "32D-каталог (${mode.name}/${sessionMood.phase.name}): " +
+            "Каталог рекомендаций (${mode.name}/${sessionMood.phase.name}): " +
                 "артистов=${plan.targets.size} (cache=$cacheHits, net=$networkFetches), " +
                 "кандидатов=${candidates.size} (YM=$ymTracks, YT=$ytTracks)",
         )
@@ -521,6 +525,32 @@ internal class VectorCatalogPoolCollector(
         private const val GRAPH_NEIGHBOR_MIN_WEIGHT = 0.28f
         private const val GRAPH_NEIGHBOR_STANDALONE_WEIGHT = 0.35f
         private const val GRAPH_NEIGHBOR_BONUS_SCALE = 0.28f
+        private const val MIN_SAME_FAMILY_GRAPH_LOCAL_SIM = 0.03f
+
+        private const val FAMILY_POP = 2
+        private const val FAMILY_HIPHOP = 3
+        private const val FAMILY_ROCK = 4
+        private const val FAMILY_METAL = 5
+        private const val FAMILY_FOLK_CLASSICAL = 6
+        private const val FAMILY_AMBIENT_NEWAGE = 7
+        private const val FAMILY_JAZZ_BLUES = 8
+
+        private val SOFT_NON_HEAVY_FAMILIES = setOf(
+            FAMILY_POP,
+            FAMILY_FOLK_CLASSICAL,
+            FAMILY_AMBIENT_NEWAGE,
+            FAMILY_JAZZ_BLUES,
+            9, 10, 11, 13,
+        )
+
+        internal fun hasHardFamilyConflict(candFam: Int, anchorFamilies: Set<Int>): Boolean {
+            if (candFam <= 0 || anchorFamilies.isEmpty() || candFam in anchorFamilies) return false
+            if (candFam == FAMILY_METAL && anchorFamilies.all { it in SOFT_NON_HEAVY_FAMILIES }) return true
+            if (candFam == FAMILY_HIPHOP && anchorFamilies.all { it in setOf(FAMILY_METAL, FAMILY_FOLK_CLASSICAL, FAMILY_AMBIENT_NEWAGE, FAMILY_JAZZ_BLUES) }) {
+                return true
+            }
+            return false
+        }
 
         internal fun hasMismatchedCollaboration(
             track: FullTrackInfo,
@@ -736,6 +766,11 @@ internal class VectorCatalogPoolCollector(
                         val neighbors = map.topKLocalNeighborsOfSlot(aSlot, k = 40, excludeConfirmedAi = excludeConfirmedAi)
                         for (nbr in neighbors) {
                             if (nbr.score < MIN_NEIGHBOR_LOCAL_SIM) continue
+                            if (nbr.score < ArtistVectorMap.LOCAL_TWIN_THRESHOLD &&
+                                hasHardFamilyConflict(map.familyId(nbr.slot), anchorFamilies)
+                            ) {
+                                continue
+                            }
                             if (isSlotBlocked(nbr.slot)) continue
                             val prev = bySlot[nbr.slot]
                             if (prev == null || nbr.score > prev.bestSim) {
@@ -761,11 +796,23 @@ internal class VectorCatalogPoolCollector(
                                 val gSlot = map.findSlotByName(nbrName)
                                 if (gSlot < 0 || gSlot == aSlot || isSlotBlocked(gSlot)) continue
                                 val vecSim = map.localSimilarityToAnchor(gSlot, aSlot)
-                                val sameFam = anchorFamilies.isNotEmpty() && map.familyId(gSlot) in anchorFamilies
-                                if (vecSim < MIN_NEIGHBOR_LOCAL_SIM &&
-                                    gWeight < GRAPH_NEIGHBOR_STANDALONE_WEIGHT &&
-                                    !(sameFam && vecSim >= 0.06f)
+                                val gFam = map.familyId(gSlot)
+                                val famConflict = gFam > 0 && anchorFamilies.isNotEmpty() && gFam !in anchorFamilies
+                                val sameFam = gFam > 0 && anchorFamilies.isNotEmpty() && gFam in anchorFamilies
+                                if (vecSim < ArtistVectorMap.LOCAL_TWIN_THRESHOLD &&
+                                    hasHardFamilyConflict(gFam, anchorFamilies)
                                 ) {
+                                    continue
+                                }
+                                // Prevent noisy historical co-occurrence edges (e.g. pop crossovers or homonyms)
+                                // from bypassing macro-family conflicts unless vector similarity confirms subgenre proximity.
+                                if (famConflict && vecSim < ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD) {
+                                    continue
+                                }
+                                val passesGraphGate = vecSim >= MIN_NEIGHBOR_LOCAL_SIM ||
+                                    (sameFam && vecSim >= MIN_SAME_FAMILY_GRAPH_LOCAL_SIM) ||
+                                    (!famConflict && gWeight >= GRAPH_NEIGHBOR_STANDALONE_WEIGHT && vecSim >= MIN_SAME_FAMILY_GRAPH_LOCAL_SIM)
+                                if (!passesGraphGate) {
                                     continue
                                 }
                                 val prev = bySlot[gSlot]

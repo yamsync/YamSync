@@ -236,8 +236,7 @@ class Vector32dAndTdiTest {
         assertEquals(6, res.traceItems.size)
         val teams = res.traceItems.mapNotNull { it.tdiTeam }.toSet()
         assertEquals(setOf("A", "B"), teams)
-        // Both Team A and Team B items carry logged 32D vector breakdown for offline evaluation.
-        assertTrue(res.traceItems.any { it.vecPos > 0.5f }, "Expected non-zero vecPos in TDI traces")
+        assertTrue(res.traceItems.any { it.vecPos > 0.5f }, "Expected non-zero vecPos in traces")
 
         // Verify Team B places all 4 close Enigma peers strictly ahead of Megadeth/Slayer.
         val ambientIds = setOf("t1", "t2", "t3", "t4", "t7", "t8")

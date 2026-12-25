@@ -69,12 +69,22 @@ class MicroAiStep3Test {
         assertEquals(map.artistCount, catalog.artistCount)
         assertEquals(75_000, catalog.trackCount)
 
-        // Zero AI/suspect slots leaked into seed_catalog.bin.
+        var coveredSlots = 0
         for (slot in 0 until map.artistCount) {
+            val cnt = catalog.trackCountForSlot(slot)
             if (map.aiLevel(slot) > 0) {
-                assertEquals(0, catalog.trackCountForSlot(slot), "AI/suspect slot $slot must have 0 seed tracks")
+                assertEquals(0, cnt, "Flagged slot $slot must have 0 catalog tracks")
+            } else if (cnt > 0) {
+                coveredSlots++
             }
         }
+        assertTrue(coveredSlots >= 57_000, "Expected >=57,000 covered clean live slots across 0..59,999, got $coveredSlots")
+        val sheewtonSlot = map.findSlotByName("Sheewton")
+        assertTrue(sheewtonSlot > 50_000, "Expected Sheewton in tail >50k, got $sheewtonSlot")
+        assertTrue(
+            catalog.playableTracksForSlot(sheewtonSlot, map, preferYandex = true, allowYandex = true, allowYouTube = false).isNotEmpty(),
+            "Tail slot $sheewtonSlot (Sheewton) must have playable Yandex tracks without slot truncation",
+        )
 
         // Spot-check Enigma dual-ID failover.
         val enigmaSlot = map.findSlotByName("Enigma")
@@ -194,25 +204,21 @@ class MicroAiStep3Test {
             loadBundledCatalog = { SeedCatalog.parse(catBytes) },
         )
 
-        // 1. Fresh state falls back cleanly to bundled assets.
         val initial = loader.loadAssets()
         assertFalse(initial.vectorsFromOta)
         assertFalse(initial.catalogFromOta)
         assertNotNull(initial.seedCatalog)
 
-        // 2. Rejects tampered OTA bundle before writing anything.
         val badInstall = loader.installOtaBundle(vecBytes, expectedVectorsSha256 = "0".repeat(64))
         assertTrue(badInstall.isFailure)
         assertTrue(binFiles.isEmpty())
 
-        // 3. Valid OTA install writes manifest + binaries and loads from OTA.
         val okInstall = loader.installOtaBundle(vecBytes, vecSha, catBytes, catSha)
         assertTrue(okInstall.isSuccess)
         val fromOta = loader.loadAssets()
         assertTrue(fromOta.vectorsFromOta)
         assertTrue(fromOta.catalogFromOta)
 
-        // 4. Corrupting OTA catalog file on disk triggers automatic rollback to bundled seed_catalog.bin!
         val catPath = MicroAiAssetLoader.otaCatalogPath("/mem")
         binFiles[catPath] = byteArrayOf(1, 2, 3, 4)
         val rolledBack = loader.loadAssets()
@@ -227,28 +233,34 @@ class MicroAiStep3Test {
         val catalog = loadBundledCatalog()
         val enigmaSlot = map.findSlotByName("Enigma")
         val diskTrack = localTrack("/music/Enigma/Sadeness.mp3", "Enigma", "Sadeness")
-        val likeEntry = LikedTrackEntry(
+        val ytOnlyLike = LikedTrackEntry(
             key = "enigma::gravity of love",
             artist = "Enigma",
             title = "Gravity of Love",
             sourceIds = mapOf("yt" to "a4e3f2g1h0j"),
         )
+        val dualLike = LikedTrackEntry(
+            key = "enigma::return to innocence",
+            artist = "Enigma",
+            title = "Return to Innocence",
+            sourceIds = mapOf("ym" to "450105", "yt" to "Rk_sAHh9s08"),
+        )
         val localCat = LocalTrackCatalog(
             map = map,
             seedCatalog = catalog,
             downloadedTracks = listOf(diskTrack),
-            likes = listOf(likeEntry),
+            likes = listOf(ytOnlyLike, dualLike),
             trackStats = TrackPlayStatsView.EMPTY,
         )
 
         val personalTracks = localCat.tracksForArtistSlot(enigmaSlot, OurWaveMode.PERSONAL, preferYandex = true, maxTracks = 6)
         assertEquals(diskTrack.id, personalTracks.first().id, "Layer 1 disk track must come first in PERSONAL")
         assertTrue(personalTracks.any { it.title == "Gravity of Love" }, "Layer 2 liked track must be included")
-        assertTrue(personalTracks.size >= 5, "Layer 3 seed_catalog must fill remaining slots")
+        assertTrue(personalTracks.size >= 5, "Layer 3 catalog must fill remaining slots")
 
         val discoverTracks = localCat.tracksForArtistSlot(enigmaSlot, OurWaveMode.DISCOVER, preferYandex = true, maxTracks = 4)
         assertTrue(discoverTracks.none { it.id == diskTrack.id }, "DISCOVER must skip Layer 1 disk tracks")
-        assertTrue(discoverTracks.size >= 3, "DISCOVER must still yield seed_catalog tracks")
+        assertTrue(discoverTracks.size >= 3, "DISCOVER must still yield catalog tracks")
 
         val ymOnlyTracks = localCat.tracksForArtistSlot(
             artistSlot = enigmaSlot,
@@ -258,7 +270,22 @@ class MicroAiStep3Test {
             allowYouTube = false,
             maxTracks = 6,
         )
-        assertTrue(ymOnlyTracks.none { it.id.startsWith("yt:") }, "Yandex-only mode must filter out yt: likes and seed tracks")
+        assertTrue(ymOnlyTracks.none { it.id.startsWith("yt:") }, "Yandex-only mode must filter out yt: likes and catalog tracks")
+        assertTrue(ymOnlyTracks.any { it.id == "450105" }, "Yandex-only mode must preserve YM ID of dual likes")
+
+        val ytOnlyTracks = localCat.tracksForArtistSlot(
+            artistSlot = enigmaSlot,
+            mode = OurWaveMode.PERSONAL,
+            preferYandex = false,
+            allowYandex = false,
+            allowYouTube = true,
+            maxTracks = 6,
+        )
+        assertTrue(
+            ytOnlyTracks.filterNot { it.id.startsWith("local:") }.all { it.id.startsWith("yt:") },
+            "YouTube-only mode must resolve dual likes to yt: IDs without unplayable YM IDs: ${ytOnlyTracks.map { it.id }}",
+        )
+        assertTrue(ytOnlyTracks.any { it.id == "yt:Rk_sAHh9s08" }, "Dual like must switch to yt: ID when allowYandex = false")
     }
 
     @Test

@@ -480,14 +480,35 @@ internal class OurWaveSessionMood {
             }.thenByDescending { it.weight }
         )
 
+    private fun dedupAnchorsByArtist(sorted: List<WeightedAnchor>): List<WeightedAnchor> {
+        if (sorted.size <= 1) return sorted
+        val seenArtists = HashSet<String>(sorted.size)
+        val out = ArrayList<WeightedAnchor>(sorted.size)
+        for (anc in sorted) {
+            val primary = anc.track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart).orEmpty()
+            if (primary.isEmpty() || seenArtists.add(primary)) {
+                out.add(anc)
+            }
+        }
+        return out
+    }
+
     fun snapshot(): OurWaveSessionSnapshot = synchronized(lock) {
         val currentPhase = currentPhaseLocked()
         val sortedAnchors = sortedAnchorsLocked()
-        val strongWeighted = sortedAnchors.filter { it.weight >= STRONG_ANCHOR_THRESHOLD }.take(MAX_POSITIVE_ANCHORS)
+        val distinctArtistAnchors = dedupAnchorsByArtist(sortedAnchors)
+        val strongWeighted = distinctArtistAnchors.filter { anc ->
+            if (anc.weight >= STRONG_ANCHOR_THRESHOLD) return@filter true
+            val primary = anc.track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart).orEmpty()
+            primary.isNotEmpty() &&
+                (cooledArtistWeights[primary] ?: 0f) < ACTIVE_GENRE_THRESHOLD &&
+                (sessionArtistScores[primary] ?: 0f) >= DOMINANT_SESSION_ARTIST_SCORE &&
+                anc.weight >= MIN_DOMINANT_ANCHOR_WEIGHT
+        }.take(MAX_POSITIVE_ANCHORS)
         // Пока фаза LOCKED, не оставляем positiveAnchors пустым после 1-2 скипов,
         // иначе движок проваливается в 5-жанровый EXPLORING прямо посреди пойманного вайба.
         val effectiveStrong = if (currentPhase != WaveMoodPhase.EXPLORING && strongWeighted.isEmpty()) {
-            sortedAnchors.filter { it.weight >= 0.45f }.take(2).ifEmpty { sortedAnchors.take(1) }
+            distinctArtistAnchors.filter { it.weight >= 0.45f }.take(2).ifEmpty { distinctArtistAnchors.take(1) }
         } else {
             strongWeighted
         }
@@ -676,7 +697,24 @@ internal class OurWaveSessionMood {
 
     private fun trimAnchors() {
         while (weightedAnchors.size > MAX_STORED_ANCHORS) {
-            val weakestKey = weightedAnchors.entries.minByOrNull { it.value.weight }?.key ?: break
+            val dominantArtist = sessionArtistScores.entries.maxByOrNull { it.value }
+                ?.takeIf { it.value >= DOMINANT_SESSION_ARTIST_SCORE }
+                ?.key
+            val dominantCount = if (dominantArtist != null) {
+                weightedAnchors.values.count {
+                    it.track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) == dominantArtist
+                }
+            } else {
+                0
+            }
+            val evictionPool = if (dominantArtist != null && dominantCount <= 1) {
+                weightedAnchors.entries.filter {
+                    it.value.track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) != dominantArtist
+                }.ifEmpty { weightedAnchors.entries }
+            } else {
+                weightedAnchors.entries
+            }
+            val weakestKey = evictionPool.minByOrNull { it.value.weight }?.key ?: break
             weightedAnchors.remove(weakestKey)
         }
     }
@@ -711,6 +749,8 @@ internal class OurWaveSessionMood {
         const val MAX_FAMILY_COOLDOWN_WEIGHT = 3.5f
         const val MIN_WEIGHT_CUTOFF = 0.12f
         const val STRONG_ANCHOR_THRESHOLD = 0.60f
+        const val DOMINANT_SESSION_ARTIST_SCORE = 1.9f
+        const val MIN_DOMINANT_ANCHOR_WEIGHT = 0.22f
         const val ACTIVE_GENRE_THRESHOLD = 0.25f
         const val MAX_POSITIVE_ANCHORS = 3
         const val MAX_SOFT_ANCHORS = 2

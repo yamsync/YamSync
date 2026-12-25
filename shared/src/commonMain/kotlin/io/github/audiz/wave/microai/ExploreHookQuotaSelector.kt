@@ -41,17 +41,40 @@ internal object ExploreHookQuotaSelector {
         cooledFamilies: Set<Int> = emptySet(),
         excludedNormalizedIds: Set<String> = emptySet(),
         excludedTasteKeys: Set<String> = emptySet(),
+        allowYandex: Boolean = true,
+        allowYouTube: Boolean = true,
+        allowFallbackSources: Boolean = false,
         isBlocked: (FullTrackInfo) -> Boolean = { false },
         random: Random = Random.Default,
     ): List<HookCandidate> {
         if (limit <= 0) return emptyList()
 
+        fun isAllowedSourceId(id: String): Boolean {
+            if (id.isBlank() || id.startsWith("liked:")) return false
+            if (id.startsWith("local:")) return true
+            if (id.startsWith("yt:")) return allowYouTube
+            if (id.startsWith("sc:")) return allowFallbackSources
+            if (id.startsWith("dz:")) return allowFallbackSources && (allowYouTube || allowYandex)
+            return allowYandex
+        }
+
         fun prepareTier(raw: List<FullTrackInfo>, source: WaveHookSource): ArrayDeque<HookCandidate> {
             val shuffled = raw.shuffled(random)
             val queue = ArrayDeque<HookCandidate>()
-            for (track in shuffled) {
+            for (rawTrack in shuffled) {
+                if (!isAllowedSourceId(rawTrack.id)) continue
+                val backupId = rawTrack.realId
+                val track = if (
+                    backupId != null &&
+                    !rawTrack.id.startsWith("local:") &&
+                    !isAllowedSourceId(backupId)
+                ) {
+                    rawTrack.copy(realId = null)
+                } else {
+                    rawTrack
+                }
                 val normId = normalizeCanonicalTrackId(track.id)
-                if (normId.isBlank() || track.id.startsWith("liked:") || normId in excludedNormalizedIds) continue
+                if (normId.isBlank() || normId in excludedNormalizedIds) continue
                 val tasteKeys = OurWaveRanker.trackTasteKeys(track)
                 if (tasteKeys.any { it in excludedTasteKeys }) continue
                 val artistKey = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())

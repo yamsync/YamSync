@@ -110,6 +110,7 @@ class WaveManager(
     private var lastAiRecoveryAtMs: Long = 0L
     private var lastProxyRecoveryAtMs: Long = 0L
     private var preLockedTrackId: String? = null
+    private var preLockedMoodAction: SessionMoodAction? = null
     private val sessionReinforcedTrackKeys = LinkedHashSet<String>()
     private data class WaveQueuedTrackMeta(
         val batchId: String?,
@@ -1128,6 +1129,7 @@ class WaveManager(
         lastAiRecoveryAtMs = 0L
         lastProxyRecoveryAtMs = 0L
         preLockedTrackId = null
+        preLockedMoodAction = null
         sessionReinforcedTrackKeys.clear()
         ourWaveSessionMood.reset()
         sessionRepulsionRing.reset()
@@ -1512,7 +1514,9 @@ class WaveManager(
             consumeStartSnapshot = false,
             updateSessionMood = true,
             trainMicroAiAndLogMl = false,
+            recordOutcomeTrace = false,
         )
+        preLockedMoodAction = moodAction
         if (moodAction.shouldRebuildTail) {
             rebuildOurWaveTail(
                 triggerTrack = current,
@@ -1832,7 +1836,10 @@ class WaveManager(
                 consumeStartSnapshot = true,
                 recordMlOutcome = true,
             )
-            if (preLockedTrackId == track.id) preLockedTrackId = null
+            if (preLockedTrackId == track.id) {
+                preLockedTrackId = null
+                preLockedMoodAction = null
+            }
             if (likedDuringCurrentPlayTrackId?.let { PlaybackQueueManager.isSameTrack(track, it) } == true) {
                 likedDuringCurrentPlayTrackId = null
             }
@@ -1988,6 +1995,8 @@ class WaveManager(
         consumeStartSnapshot: Boolean = true,
         updateSessionMood: Boolean = true,
         trainMicroAiAndLogMl: Boolean = true,
+        recordOutcomeTrace: Boolean = true,
+        precomputedMoodAction: SessionMoodAction? = null,
     ): SessionMoodAction {
         val snapBefore = ourWaveSessionMood.snapshot()
         val phaseBefore = snapBefore.phase
@@ -2085,7 +2094,7 @@ class WaveManager(
                 isKnownFavorite = isKnownFav,
             )
         } else {
-            SessionMoodAction()
+            precomputedMoodAction ?: SessionMoodAction()
         }
 
         val likedFlag = likedDuringCurrentPlayTrackId?.let { PlaybackQueueManager.isSameTrack(track, it) } == true &&
@@ -2123,24 +2132,26 @@ class WaveManager(
             val sbArm = startSnap?.switchbackArm ?: batchMetaByTrackId[normalizeCanonicalTrackId(track.id)]?.switchbackArm
             switchbackController?.onEvaluatedOutcome(sbArm)
         }
-        recordOurWaveOutcomeTrace(
-            track = track,
-            listenedMs = listenedMs,
-            durationMs = durationMs,
-            completed = completed,
-            liked = likedFlag,
-            verdict = verdict.name,
-            endReason = endReason.name,
-            isForeground = isForeground,
-            seekBackCount = seekBackCount,
-            seekForwardCount = seekForwardCount,
-            replayCount = replayCount,
-            phaseBefore = phaseBefore,
-            confBefore = confBefore,
-            action = action,
-            consumeStartSnapshot = consumeStartSnapshot,
-            recordMlOutcome = trainMicroAiAndLogMl,
-        )
+        if (recordOutcomeTrace) {
+            recordOurWaveOutcomeTrace(
+                track = track,
+                listenedMs = listenedMs,
+                durationMs = durationMs,
+                completed = completed,
+                liked = likedFlag,
+                verdict = verdict.name,
+                endReason = endReason.name,
+                isForeground = isForeground,
+                seekBackCount = seekBackCount,
+                seekForwardCount = seekForwardCount,
+                replayCount = replayCount,
+                phaseBefore = startSnap?.phaseAtStart ?: phaseBefore,
+                confBefore = confBefore,
+                action = action,
+                consumeStartSnapshot = consumeStartSnapshot,
+                recordMlOutcome = trainMicroAiAndLogMl,
+            )
+        }
         return action
     }
 
@@ -2652,7 +2663,9 @@ class WaveManager(
                 ?: oldTrack?.durationMs?.takeIf { it > 0L }
                 ?: (interaction?.durationMs ?: 0L)
             val wasPreLocked = oldTrack != null && preLockedTrackId == oldTrack.id
+            val savedPreLockedAction = if (wasPreLocked) preLockedMoodAction else null
             preLockedTrackId = null
+            preLockedMoodAction = null
             val moodAction = if (oldTrack != null) {
                 evaluateOurWaveOutcome(
                     track = oldTrack,
@@ -2666,6 +2679,7 @@ class WaveManager(
                     isForeground = flushedStreamError?.isForeground ?: interaction?.isForeground ?: true,
                     updateSessionMood = !wasPreLocked,
                     trainMicroAiAndLogMl = true,
+                    precomputedMoodAction = savedPreLockedAction,
                 )
             } else {
                 SessionMoodAction()
@@ -2987,7 +3001,9 @@ class WaveManager(
 
     private fun evaluateNaturalCompletionForOurWave(current: FullTrackInfo): SessionMoodAction {
         val wasPreLocked = preLockedTrackId == current.id
+        val savedPreLockedAction = if (wasPreLocked) preLockedMoodAction else null
         preLockedTrackId = null
+        preLockedMoodAction = null
         val flushed = playbackManager?.lastFlushedOutcomeFor(current.id)
         val dur = flushed?.durationMs?.takeIf { it > 0L }
             ?: current.durationMs.takeIf { it > 0L }
@@ -3005,6 +3021,7 @@ class WaveManager(
             isForeground = flushed?.isForeground ?: true,
             updateSessionMood = !wasPreLocked,
             trainMicroAiAndLogMl = true,
+            precomputedMoodAction = savedPreLockedAction,
         )
     }
 

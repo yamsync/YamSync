@@ -383,7 +383,6 @@ class MicroAiStep21Test {
         assertTrue(snapshot.dislikedSlots.isNotEmpty(), "Hidden artist Скриптонит should enter dislikedSlots")
         assertEquals(map.basisEpoch, snapshot.basisEpoch)
 
-        // Thompson Sampling strongly favors high-alpha Daft Punk cluster over high-beta Within Temptation cluster.
         val daftCluster = snapshot.clusters.firstOrNull { it.label.contains("Daft", ignoreCase = true) }
         val wtCluster = snapshot.clusters.firstOrNull { it.label.contains("Within", ignoreCase = true) }
         assertNotNull(daftCluster)
@@ -394,9 +393,8 @@ class MicroAiStep21Test {
             val pick = MicroAiCrdt.sampleExploreCluster(listOf(daftCluster, wtCluster), random = rng)
             if (pick?.cluster?.index == daftCluster.index) daftWins++
         }
-        assertTrue(daftWins > 170, "Expected Daft Punk (high alpha) to dominate Thompson Sampling, got $daftWins/200")
+        assertTrue(daftWins > 170, "Expected Daft Punk (high alpha) to win cluster sampling, got $daftWins/200")
 
-        // End-to-end MicroAiRanker scoring: twin of skipped artist receives strong repulsion penalty vs clean peer.
         val ring = SessionRepulsionRing()
         val kinoSlot = map.findSlotByName("Кино")
         assertTrue(kinoSlot >= 0)
@@ -536,7 +534,7 @@ class MicroAiStep21Test {
         val existingJson = """
             {
               "version": 1,
-              "weightsEpoch": 3,
+              "weightsEpoch": 4,
               "localDeviceId": "dev_existing_pc",
               "replicas": {
                 "dev_existing_pc": {

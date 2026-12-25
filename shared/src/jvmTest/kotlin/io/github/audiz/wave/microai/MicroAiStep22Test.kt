@@ -77,7 +77,6 @@ class MicroAiStep22Test {
             random = Random(12345),
         )
 
-        // Non-switchback modes (OFFLINE, AI_PROMPT, or missing map) never participate in Switchback.
         assertNull(ctrl.currentAssignment(OurWaveMode.OFFLINE, mapAvailable = true).experimentName)
         assertNull(ctrl.currentAssignment(OurWaveMode.AI_PROMPT, mapAvailable = true).experimentName)
         assertNull(ctrl.currentAssignment(OurWaveMode.PERSONAL, mapAvailable = false).experimentName)

@@ -1713,14 +1713,14 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 artistVectorMap = loaded.vectorMap
                 seedCatalog = loaded.seedCatalog
                 AppLogger.i(
-                    "MicroAiAssets",
-                    "Загружены 32D-карта (S=${loaded.vectorMap.artistCount}, ota=${loaded.vectorsFromOta}) " +
-                        "и seed_catalog (N=${loaded.seedCatalog?.trackCount ?: 0}, ota=${loaded.catalogFromOta})",
+                    "WaveAssets",
+                    "Загружены данные рекомендаций (артистов=${loaded.vectorMap.artistCount}, " +
+                        "треков=${loaded.seedCatalog?.trackCount ?: 0})",
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                AppLogger.w("ArtistVectorMap", "Не удалось загрузить 32D-карту/каталог артистов: ${e.message}")
+                AppLogger.w("WaveAssets", "Не удалось загрузить локальные данные рекомендаций: ${e.message}")
             }
         }
         io.github.audiz.ui.CoverImageLoader.repository = repository

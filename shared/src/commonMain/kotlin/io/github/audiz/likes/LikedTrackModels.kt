@@ -184,12 +184,32 @@ fun FullTrackInfo.toLikedTrackEntry(likedAt: Long = 0L): LikedTrackEntry {
     )
 }
 
-fun LikedTrackEntry.toPlaybackTrackInfo(localFilePath: String? = null): FullTrackInfo {
-    val ymId = sourceIds[PROVIDER_YANDEX]
-    val firstExternal = sourceIds.entries.firstOrNull { it.key != PROVIDER_YANDEX }
+fun LikedTrackEntry.toPlaybackTrackInfo(
+    localFilePath: String? = null,
+    allowYandex: Boolean = true,
+    allowYouTube: Boolean = true,
+    allowFallbackSources: Boolean = true,
+    preferYandex: Boolean = true,
+): FullTrackInfo {
+    val ymId = sourceIds[PROVIDER_YANDEX]?.takeIf { allowYandex && it.isNotBlank() }
+    val ytId = sourceIds[PROVIDER_YOUTUBE]?.takeIf { allowYouTube && it.isNotBlank() }?.let { "yt:$it" }
+    val otherExternal = if (allowFallbackSources) {
+        sourceIds.entries.firstOrNull { (provider, value) ->
+            value.isNotBlank() &&
+                provider != PROVIDER_YANDEX &&
+                provider != PROVIDER_YOUTUBE &&
+                (provider != "dz" || allowYouTube || allowYandex)
+        }?.let { "${it.key}:${it.value}" }
+    } else {
+        null
+    }
+    val primaryOnlineId = if (preferYandex) {
+        ymId ?: ytId ?: otherExternal
+    } else {
+        ytId ?: ymId ?: otherExternal
+    }
     val resolvedId = when {
-        !ymId.isNullOrBlank() -> ymId
-        firstExternal != null -> "${firstExternal.key}:${firstExternal.value}"
+        primaryOnlineId != null -> primaryOnlineId
         !localFilePath.isNullOrBlank() -> "local:$localFilePath"
         else -> "liked:$key"
     }

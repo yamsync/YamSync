@@ -345,9 +345,24 @@ internal class TasteModelStore(
                 val shouldResetWeights = parsed.weightsEpoch < MicroAiCrdt.CURRENT_WEIGHTS_EPOCH
                 val normalizedIncoming = if (shouldResetWeights) {
                     parsed.replicas.mapValues { (_, rep) ->
+                        val cleanedArtists = if (parsed.weightsEpoch < 4) {
+                            rep.artistDeltas.mapValues { (_, d) ->
+                                if (d.posW > MicroAiCrdt.LEGACY_DUPLICATE_STORM_POS_THRESHOLD) {
+                                    d.copy(
+                                        posW = minOf(d.posW, MicroAiCrdt.MAX_SINGLE_ARTIST_POS_W),
+                                        alpha = minOf(d.alpha, MicroAiCrdt.MAX_SINGLE_ARTIST_POS_W),
+                                    )
+                                } else {
+                                    d
+                                }
+                            }
+                        } else {
+                            rep.artistDeltas
+                        }
                         rep.copy(
                             deltaBias = 0f,
                             deltaWeights = List(MicroAiWeightSpec.FEATURE_COUNT) { 0f },
+                            artistDeltas = cleanedArtists,
                         )
                     }
                 } else {

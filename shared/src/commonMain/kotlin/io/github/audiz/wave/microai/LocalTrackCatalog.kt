@@ -26,28 +26,41 @@ internal class LocalTrackCatalog(
         grouped
     }
 
-    private val personalCacheBySlot: Map<Int, List<FullTrackInfo>> by lazy {
+    private val likesBySlot: Map<Int, List<LikedTrackEntry>> by lazy {
+        val grouped = HashMap<Int, MutableList<LikedTrackEntry>>()
+        for (entry in likes) {
+            if (entry.sourceIds.isEmpty()) continue
+            val slot = resolveArtistSlotForText(entry.artist)
+            if (slot >= 0) {
+                grouped.getOrPut(slot) { ArrayList() }.add(entry)
+            }
+        }
+        grouped
+    }
+
+    private val softLikesBySlot: Map<Int, List<FullTrackInfo>> by lazy {
         val grouped = HashMap<Int, MutableList<FullTrackInfo>>()
         val seenIds = HashSet<String>()
-        for (entry in likes) {
-            val playable = entry.toPlaybackTrackInfo()
-            if (playable.id.startsWith("liked:")) continue
-            val norm = normalizeCanonicalTrackId(playable.id)
-            if (!seenIds.add(norm)) continue
-            val slot = map.resolveTrackSlots(playable.artists, entry.artist.substringBefore(","))?.primarySlot
-                ?: continue
-            grouped.getOrPut(slot) { ArrayList() }.add(playable)
-        }
         for (stat in trackStats.softLikedEntries(minCompletions = 1)) {
             if (stat.trackId.isBlank() || stat.trackId.startsWith("liked:")) continue
             val norm = normalizeCanonicalTrackId(stat.trackId)
             if (!seenIds.add(norm)) continue
             val track = stat.toFullTrackInfo()
-            val slot = map.resolveTrackSlots(track.artists, stat.artist.substringBefore(","))?.primarySlot
-                ?: continue
-            grouped.getOrPut(slot) { ArrayList() }.add(track)
+            val slot = resolveArtistSlotForText(stat.artist, track.artists)
+            if (slot >= 0) {
+                grouped.getOrPut(slot) { ArrayList() }.add(track)
+            }
         }
         grouped
+    }
+
+    private fun resolveArtistSlotForText(
+        rawArtist: String,
+        parsedArtists: List<io.github.audiz.models.FullArtistInfo> = emptyList(),
+    ): Int {
+        val wholeSlot = map.findSlotByName(rawArtist)
+        if (wholeSlot >= 0) return wholeSlot
+        return map.resolveTrackSlots(parsedArtists, rawArtist.substringBefore(","))?.primarySlot ?: -1
     }
 
     fun tracksForArtistSlot(
@@ -56,6 +69,7 @@ internal class LocalTrackCatalog(
         preferYandex: Boolean,
         allowYandex: Boolean = true,
         allowYouTube: Boolean = true,
+        allowFallbackSources: Boolean = false,
         maxTracks: Int = 10,
     ): List<FullTrackInfo> {
         if (artistSlot < 0 || artistSlot >= map.artistCount || maxTracks <= 0) return emptyList()
@@ -65,16 +79,28 @@ internal class LocalTrackCatalog(
         val isDead: (String) -> Boolean = { id -> deadTrackIds?.isDead(id) == true }
 
         fun isAllowedSource(trackId: String): Boolean {
+            if (trackId.isBlank() || trackId.startsWith("liked:")) return false
             if (trackId.startsWith("local:")) return true
             if (trackId.startsWith("yt:")) return allowYouTube
-            if (trackId.startsWith("sc:") || trackId.startsWith("dz:")) return true
+            if (trackId.startsWith("sc:")) return allowFallbackSources
+            if (trackId.startsWith("dz:")) return allowFallbackSources && (allowYouTube || allowYandex)
             return allowYandex
         }
 
-        fun addIfFresh(track: FullTrackInfo): Boolean {
+        fun addIfFresh(rawTrack: FullTrackInfo): Boolean {
             if (out.size >= maxTracks) return false
-            if (!isAllowedSource(track.id)) return false
-            if (isDead(track.id)) return false
+            if (!isAllowedSource(rawTrack.id)) return false
+            if (isDead(rawTrack.id)) return false
+            val backupId = rawTrack.realId
+            val track = if (
+                backupId != null &&
+                !rawTrack.id.startsWith("local:") &&
+                (!isAllowedSource(backupId) || isDead(backupId))
+            ) {
+                rawTrack.copy(realId = null)
+            } else {
+                rawTrack
+            }
             val normId = normalizeCanonicalTrackId(track.id)
             if (normId.isBlank() || !seenIds.add(normId)) return false
             val key = OurWaveRanker.trackTasteKeys(track).firstOrNull() ?: normId
@@ -83,13 +109,22 @@ internal class LocalTrackCatalog(
             return true
         }
 
-        // Layer 1 & Layer 2 are skipped in DISCOVER so fresh seed_catalog discoveries take priority.
         if (mode != OurWaveMode.DISCOVER) {
             for (t in diskBySlot[artistSlot].orEmpty()) {
                 addIfFresh(t)
                 if (out.size >= maxTracks) return out
             }
-            for (t in personalCacheBySlot[artistSlot].orEmpty()) {
+            for (entry in likesBySlot[artistSlot].orEmpty()) {
+                val playable = entry.toPlaybackTrackInfo(
+                    allowYandex = allowYandex,
+                    allowYouTube = allowYouTube,
+                    allowFallbackSources = allowFallbackSources,
+                    preferYandex = preferYandex,
+                )
+                addIfFresh(playable)
+                if (out.size >= maxTracks) return out
+            }
+            for (t in softLikesBySlot[artistSlot].orEmpty()) {
                 addIfFresh(t)
                 if (out.size >= maxTracks) return out
             }

@@ -86,7 +86,7 @@ internal class MicroAiAssetLoader(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    AppLogger.w(TAG, "OTA seed_catalog.bin повреждён, откат на встроенный: ${e.message}")
+                    AppLogger.w(TAG, "Обновлённый локальный каталог повреждён, откат на встроенный: ${e.message}")
                 }
             }
         }
@@ -98,15 +98,15 @@ internal class MicroAiAssetLoader(
                 } else {
                     AppLogger.w(
                         TAG,
-                        "Встроенный seed_catalog.bin (epoch=${bundled.basisEpoch}, S=${bundled.artistCount}) " +
-                            "не совместим с картой (epoch=${finalMap.basisEpoch}, S=${finalMap.artistCount})",
+                        "Встроенный каталог (${bundled.basisEpoch}/${bundled.artistCount}) " +
+                            "не совместим с индексом артистов (${finalMap.basisEpoch}/${finalMap.artistCount})",
                     )
                     null
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                AppLogger.w(TAG, "Не удалось загрузить встроенный seed_catalog.bin: ${e.message}")
+                AppLogger.w(TAG, "Не удалось загрузить встроенный локальный каталог: ${e.message}")
                 null
             }
         }

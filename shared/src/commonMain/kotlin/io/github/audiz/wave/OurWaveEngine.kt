@@ -1722,7 +1722,7 @@ internal object OurWaveRanker {
     }
 
     private val LOW_QUALITY_TITLE_REGEX = Regex(
-        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|sound[- ]?a[- ]?like|remix\s+this\s+short|youtube\s+shorts?)\b|\b(?:128|192|256|320)kbit|[\(\[]\s*(?:lyrics?|outro|intro|interlude|skit|beats\s+intro)\s*[\)\]]|\blyrics?\s+video\b|\b(?:outro|interlude|skit)\s*$|\|\s*(?:female\s+|male\s+|acoustic\s+)?cover\b|#(?:shorts?|findamelody)\b""",
+        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|sound[- ]?a[- ]?like|remix\s+this\s+short|youtube\s+shorts?)\b|\b(?:128|192|256|320)kbit|[\(\[]\s*(?:lyrics?|outro|intro|interlude|skit|beats\s+intro)\s*[\)\]]|(?:-\s*|\[\s*|\(\s*)(?:official\s+)?(?:music|lyric)s?\s+video\b|\blyrics?\s+video\b|\b(?:outro|interlude|skit)\s*$|\|\s*(?:female\s+|male\s+|acoustic\s+)?cover\b|#(?:shorts?|findamelody)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val LOW_QUALITY_ARTIST_REGEX = Regex(
@@ -1733,9 +1733,16 @@ internal object OurWaveRanker {
         """slowed|sped|nightcore|ремикс|remix|лайв|live|кавер|cover|bootleg|mashup|мешап|мэшап""",
         RegexOption.IGNORE_CASE,
     )
+    private val PROMPT_ALLOWS_HOLIDAY_REGEX = Regex(
+        """рождеств|новогодн|новый\s+год|christmas|x-?mas|jingle\s+bells|new\s+year""",
+        RegexOption.IGNORE_CASE,
+    )
 
     internal fun promptAllowsEdits(prompt: String?): Boolean =
         !prompt.isNullOrBlank() && PROMPT_ALLOWS_EDITS_REGEX.containsMatchIn(prompt)
+
+    internal fun promptAllowsHoliday(prompt: String?): Boolean =
+        !prompt.isNullOrBlank() && PROMPT_ALLOWS_HOLIDAY_REGEX.containsMatchIn(prompt)
 
     private fun round2(value: Float): Float = kotlin.math.round(value * 100f) / 100f
 
@@ -2230,7 +2237,7 @@ class OurWaveEngine internal constructor(
                 usingVectorCatalogPool = true
                 vectorAnchorOriginKeys = vecResult.anchorOriginSeedKeys
                 vectorExploredClusterKeys = vecResult.exploredClusterKeys.toCollection(LinkedHashSet())
-                vectorSelectedArtistNames = vecResult.selectedArtists.map { "32D: ${it.displayName}" }
+                vectorSelectedArtistNames = vecResult.selectedArtists.map { "vec: ${it.displayName}" }
                 vectorClustersSnapshot = clusters
                 vectorAggTaste = aggTaste
                 vectorRepulsionRing = repulsionRing
@@ -2242,7 +2249,7 @@ class OurWaveEngine internal constructor(
             } else {
                 AppLogger.w(
                     TAG,
-                    "32D-каталог вернул мало кандидатов (${vecResult.candidates.size}) — резервный откат на радио",
+                    "Каталог рекомендаций вернул мало кандидатов (${vecResult.candidates.size}) — резервный откат на радио",
                 )
             }
         }
@@ -2329,7 +2336,7 @@ class OurWaveEngine internal constructor(
                 } else {
                     ytRadioResult
                 }
-            } else if (fallbacksEnabled) {
+            } else if (fallbacksEnabled && (youtubeAvailable || isSoundCloudWaveEnabled())) {
                 val deezerResult = collectDeezerRadioCandidates(seedTracks)
                 if (deezerResult.candidates.isNotEmpty()) {
                     usingDeezerFallback = true
@@ -2443,6 +2450,19 @@ class OurWaveEngine internal constructor(
             addCandidate(candidate, originSeed = originSeed)
         }
 
+        val allowYm = hasYandexAccessToken()
+        val allowSc = fallbacksEnabled && isSoundCloudWaveEnabled()
+        val allowDz = fallbacksEnabled && (youtubeAvailable || allowSc)
+
+        fun sanitizeForOnlineSources(rawTrack: FullTrackInfo): FullTrackInfo? =
+            sanitizeTrackForAllowedSources(
+                track = rawTrack,
+                allowYandex = allowYm,
+                allowYouTube = youtubeAvailable,
+                allowSoundCloud = allowSc,
+                allowDeezer = allowDz,
+            )
+
         val hookSourcesByTrackId = HashMap<String, String>()
         val shiftHookIds = LinkedHashSet<String>()
         if (mode == OurWaveMode.PERSONAL && radioResult.candidates.isNotEmpty()) {
@@ -2487,11 +2507,20 @@ class OurWaveEngine internal constructor(
                         }
                     }
                 }
-                val likesTier = statsView.rediscoveryTracks(now, limit = 24) +
-                    eligibleLikes.map { it.toPlaybackTrackInfo() }
+                val likesTier = statsView.rediscoveryTracks(now, limit = 24).mapNotNull(::sanitizeForOnlineSources) +
+                    eligibleLikes.mapNotNull { entry ->
+                        sanitizeForOnlineSources(
+                            entry.toPlaybackTrackInfo(
+                                allowYandex = allowYm,
+                                allowYouTube = youtubeAvailable,
+                                allowFallbackSources = allowSc || allowDz,
+                                preferYandex = allowYm,
+                            )
+                        )
+                    }
                 val softLikesTier = softLikedEntries
                     .filter { it.key !in profile.likedKeys && it.trackId.isNotBlank() && !it.trackId.startsWith("liked:") }
-                    .map { it.toFullTrackInfo() }
+                    .mapNotNull { sanitizeForOnlineSources(it.toFullTrackInfo()) }
                 val playlistsSnapshot = withContext(DispatcherIO) {
                     try {
                         getLocalPlaylists()
@@ -2517,14 +2546,14 @@ class OurWaveEngine internal constructor(
                     }
                 }
                 val popularFlagshipTier = ArrayList<FullTrackInfo>()
-                val allowYm = hasYandexAccessToken()
                 for (cand in radioResult.candidates.map { it.second }) {
-                    val keys = OurWaveRanker.trackTasteKeys(cand)
+                    val safeCand = sanitizeForOnlineSources(cand) ?: continue
+                    val keys = OurWaveRanker.trackTasteKeys(safeCand)
                     if (keys.any { it in profile.likedKeys }) continue
-                    val slot = vectorMap.resolveTrackSlots(cand.artists, cand.artists.firstOrNull()?.name.orEmpty())?.primarySlot
+                    val slot = vectorMap.resolveTrackSlots(safeCand.artists, safeCand.artists.firstOrNull()?.name.orEmpty())?.primarySlot
                         ?: continue
                     if (vectorMap.popularityBucket(slot) == 3 && vectorMap.aiLevel(slot) == 0) {
-                        popularFlagshipTier.add(cand)
+                        popularFlagshipTier.add(safeCand)
                     }
                 }
                 val catalogForHooks = vectorLocalCatalog
@@ -2541,6 +2570,7 @@ class OurWaveEngine internal constructor(
                             preferYandex = allowYm,
                             allowYandex = allowYm,
                             allowYouTube = youtubeAvailable,
+                            allowFallbackSources = allowSc || allowDz,
                             maxTracks = 3,
                         )
                         for (lt in localTracks) {
@@ -2569,6 +2599,9 @@ class OurWaveEngine internal constructor(
                     cooledFamilies = hookCooledFamilies,
                     excludedNormalizedIds = excludedNormalized,
                     excludedTasteKeys = excludedTasteKeys,
+                    allowYandex = allowYm,
+                    allowYouTube = youtubeAvailable,
+                    allowFallbackSources = allowSc || allowDz,
                     isBlocked = { t -> isTrackDisliked(t) || shouldSkipTrack(t) || isRecentRepeat(t) },
                 )
                 for (hc in selectedHooks) {
@@ -2657,20 +2690,31 @@ class OurWaveEngine internal constructor(
                         )
                     }
                 }
-                val rediscovery = statsView.rediscoveryTracks(now, limit = 16).filter { track ->
-                    val primaryArtist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
-                    if (primaryArtist.isEmpty() || primaryArtist in sessionMood.cooledArtists) return@filter false
-                    primaryArtist in radioArtists || sessionMood.positiveAnchors.any { anchor ->
-                        val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
-                        anchorArtist.isNotEmpty() && onlineSimilarityGraph.similarity(anchorArtist, primaryArtist) >= 0.35f
+                val rediscovery = statsView.rediscoveryTracks(now, limit = 16)
+                    .mapNotNull(::sanitizeForOnlineSources)
+                    .filter { track ->
+                        val primaryArtist = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
+                        if (primaryArtist.isEmpty() || primaryArtist in sessionMood.cooledArtists) return@filter false
+                        primaryArtist in radioArtists || sessionMood.positiveAnchors.any { anchor ->
+                            val anchorArtist = normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
+                            anchorArtist.isNotEmpty() && onlineSimilarityGraph.similarity(anchorArtist, primaryArtist) >= 0.35f
+                        }
                     }
-                }
+                fun toAllowedFamiliar(entry: LikedTrackEntry): FullTrackInfo? =
+                    sanitizeForOnlineSources(
+                        entry.toPlaybackTrackInfo(
+                            allowYandex = allowYm,
+                            allowYouTube = youtubeAvailable,
+                            allowFallbackSources = allowSc || allowDz,
+                            preferYandex = allowYm,
+                        )
+                    )
                 val prioritizedFamiliar = if (sessionMood.phase == WaveMoodPhase.LOCKED) {
-                    rediscovery.shuffled() + vibeMatchedEntries.shuffled().map { it.toPlaybackTrackInfo() }
+                    rediscovery.shuffled() + vibeMatchedEntries.shuffled().mapNotNull(::toAllowedFamiliar)
                 } else {
                     rediscovery.shuffled() +
-                        vibeMatchedEntries.shuffled().map { it.toPlaybackTrackInfo() } +
-                        otherEntries.shuffled().map { it.toPlaybackTrackInfo() }
+                        vibeMatchedEntries.shuffled().mapNotNull(::toAllowedFamiliar) +
+                        otherEntries.shuffled().mapNotNull(::toAllowedFamiliar)
                 }
                 val poolArtistCounts = HashMap<String, Int>(combinedPool.size)
                 for (existing in combinedPool.values) {
@@ -2732,6 +2776,7 @@ class OurWaveEngine internal constructor(
 
         // Для строгого запроса одного артиста или истощённого пула AI-волны добираем треки прямым поиском.
         if (mode == OurWaveMode.AI_PROMPT &&
+            youtubeAvailable &&
             dominantSeedArtistPair != null &&
             (exclusiveArtist != null || combinedPool.size < batchSize)
         ) {
@@ -2758,12 +2803,20 @@ class OurWaveEngine internal constructor(
         val tailLimit = (batchSize - anchorTracks.size).coerceAtLeast(0)
         val allowLowQualityUploads = mode == OurWaveMode.OFFLINE ||
             (mode == OurWaveMode.AI_PROMPT && OurWaveRanker.promptAllowsEdits(aiContext?.prompt))
+        val filterHolidayTracks = mode != OurWaveMode.OFFLINE &&
+            !(mode == OurWaveMode.AI_PROMPT && OurWaveRanker.promptAllowsHoliday(aiContext?.prompt))
         val initialFiltered = filterCandidates(
             candidates = combinedPool.values.toList(),
             excludedNormalizedIds = excludedNormalized,
             excludedTasteKeys = excludedTasteKeys,
             likedKeys = profile.likedKeys,
             filterLowQualityUploads = !allowLowQualityUploads,
+            filterHolidayTracks = filterHolidayTracks,
+            enforceOnlineSources = true,
+            allowYandex = allowYm,
+            allowYouTube = youtubeAvailable,
+            allowSoundCloud = allowSc,
+            allowDeezer = allowDz,
         )
         // Если AI-волна исчерпала все неслушанные треки из пула, ослабляем исключения до последних 3 треков,
         // чтобы волна не обрывалась с pool=0.
@@ -2776,6 +2829,12 @@ class OurWaveEngine internal constructor(
                 excludedTasteKeys = minimalExcludedKeys,
                 likedKeys = profile.likedKeys,
                 filterLowQualityUploads = !allowLowQualityUploads,
+                filterHolidayTracks = filterHolidayTracks,
+                enforceOnlineSources = true,
+                allowYandex = allowYm,
+                allowYouTube = youtubeAvailable,
+                allowSoundCloud = allowSc,
+                allowDeezer = allowDz,
             )
         } else {
             initialFiltered
@@ -3770,20 +3829,42 @@ class OurWaveEngine internal constructor(
         excludedTasteKeys: Set<String>,
         likedKeys: Set<String> = emptySet(),
         filterLowQualityUploads: Boolean = false,
+        filterHolidayTracks: Boolean = false,
+        enforceOnlineSources: Boolean = false,
+        allowYandex: Boolean = true,
+        allowYouTube: Boolean = true,
+        allowSoundCloud: Boolean = true,
+        allowDeezer: Boolean = true,
     ): List<FullTrackInfo> {
         val deduped = ArrayList<FullTrackInfo>(candidates.size)
         val seenIds = HashSet<String>(candidates.size)
         val seenTaste = HashSet<String>(candidates.size)
-        for (track in candidates) {
+        for (rawTrack in candidates) {
+            val track = if (enforceOnlineSources) {
+                sanitizeTrackForAllowedSources(
+                    track = rawTrack,
+                    allowYandex = allowYandex,
+                    allowYouTube = allowYouTube,
+                    allowSoundCloud = allowSoundCloud,
+                    allowDeezer = allowDeezer,
+                ) ?: continue
+            } else {
+                rawTrack
+            }
             val normId = normalizeCanonicalTrackId(track.id)
             if (normId.isBlank() || normId in excludedNormalizedIds) continue
             if (deadTrackIdsStore?.isDead(track.id) == true) continue
             val keys = OurWaveRanker.trackTasteKeys(track)
             if (keys.any { it in excludedTasteKeys }) continue
             if (isTrackDisliked(track) || shouldSkipTrack(track) || isRecentRepeat(track)) continue
+            val isLikedTrack = keys.any { it in likedKeys }
             if (filterLowQualityUploads &&
-                keys.none { it in likedKeys } &&
+                !isLikedTrack &&
                 (OurWaveRanker.isLowQualityUpload(track) || OurWaveRanker.isShortNonMusicClip(track))
+            ) continue
+            if (filterHolidayTracks &&
+                !isLikedTrack &&
+                io.github.audiz.wave.microai.MicroAiTextClassifier.isWinterHolidayTrack(track)
             ) continue
             if (!seenIds.add(normId)) continue
             val primaryKey = keys.firstOrNull() ?: normId
@@ -3815,5 +3896,28 @@ class OurWaveEngine internal constructor(
         private const val MAX_TRACKS_PER_ARTIST_PER_SEED = 3
         private const val INTER_REQUEST_DELAY_MS = 250L
         private const val RATE_LIMIT_COOLDOWN_MS = 60_000L
+
+        internal fun sanitizeTrackForAllowedSources(
+            track: FullTrackInfo,
+            allowYandex: Boolean,
+            allowYouTube: Boolean,
+            allowSoundCloud: Boolean = false,
+            allowDeezer: Boolean = false,
+        ): FullTrackInfo? {
+            fun isIdAllowed(id: String): Boolean {
+                if (id.isBlank() || id.startsWith("liked:")) return false
+                if (id.startsWith("local:")) return true
+                if (id.startsWith("yt:")) return allowYouTube
+                if (id.startsWith("sc:")) return allowSoundCloud
+                if (id.startsWith("dz:")) return allowDeezer
+                return allowYandex
+            }
+            if (!isIdAllowed(track.id)) return null
+            val backup = track.realId
+            if (!backup.isNullOrBlank() && !track.id.startsWith("local:") && !isIdAllowed(backup)) {
+                return track.copy(realId = null)
+            }
+            return track
+        }
     }
 }
