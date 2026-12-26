@@ -1342,6 +1342,7 @@ internal object OurWaveRanker {
         val originCountsInBatch = HashMap<String, Int>()
         var lastOriginSeed: String? = null
         var lastSelectedArtist: String? = null
+        val immediatePrevPlayedArtist = recentArtistNames.lastOrNull()?.let(::normalizeTrackTastePart).orEmpty()
         val effectiveFamiliarSpacing = if (interleaveClusters && mode == OurWaveMode.PERSONAL) {
             EXPLORING_FAMILIAR_MIN_SPACING
         } else {
@@ -1356,7 +1357,8 @@ internal object OurWaveRanker {
             var bestStrictScore = Float.NEGATIVE_INFINITY
             var bestFallbackIdx = -1
             var bestFallbackScore = Float.NEGATIVE_INFINITY
-            var bestFallbackRawBase = Float.NEGATIVE_INFINITY
+            var bestSpacedStrongIdx = -1
+            var bestSpacedStrongBase = Float.NEGATIVE_INFINITY
             var bestAdjacentFallbackIdx = -1
             var bestAdjacentFallbackScore = Float.NEGATIVE_INFINITY
             strictEligible?.clear()
@@ -1419,6 +1421,19 @@ internal object OurWaveRanker {
                     hardMaxPerArtist != null &&
                     artist.isNotEmpty() &&
                     artist == lastSelectedArtist
+                val isImmediateBoundaryRepeat = !isFocused &&
+                    pickedList.isEmpty() &&
+                    artist.isNotEmpty() &&
+                    artist == immediatePrevPlayedArtist
+                if (!satisfiesStrict &&
+                    !isAdjacentSameArtist &&
+                    !isImmediateBoundaryRepeat &&
+                    (artist.isEmpty() || batchCount == 0) &&
+                    effectiveBase > bestSpacedStrongBase
+                ) {
+                    bestSpacedStrongBase = effectiveBase
+                    bestSpacedStrongIdx = i
+                }
                 if (isAdjacentSameArtist) {
                     if (fallbackScore > bestAdjacentFallbackScore) {
                         bestAdjacentFallbackScore = fallbackScore
@@ -1428,19 +1443,18 @@ internal object OurWaveRanker {
                     fallbackEligible?.add(i to fallbackScore)
                     if (fallbackScore > bestFallbackScore) {
                         bestFallbackScore = fallbackScore
-                        bestFallbackRawBase = effectiveBase
                         bestFallbackIdx = i
                     }
                 }
             }
 
-            // Avoid letting weak off-vibe tracks jump ahead of much stronger non-adjacent candidates.
+            // Avoid letting weak off-vibe tracks jump ahead of much stronger non-adjacent candidates held only by spacing.
             val preferStrongFallback = bestStrictIdx >= 0 &&
-                bestFallbackIdx >= 0 &&
+                bestSpacedStrongIdx >= 0 &&
                 bestStrictScore < 1.25f &&
-                bestFallbackRawBase >= bestStrictScore + 2.0f
+                bestSpacedStrongBase >= bestStrictScore + 1.8f
             val greedyIdx = when {
-                preferStrongFallback -> bestFallbackIdx
+                preferStrongFallback -> bestSpacedStrongIdx
                 bestStrictIdx >= 0 -> bestStrictIdx
                 bestFallbackIdx >= 0 -> bestFallbackIdx
                 pickedList.isEmpty() && bestAdjacentFallbackIdx >= 0 -> bestAdjacentFallbackIdx
@@ -1450,9 +1464,9 @@ internal object OurWaveRanker {
             var chosenIdx = greedyIdx
             var propensity = 1f
             var explored = false
-            if (canExplore) {
+            if (canExplore && !preferStrongFallback) {
                 val activePool = when {
-                    !preferStrongFallback && bestStrictIdx >= 0 -> strictEligible
+                    bestStrictIdx >= 0 -> strictEligible
                     bestFallbackIdx >= 0 -> fallbackEligible
                     else -> null
                 }

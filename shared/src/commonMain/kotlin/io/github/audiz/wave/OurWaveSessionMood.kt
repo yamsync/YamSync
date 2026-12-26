@@ -58,7 +58,7 @@ fun classifyTrackListen(
     }
     if (durationMs > 0L) {
         val ratio = safeListened.toDouble() / durationMs.toDouble()
-        if (ratio >= 0.65) return TrackListenVerdict.POSITIVE_VIBE
+        if (ratio >= 0.65 && (safeListened >= 90_000L || ratio >= 0.85)) return TrackListenVerdict.POSITIVE_VIBE
         val skipCutoffMs = minOf(65_000L, (durationMs * 0.40).toLong().coerceAtLeast(15_000L))
         if (safeListened < skipCutoffMs) return TrackListenVerdict.SKIP_NOT_IN_MOOD
         return TrackListenVerdict.NEUTRAL
@@ -384,13 +384,18 @@ internal class OurWaveSessionMood {
                 val activeAnchorArtists = activeAnchors
                     .mapNotNull { it.track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
                     .filterTo(HashSet()) { it.isNotEmpty() }
-                val isAnchorOrFavSkip = wasLockedOrShifting &&
-                    primaryArtist.isNotEmpty() &&
-                    (primaryArtist in activeAnchorArtists || isKnownFavorite)
                 val isActiveAnchorSeed = originSeed != null &&
                     wasLockedOrShifting &&
                     (normalizeCanonicalTrackId(originSeed) in weightedAnchors ||
                         originSeed in activeAnchorOriginKeys)
+                val hasKnownCrossFamilyConflict = activeAnchors.any { anc ->
+                    familyId > 0 && anc.familyId > 0 && !areCompatibleSessionFamilies(familyId, anc.familyId)
+                }
+                // Unrelated favorites surfaced during SHIFTING (or cross-family tracks) should not count as rejecting the active anchor.
+                val isAnchorOrFavSkip = wasLockedOrShifting &&
+                    primaryArtist.isNotEmpty() &&
+                    (primaryArtist in activeAnchorArtists ||
+                        (prevPhase == WaveMoodPhase.LOCKED && isKnownFavorite && !hasKnownCrossFamilyConflict))
 
                 val skipWeight = if (listenedMs.coerceAtLeast(0L) < FAST_SKIP_THRESHOLD_MS) {
                     FAST_SKIP_WEIGHT
@@ -488,10 +493,12 @@ internal class OurWaveSessionMood {
                             FAMILY_SHIFT_COOLDOWN_WEIGHT,
                         )
                     }
-                    if (dominantAnchorArtist.isNotEmpty()) {
+                    val anchorWasSkipped = _consecutiveAnchorSkips > 0 || (activeAnchorSkipCounts[dominantAnchorArtist] ?: 0) > 0
+                    if (dominantAnchorArtist.isNotEmpty() && anchorWasSkipped) {
                         cooledArtistWeights[dominantAnchorArtist] = maxOf(cooledArtistWeights[dominantAnchorArtist] ?: 0f, 2.0f)
                     }
-                    val skippedCount = if (_consecutiveAnchorSkipWeight >= ANCHOR_SKIP_WEIGHT_TO_EXPLORING) {
+                    val exitedViaAnchorSkips = _consecutiveAnchorSkipWeight >= ANCHOR_SKIP_WEIGHT_TO_EXPLORING
+                    val skippedCount = if (exitedViaAnchorSkips) {
                         _consecutiveAnchorSkips
                     } else {
                         _consecutiveMoodSkips
@@ -531,7 +538,7 @@ internal class OurWaveSessionMood {
                     SessionMoodAction(
                         shouldRebuildTail = true,
                         dropOriginSeedId = originSeed,
-                        reason = if (isAnchorOrFavSkip) {
+                        reason = if (exitedViaAnchorSkips) {
                             "полный переход в поиск после $skippedCount скипов якоря"
                         } else {
                             "смена настроения после $skippedCount скипов"
@@ -625,6 +632,7 @@ internal class OurWaveSessionMood {
         isFromActiveAnchorOrigin: Boolean = false,
     ): Int {
         val sorted = sortedAnchorsLocked()
+        val isRemoteBatchTrack = trackOrigin != null && trackOrigin.startsWith("remote:")
         for (anc in sorted) {
             if (anc.sceneId <= 0) continue
             val ancArtist = anc.track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart).orEmpty()
@@ -632,6 +640,7 @@ internal class OurWaveSessionMood {
             if (isRelatedAnchor != null && isRelatedAnchor(anc.track)) return anc.sceneId
             if (familyId > 0 && anc.familyId > 0 && areCompatibleSessionFamilies(familyId, anc.familyId)) return anc.sceneId
             if (isRelatedAnchor == null && (familyId <= 0 || anc.familyId <= 0)) return anc.sceneId
+            if (isRemoteBatchTrack && (familyId <= 0 || anc.familyId <= 0)) return anc.sceneId
             if (isFromActiveAnchorOrigin && trackOrigin != null && normalizeCanonicalTrackId(anc.track.id) == normalizeCanonicalTrackId(trackOrigin)) {
                 return anc.sceneId
             }
@@ -740,6 +749,7 @@ internal class OurWaveSessionMood {
                 // and never flag active-seed children or close neighbors as a direction conflict.
                 var matchedAnyRelatedAnchor = false
                 var hasIncompatibleExistingAnchor = false
+                val isRemoteBatchTrack = trackOrigin != null && trackOrigin.startsWith("remote:")
                 val anchorIt = weightedAnchors.entries.iterator()
                 while (anchorIt.hasNext()) {
                     val anc = anchorIt.next().value
@@ -747,7 +757,8 @@ internal class OurWaveSessionMood {
                     val isSameArtist = primaryArtist.isNotEmpty() && ancArtist == primaryArtist
                     val isNeighbor = isRelatedAnchor?.invoke(anc.track) == true
                     val isCompatibleFamily = areCompatibleSessionFamilies(familyId, anc.familyId)
-                    val isRelated = isSameArtist || isFromActiveAnchorOrigin || isNeighbor || isCompatibleFamily
+                    val isRemoteUnknownFamilyChild = isRemoteBatchTrack && (familyId <= 0 || anc.familyId <= 0)
+                    val isRelated = isSameArtist || isFromActiveAnchorOrigin || isNeighbor || isCompatibleFamily || isRemoteUnknownFamilyChild
                     if (isRelated) {
                         matchedAnyRelatedAnchor = true
                         anc.weight *= STEP_DECAY

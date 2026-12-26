@@ -1,8 +1,10 @@
 package io.github.audiz.wave
 
+import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.ThematicWavePreset
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -10,10 +12,11 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WaveHelpersTest {
-    private fun track(id: String, artist: String, title: String = "Track $id") = FullTrackInfo(
+    private fun track(id: String, artist: String, title: String = "Track $id", genre: String? = null) = FullTrackInfo(
         id = id,
         title = title,
         artists = listOf(FullArtistInfo(id = artist.hashCode().toLong(), name = artist)),
+        albums = genre?.let { listOf(FullAlbumInfo(id = 1L, title = "Album", genre = it)) } ?: emptyList(),
         durationMs = 200_000L,
     )
 
@@ -120,5 +123,119 @@ class WaveHelpersTest {
         )
         assertEquals(2, fallbackOnly)
         assertFalse(WaveQueueTailMaintenance.dropOriginSeedFromTail(tracks.toMutableList(), 3, "any") { null } > 0)
+    }
+
+    @Test
+    fun neighborOnlySkipsDoNotCoolDominantAnchorAndCrossGenreFavsDoNotCountAsAnchorSkips() {
+        val mood = OurWaveSessionMood()
+        val gregorian = track("g1", "Gregorian", "Enjoy the Silence", genre = "newage")
+        mood.onTrackOutcome(gregorian, listenedMs = 260_000L, durationMs = 280_000L, completed = true, familyId = 11)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+
+        // 5 neighbor skips enter SHIFTING (35%) without ever skipping Gregorian
+        for (i in 1..5) {
+            mood.onTrackOutcome(
+                track("n$i", "Neighbor $i", genre = "newage"),
+                listenedMs = 3_000L,
+                durationMs = 240_000L,
+                completed = false,
+                familyId = 11,
+            )
+        }
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+
+        // Skipping unrelated known favorites (rock/metal) in SHIFTING must NOT count as anchor skips
+        val unrelatedFav = track("rock1", "Garbage", "The World Is Not Enough", genre = "rock")
+        val act1 = mood.onTrackOutcome(
+            unrelatedFav,
+            listenedMs = 2_000L,
+            durationMs = 230_000L,
+            completed = false,
+            familyId = 1,
+            isKnownFavorite = true,
+        )
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+        assertFalse(act1.reason?.contains("якоря") == true)
+
+        // Even after reaching 9 total neighbor skips and exiting to EXPLORING, unskipped Gregorian must NOT be cooled
+        for (i in 7..9) {
+            mood.onTrackOutcome(
+                track("other$i", "Other $i", genre = "rock"),
+                listenedMs = 2_000L,
+                durationMs = 230_000L,
+                completed = false,
+                familyId = 1,
+                isKnownFavorite = true,
+            )
+        }
+        assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
+        assertFalse("gregorian" in mood.snapshot().cooledArtists, "Unskipped anchor must not be cooled: ${mood.snapshot().cooledArtists}")
+    }
+
+    @Test
+    fun shortSkippedTrackIsNeutralAndDoesNotBecomeSecondAnchor() {
+        assertEquals(
+            TrackListenVerdict.NEUTRAL,
+            classifyTrackListen(listenedMs = 62_100L, durationMs = 95_400L, completed = false),
+        )
+        assertEquals(
+            TrackListenVerdict.POSITIVE_VIBE,
+            classifyTrackListen(listenedMs = 95_400L, durationMs = 95_400L, completed = true),
+        )
+        val mood = OurWaveSessionMood()
+        val gregorian = track("g1", "Gregorian", "Enjoy the Silence", genre = "newage")
+        val shortTrack = track("s1", "Charles-Henri Avelange", "We Are All Alone", genre = "soundtrack")
+        mood.onTrackOutcome(gregorian, listenedMs = 260_000L, durationMs = 280_000L, completed = true, familyId = 11)
+        mood.onTrackOutcome(shortTrack, listenedMs = 62_100L, durationMs = 95_400L, completed = false, familyId = 12)
+        val anchorIds = mood.snapshot().positiveAnchors.map { it.id }
+        assertEquals(listOf("g1"), anchorIds)
+    }
+
+    @Test
+    fun remoteLockedChildWithUnknownFamilyKeepsExistingAnchor() {
+        val mood = OurWaveSessionMood()
+        val gregorian = track("g1", "Gregorian", "Behind Blue Eyes", genre = "newage")
+        val magna = track("m1", "Magna Canta", "Recordare", genre = "newage")
+        mood.registerBatchOrigins(mapOf(gregorian.id to "remote:art:gregorian", magna.id to "remote:art:magna canta"))
+        mood.onTrackOutcome(gregorian, listenedMs = 270_000L, durationMs = 280_000L, completed = true, familyId = 11)
+        mood.onTrackOutcome(
+            magna,
+            listenedMs = 175_000L,
+            durationMs = 212_000L,
+            completed = true,
+            familyId = 0,
+            isRelatedAnchor = { false },
+        )
+        val anchorIds = mood.snapshot().positiveAnchors.map { it.id }
+        assertTrue("g1" in anchorIds && "m1" in anchorIds, "Both remote locked anchors should coexist: $anchorIds")
+    }
+
+    @Test
+    fun strongSpacedCandidateBeatsWeakOffVibeTrackAtBatchFront() {
+        val enigma = track("e1", "Enigma", "Age Of Loneliness", genre = "newage")
+        val weak1 = track("w1", "Unknown One", "Drift", genre = "folk")
+        val weak2 = track("w2", "Unknown Two", "Mist", genre = "folk")
+        val gregorian = track("g0", "Gregorian", "So Sad", genre = "newage")
+        val profile = OurWaveTasteProfile(
+            artistWeights = mapOf("enigma" to 9.0f, "gregorian" to 9.0f),
+            genreWeights = mapOf("newage" to 6.0f),
+            likedKeys = setOf("enigma|age of loneliness", "gregorian|so sad"),
+        )
+        val ranked = OurWaveRanker.rankAndDiversify(
+            candidates = listOf(weak1, weak2, enigma),
+            profile = profile,
+            mode = OurWaveMode.PERSONAL,
+            limit = 3,
+            recentArtistNames = listOf("Enigma", "Gregorian"),
+            sessionMood = OurWaveSessionSnapshot(
+                phase = WaveMoodPhase.LOCKED,
+                moodConfidence = 0.95f,
+                positiveAnchors = listOf(gregorian),
+                lockedGenres = setOf("newage"),
+            ),
+            startsAfterFamiliar = true,
+            random = Random(42),
+        )
+        assertEquals("e1", ranked.first().id, "Strong Enigma candidate must not sit behind weak off-vibe tracks: ${ranked.map { it.id }}")
     }
 }
