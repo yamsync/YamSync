@@ -7,7 +7,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import io.github.audiz.dsp.AudioVisualizer
 import io.github.audiz.dsp.EqualizerEngine
+import io.github.audiz.dsp.PcmAudioFeatureExtractor
 import io.github.audiz.dsp.PcmGainProcessor
+import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.volumeToGain
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
@@ -43,6 +45,7 @@ class FfmpegAudioPumpBackend(
         @Volatile var trackGain: Float = 1f,
     ) {
         val pcmQueue = LinkedBlockingQueue<ByteArray>(96)
+        val featureExtractor = PcmAudioFeatureExtractor(sampleRateHz = 44100, channels = 2)
 
         fun close() {
             if (isClosed) return
@@ -65,6 +68,8 @@ class FfmpegAudioPumpBackend(
     @Volatile private var activeSession: AudioSession? = null
     @Volatile private var fadingSession: AudioSession? = null
     @Volatile private var currentSessionId: Long = 0L
+    @Volatile private var lastCompletedSessionId: Long = 0L
+    @Volatile private var lastCompletedFeatures: TrackAudioFeatures? = null
 
     @Volatile private var javaSoundLine: SourceDataLine? = null
     @Volatile private var isPumpRunning: Boolean = false
@@ -356,6 +361,10 @@ class FfmpegAudioPumpBackend(
                     }
                 }
 
+                if (active.id == currentSessionId) {
+                    active.featureExtractor.feedPcm16(activeChunk, activeChunk.size)
+                }
+
                 val startNano = active.fadeStartTimeNano
                 val durNano = active.fadeDurationNano
                 val elapsedNano = if (startNano > 0L) System.nanoTime() - startNano else 0L
@@ -415,6 +424,10 @@ class FfmpegAudioPumpBackend(
             } else if (active != null && active.isEofReached && active.pcmQueue.isEmpty()) {
                 val finishedSessionId = active.id
                 val hadPlayedAudio = active.lineStartMicrosecondPosition > 0L
+                if (hadPlayedAudio) {
+                    lastCompletedFeatures = active.featureExtractor.snapshotIfReady()
+                    lastCompletedSessionId = finishedSessionId
+                }
                 active.close()
                 activeSession = null
                 isPlayingState = false
@@ -536,6 +549,15 @@ class FfmpegAudioPumpBackend(
     override fun updateNearEndThreshold(thresholdMs: Long, expectedDurationMs: Long) {
         nearEndThresholdMs = thresholdMs
         nearEndExpectedDurationMs = expectedDurationMs
+    }
+
+    override fun snapshotAudioFeatures(): TrackAudioFeatures? {
+        val currentId = currentSessionId
+        val active = activeSession
+        if (active != null && active.id == currentId) {
+            return active.featureExtractor.snapshotIfReady()
+        }
+        return if (lastCompletedSessionId == currentId) lastCompletedFeatures else null
     }
 
     override fun release() {

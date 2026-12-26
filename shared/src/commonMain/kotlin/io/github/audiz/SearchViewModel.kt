@@ -1291,6 +1291,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                     it.id.takeIf { id -> id > 0L && id <= Int.MAX_VALUE }?.toInt()
                 }
             },
+            getAudioFeaturesByTaste = { trackLoudnessStore.featuresByTasteSnapshot() },
         )
     }
 

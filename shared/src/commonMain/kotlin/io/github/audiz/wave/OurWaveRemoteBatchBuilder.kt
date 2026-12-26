@@ -2,6 +2,7 @@ package io.github.audiz.wave
 
 import io.github.audiz.DispatcherIO
 import io.github.audiz.addons.AiFilterMode
+import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
@@ -42,6 +43,7 @@ internal class OurWaveRemoteBatchBuilder(
     private val getHiddenArtists: () -> Set<String> = { emptySet() },
     private val getAiFilterMode: () -> AiFilterMode = { AiFilterMode.LABELS },
     private val getAllowedAiArtistIds: () -> List<Int> = { emptyList() },
+    private val getAudioFeaturesByTaste: () -> Map<String, TrackAudioFeatures> = { emptyMap() },
     private val nextBatchId: (Long) -> String,
     private val formatTraceTrack: (FullTrackInfo) -> String,
     private val filterBatchCandidates: (
@@ -292,6 +294,8 @@ internal class OurWaveRemoteBatchBuilder(
             } else {
                 1f
             }
+            val audioFeatures = getAudioFeaturesByTaste()
+            val acousticTarget = OurWaveRanker.buildAcousticTarget(sessionMood, audioFeatures)
             val scored = filtered.mapIndexed { idx, track ->
                 val rawArt = track.artists.firstOrNull()?.name.orEmpty()
                 val normArt = normalizeTrackTastePart(rawArt)
@@ -313,8 +317,13 @@ internal class OurWaveRemoteBatchBuilder(
                 for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
                     deltaDot += aggTaste.deltaWeights[k] * bd.features[k]
                 }
+                val acousticAdj = if (acousticTarget != null) {
+                    OurWaveRanker.scoreAcousticAlignment(keys, acousticTarget, audioFeatures)
+                } else {
+                    0f
+                }
                 val zRank = (meanRank - idx) / stdRank
-                val clientScore = zRank + 0.35f * deltaDot.coerceIn(-4f, 4f)
+                val clientScore = zRank + 0.35f * deltaDot.coerceIn(-4f, 4f) + acousticAdj
                 Triple(track, clientScore, isLiked)
             }.sortedByDescending { it.second }.take(batchSize)
 

@@ -3,6 +3,7 @@ package io.github.audiz
 import io.github.audiz.backend.*
 import io.github.audiz.dsp.AudioVisualizer
 import io.github.audiz.dsp.EqualizerEngine
+import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.util.AudioHeaderParser
 import java.io.File
 import java.util.Collections
@@ -451,6 +452,8 @@ actual class AudioPlayer actual constructor() {
         ffmpegPumpBackend.updateNearEndThreshold(thresholdMs, expectedDurationMs)
         javaFxBackend.updateNearEndThreshold(thresholdMs, expectedDurationMs)
     }
+
+    actual fun snapshotAudioFeatures(): TrackAudioFeatures? = activeBackend?.snapshotAudioFeatures()
 
     actual fun release() {
         stop()

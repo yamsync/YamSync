@@ -2,6 +2,7 @@ package io.github.audiz.wave
 
 import io.github.audiz.DispatcherIO
 import io.github.audiz.addons.AiFilterMode
+import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.generateRandomSessionToken
@@ -111,6 +112,7 @@ class OurWaveEngine internal constructor(
     private val switchbackController: WaveSwitchbackController? = null,
     private val remoteWaveCoordinator: RemoteWaveCoordinator? = null,
     private val getAllowedAiArtistIds: () -> List<Int> = { emptyList() },
+    private val getAudioFeaturesByTaste: () -> Map<String, TrackAudioFeatures> = { emptyMap() },
     private val catalogGateway: ArtistCatalogGateway = RepositoryArtistCatalogGateway(repository),
     private val rankerExperimentMode: () -> WaveRankerExperimentMode = { WaveRankerExperimentMode.TEAM_DRAFT_INTERLEAVING },
     private val nowMs: () -> Long = ::currentTimeMillis,
@@ -136,6 +138,7 @@ class OurWaveEngine internal constructor(
         getHiddenArtists = getHiddenArtists,
         getAiFilterMode = getAiFilterMode,
         getAllowedAiArtistIds = getAllowedAiArtistIds,
+        getAudioFeaturesByTaste = getAudioFeaturesByTaste,
         nextBatchId = ::newBatchId,
         formatTraceTrack = ::formatTraceTrack,
         filterBatchCandidates = ::filterCandidates,
@@ -1298,6 +1301,7 @@ class OurWaveEngine internal constructor(
         } else {
             emptySet()
         }
+        val audioFeaturesByTaste = getAudioFeaturesByTaste()
         val tailResult = if (
             usingVectorCatalogPool &&
             vectorMap != null &&
@@ -1338,6 +1342,7 @@ class OurWaveEngine internal constructor(
                 experimentLabel = effectiveSwitchbackExp ?: "microai_v1",
                 hookSourcesByTrackId = hookSourcesByTrackId,
                 shiftHookIds = shiftHookIds,
+                audioFeaturesByTaste = audioFeaturesByTaste,
             )
         } else {
             OurWaveRanker.rankAndDiversifyDetailed(
@@ -1362,6 +1367,7 @@ class OurWaveEngine internal constructor(
                 } else {
                     rankerExperimentMode()
                 },
+                audioFeaturesByTaste = audioFeaturesByTaste,
             )
         }
         val batchId = newBatchId(now)
@@ -1589,6 +1595,7 @@ class OurWaveEngine internal constructor(
                 explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
                 experimentLabel = "microai_offline_32d",
                 minArtistSpacingOverride = offlinePlan.dynamicMinArtistSpacing,
+                audioFeaturesByTaste = getAudioFeaturesByTaste(),
             )
         } else {
             offlineOrigins = emptyMap()
@@ -1606,6 +1613,7 @@ class OurWaveEngine internal constructor(
                 explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
                 artistVectorMap = null,
                 experimentMode = rankerExperimentMode(),
+                audioFeaturesByTaste = getAudioFeaturesByTaste(),
             )
         }
         val batchId = newBatchId(now)

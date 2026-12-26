@@ -1,6 +1,7 @@
 package io.github.audiz.player
 
 import io.github.audiz.DispatcherIO
+import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.likes.buildTrackTasteLookupKeys
 import io.github.audiz.models.TrackR128Info
 import io.github.audiz.readTextFile
@@ -22,6 +23,8 @@ private data class TrackLoudnessSnapshot(
     val version: Int = 1,
     val byPath: Map<String, Double> = emptyMap(),
     val byTaste: Map<String, Double> = emptyMap(),
+    val featuresByPath: Map<String, TrackAudioFeatures> = emptyMap(),
+    val featuresByTaste: Map<String, TrackAudioFeatures> = emptyMap(),
 )
 
 internal class TrackLoudnessStore(
@@ -33,6 +36,8 @@ internal class TrackLoudnessStore(
     private val lock = Any()
     private val byPath = LinkedHashMap<String, Double>()
     private val byTaste = LinkedHashMap<String, Double>()
+    private val featuresByPath = LinkedHashMap<String, TrackAudioFeatures>()
+    private val featuresByTaste = LinkedHashMap<String, TrackAudioFeatures>()
     private val loadedSignal = CompletableDeferred<Unit>()
     private val pendingWrites = Channel<Unit>(Channel.CONFLATED)
 
@@ -95,6 +100,13 @@ internal class TrackLoudnessStore(
                 for ((key, db) in parsed.byTaste) {
                     if (key.isNotBlank() && db.isFinite()) byTaste[key] = db
                 }
+                for ((rawPath, features) in parsed.featuresByPath) {
+                    val norm = normalizePath(rawPath)
+                    if (norm.isNotEmpty() && features.isValid()) featuresByPath[norm] = features
+                }
+                for ((key, features) in parsed.featuresByTaste) {
+                    if (key.isNotBlank() && features.isValid()) featuresByTaste[key] = features
+                }
             }
         }
         if (!loadedSignal.isCompleted) loadedSignal.complete(Unit)
@@ -144,6 +156,58 @@ internal class TrackLoudnessStore(
         null
     }
 
+    fun recordAudioFeatures(
+        filePath: String?,
+        artist: String,
+        title: String,
+        features: TrackAudioFeatures,
+    ) {
+        if (!features.isValid()) return
+        val normPath = filePath?.let(::normalizePath).orEmpty()
+        val tasteKey = primaryTasteKey(artist, title)
+        if (normPath.isEmpty() && tasteKey == null) return
+
+        var changed = false
+        synchronized(lock) {
+            if (normPath.isNotEmpty()) {
+                val prev = featuresByPath[normPath]
+                if (shouldReplaceFeatures(prev, features)) {
+                    featuresByPath[normPath] = features
+                    changed = true
+                }
+            }
+            if (tasteKey != null) {
+                val prev = featuresByTaste[tasteKey]
+                if (shouldReplaceFeatures(prev, features)) {
+                    featuresByTaste[tasteKey] = features
+                    changed = true
+                }
+            }
+        }
+        if (changed) scheduleFlush()
+    }
+
+    fun findAudioFeatures(
+        filePath: String?,
+        artist: String = "",
+        title: String = "",
+    ): TrackAudioFeatures? = synchronized(lock) {
+        val normPath = filePath?.let(::normalizePath).orEmpty()
+        if (normPath.isNotEmpty()) {
+            featuresByPath[normPath]?.let { return@synchronized it }
+        }
+        if (title.isNotBlank()) {
+            for (key in buildTrackTasteLookupKeys(artist, title, emptyList(), null)) {
+                featuresByTaste[key]?.let { return@synchronized it }
+            }
+        }
+        null
+    }
+
+    fun featuresByTasteSnapshot(): Map<String, TrackAudioFeatures> = synchronized(lock) {
+        if (featuresByTaste.isEmpty()) emptyMap() else LinkedHashMap(featuresByTaste)
+    }
+
     fun removeTrack(
         filePath: String?,
         artist: String = "",
@@ -160,8 +224,14 @@ internal class TrackLoudnessStore(
             if (normPath.isNotEmpty() && byPath.remove(normPath) != null) {
                 changed = true
             }
+            if (normPath.isNotEmpty() && featuresByPath.remove(normPath) != null) {
+                changed = true
+            }
             for (key in tasteKeys) {
                 if (byTaste.remove(key) != null) {
+                    changed = true
+                }
+                if (featuresByTaste.remove(key) != null) {
                     changed = true
                 }
             }
@@ -182,6 +252,8 @@ internal class TrackLoudnessStore(
                 version = 1,
                 byPath = LinkedHashMap(byPath),
                 byTaste = LinkedHashMap(byTaste),
+                featuresByPath = LinkedHashMap(featuresByPath),
+                featuresByTaste = LinkedHashMap(featuresByTaste),
             )
         }
         val filePath = storagePath(basePath)
@@ -221,6 +293,13 @@ internal class TrackLoudnessStore(
         private fun primaryTasteKey(artist: String, title: String): String? {
             if (title.isBlank()) return null
             return buildTrackTasteLookupKeys(artist, title, emptyList(), null).firstOrNull()
+        }
+
+        // Preserve fuller measurements so a brief skip doesn't overwrite a full-track pass.
+        private fun shouldReplaceFeatures(prev: TrackAudioFeatures?, next: TrackAudioFeatures): Boolean {
+            if (prev == null) return true
+            if (prev == next) return false
+            return next.analyzedSeconds >= prev.analyzedSeconds * 0.85f || next.analyzedSeconds >= 45f
         }
     }
 }

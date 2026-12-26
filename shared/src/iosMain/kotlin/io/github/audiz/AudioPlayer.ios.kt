@@ -575,6 +575,8 @@ actual class AudioPlayer actual constructor() {
         onPlaybackStartedListener = listener
     }
 
+    actual fun snapshotAudioFeatures(): io.github.audiz.dsp.TrackAudioFeatures? = null
+
     actual fun release() {
         stop()
         playerScope.cancel()

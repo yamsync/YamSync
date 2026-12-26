@@ -72,6 +72,9 @@ class PlaybackManager(
     @Volatile private var lastStreamInitFailure: StreamInitFailure? = null
     @Volatile private var appInForeground: Boolean = true
     private var confirmedPlayTrackId: String? = null
+    private var confirmedPlayFilePath: String? = null
+    private var confirmedPlayArtist: String = ""
+    private var confirmedPlayTitle: String = ""
     private var confirmedListenedMs: Long = 0L
     private var confirmedPlayStartedAtMs: Long = 0L
     private var lastListenTickMs: Long = 0L
@@ -118,6 +121,22 @@ class PlaybackManager(
     private fun flushPlaybackOutcome(completed: Boolean, endReason: PlaybackEndReason) {
         val finishedId = confirmedPlayTrackId ?: return
         confirmedPlayTrackId = null
+        val finishedFilePath = confirmedPlayFilePath
+        val finishedArtist = confirmedPlayArtist
+        val finishedTitle = confirmedPlayTitle
+        confirmedPlayFilePath = null
+        confirmedPlayArtist = ""
+        confirmedPlayTitle = ""
+        if (finishedId == trackId && finishedTitle.isNotBlank()) {
+            audioPlayer.snapshotAudioFeatures()?.let { features ->
+                trackLoudnessStore?.recordAudioFeatures(
+                    filePath = finishedFilePath,
+                    artist = finishedArtist,
+                    title = finishedTitle,
+                    features = features,
+                )
+            }
+        }
         val accumulated = confirmedListenedMs + pendingActiveTickMs()
         val listened = if (accumulated == 0L && !completed && confirmedPlayStartedAtMs > 0L) 1L else accumulated
         val total = if (confirmedPlayDurationMs > 0L) confirmedPlayDurationMs else durationMs
@@ -635,6 +654,9 @@ class PlaybackManager(
                         }
                         val now = currentTimeMillis()
                         confirmedPlayTrackId = startedId
+                        confirmedPlayFilePath = currentPlayingFilePath
+                        confirmedPlayArtist = artistName
+                        confirmedPlayTitle = trackTitle
                         confirmedListenedMs = 0L
                         confirmedSeekBackCount = 0
                         confirmedSeekForwardCount = 0

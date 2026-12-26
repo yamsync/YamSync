@@ -1,5 +1,6 @@
 package io.github.audiz.backend
 
+import io.github.audiz.dsp.TrackAudioFeatures
 import java.io.File
 
 sealed interface PlaybackSource {
@@ -45,6 +46,8 @@ interface AudioBackend {
     fun isPlaying(): Boolean
 
     fun updateNearEndThreshold(thresholdMs: Long, expectedDurationMs: Long) {}
+
+    fun snapshotAudioFeatures(): TrackAudioFeatures? = null
 
     fun release()
 }

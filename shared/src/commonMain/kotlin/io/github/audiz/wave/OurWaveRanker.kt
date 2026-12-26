@@ -1,5 +1,6 @@
 package io.github.audiz.wave
 
+import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
@@ -712,9 +713,11 @@ internal object OurWaveRanker {
         explorationEpsilon: Float = 0f,
         artistVectorMap: ArtistVectorMap? = null,
         experimentMode: WaveRankerExperimentMode = WaveRankerExperimentMode.BASELINE_ONLY,
+        audioFeaturesByTaste: Map<String, TrackAudioFeatures> = emptyMap(),
         random: Random = Random.Default,
     ): RankedWaveResult {
         if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
+        val acousticTarget = buildAcousticTarget(sessionMood, audioFeaturesByTaste)
         val safeEpsilon = explorationEpsilon.coerceIn(0f, 0.5f)
         val effectiveExperiment = when {
             artistVectorMap == null -> WaveRankerExperimentMode.BASELINE_ONLY
@@ -860,9 +863,14 @@ internal object OurWaveRanker {
             } else {
                 0f
             }
+            val acousticAdjustment = if (acousticTarget != null) {
+                scoreAcousticAlignment(tasteKeys, acousticTarget, audioFeaturesByTaste)
+            } else {
+                0f
+            }
             val jitter = random.nextFloat() * 0.65f
             val baseScore = artistContribution + genreContribution + moodBreakdown.total + modeAdjustment +
-                freshnessAdjustment + sessionCooldown + jitter
+                freshnessAdjustment + sessionCooldown + acousticAdjustment + jitter
             val vecBreakdown = vectorContext?.score(
                 track = track,
                 primaryArtistKey = primaryArtist,
@@ -1068,9 +1076,11 @@ internal object OurWaveRanker {
         minArtistSpacingOverride: Int? = null,
         hookSourcesByTrackId: Map<String, String> = emptyMap(),
         shiftHookIds: Set<String> = emptySet(),
+        audioFeaturesByTaste: Map<String, TrackAudioFeatures> = emptyMap(),
         random: Random = Random.Default,
     ): RankedWaveResult {
         if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
+        val acousticTarget = buildAcousticTarget(sessionMood, audioFeaturesByTaste)
         val safeEpsilon = explorationEpsilon.coerceIn(0f, 0.5f)
         val maxPerArtistInBatch = when (mode) {
             OurWaveMode.DISCOVER -> 1
@@ -1140,6 +1150,11 @@ internal object OurWaveRanker {
                 isLiked = isLiked,
                 isSoftLiked = isSoftLiked,
             )
+            val acousticAdjustment = if (acousticTarget != null) {
+                scoreAcousticAlignment(tasteKeys, acousticTarget, audioFeaturesByTaste)
+            } else {
+                0f
+            }
             val jitter = random.nextFloat() * 0.45f
             val c = breakdown.contributions
             val vecPos = c[MicroAiWeightSpec.IDX_COS_ACTIVE] + c[MicroAiWeightSpec.IDX_BEST_CLUSTER_SIM]
@@ -1147,14 +1162,16 @@ internal object OurWaveRanker {
             val vecMeta = c[MicroAiWeightSpec.IDX_ERA_PROXIMITY] +
                 c[MicroAiWeightSpec.IDX_SCRIPT_COMFORT] +
                 c[MicroAiWeightSpec.IDX_TIME_OF_DAY_AFFINITY] +
-                breakdown.seasonalAdj
+                breakdown.seasonalAdj +
+                acousticAdjustment
+            val adjustedLogit = breakdown.logit + acousticAdjustment
             RankedCandidate(
                 track = track,
                 primaryArtist = primaryArtist,
                 originSeed = originSeed,
                 isFamiliar = isLiked,
-                baseScore = breakdown.logit,
-                vecScore = breakdown.logit + jitter,
+                baseScore = adjustedLogit,
+                vecScore = adjustedLogit + jitter,
                 artistW = c[MicroAiWeightSpec.IDX_ARTIST_AFFINITY],
                 genreW = c[MicroAiWeightSpec.IDX_FAMILY_MATCH],
                 moodW = c[MicroAiWeightSpec.IDX_ANCHOR_ORIGIN],
@@ -1163,7 +1180,7 @@ internal object OurWaveRanker {
                 modeW = c[MicroAiWeightSpec.IDX_IS_FAMILIAR_LIKE],
                 freshW = c[MicroAiWeightSpec.IDX_TRACK_FRESHNESS],
                 cooldownW = c[MicroAiWeightSpec.IDX_SESSION_COOLDOWN],
-                vecW = breakdown.logit,
+                vecW = adjustedLogit,
                 vecPos = vecPos,
                 vecRep = vecRep,
                 vecMeta = vecMeta,
@@ -1758,6 +1775,67 @@ internal object OurWaveRanker {
             return listOf(originSeedKey to playable)
         }
         return emptyList()
+    }
+
+    internal data class AcousticAnchorTarget(
+        val energy: Float,
+        val crestDb: Float,
+        val bassRatio: Float,
+        val phaseScale: Float,
+    )
+
+    internal fun buildAcousticTarget(
+        sessionMood: OurWaveSessionSnapshot,
+        audioFeaturesByTaste: Map<String, TrackAudioFeatures>,
+    ): AcousticAnchorTarget? {
+        if (audioFeaturesByTaste.isEmpty() || sessionMood.positiveAnchors.isEmpty()) return null
+        val phaseScale = when (sessionMood.phase) {
+            WaveMoodPhase.LOCKED -> 1.0f
+            WaveMoodPhase.SHIFTING -> 0.5f
+            WaveMoodPhase.EXPLORING -> return null
+        }
+        var sumW = 0f
+        var sumEnergy = 0f
+        var sumCrest = 0f
+        var sumBass = 0f
+        sessionMood.positiveAnchors.forEachIndexed { idx, anchor ->
+            val feat = findAudioFeatures(trackTasteKeys(anchor), audioFeaturesByTaste) ?: return@forEachIndexed
+            val w = 1f / (idx + 1).toFloat()
+            sumW += w
+            sumEnergy += feat.energy * w
+            sumCrest += feat.crestDb * w
+            sumBass += feat.bassRatio * w
+        }
+        if (sumW <= 0f) return null
+        return AcousticAnchorTarget(
+            energy = sumEnergy / sumW,
+            crestDb = sumCrest / sumW,
+            bassRatio = sumBass / sumW,
+            phaseScale = phaseScale,
+        )
+    }
+
+    internal fun scoreAcousticAlignment(
+        tasteKeys: List<String>,
+        target: AcousticAnchorTarget,
+        audioFeaturesByTaste: Map<String, TrackAudioFeatures>,
+    ): Float {
+        val feat = findAudioFeatures(tasteKeys, audioFeaturesByTaste) ?: return 0f
+        val energyDiff = abs(feat.energy - target.energy)
+        val crestDiff = (abs(feat.crestDb - target.crestDb) / 14f).coerceIn(0f, 1f)
+        val bassDiff = abs(feat.bassRatio - target.bassRatio)
+        val mismatch = 0.55f * energyDiff + 0.30f * crestDiff + 0.15f * bassDiff
+        return (((0.35f - mismatch) * 0.90f).coerceIn(-0.25f, 0.25f)) * target.phaseScale
+    }
+
+    private fun findAudioFeatures(
+        tasteKeys: List<String>,
+        audioFeaturesByTaste: Map<String, TrackAudioFeatures>,
+    ): TrackAudioFeatures? {
+        for (key in tasteKeys) {
+            audioFeaturesByTaste[key]?.let { return it }
+        }
+        return null
     }
 
     fun trackTasteKeys(track: FullTrackInfo): List<String> {

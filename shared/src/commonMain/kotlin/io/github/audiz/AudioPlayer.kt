@@ -1,5 +1,7 @@
 package io.github.audiz
 
+import io.github.audiz.dsp.TrackAudioFeatures
+
 expect class AudioPlayer() {
     fun playFromBytes(bytes: ByteArray)
     fun playFromBytes(bytes: ByteArray, crossfadeMs: Long)
@@ -25,6 +27,7 @@ expect class AudioPlayer() {
     fun setOnErrorListener(listener: ((error: String) -> Unit)?)
     fun setOnPlaybackStartedListener(listener: (() -> Unit)?)
     fun updateNearEndThreshold(thresholdMs: Long, expectedDurationMs: Long)
+    fun snapshotAudioFeatures(): TrackAudioFeatures?
     fun release()
 }
 

@@ -1658,4 +1658,38 @@ class WaveVibeFixesTest {
         assertEquals(marvelSlot, io.github.audiz.wave.OurWaveSeeds.extractSceneMedoidSlot(listOf(seed)))
         assertNull(io.github.audiz.wave.OurWaveSeeds.extractSceneMedoidSlot(listOf("our:personal")))
     }
+
+    @Test
+    fun `acoustic alignment boosts matching energy in locked mood and stays neutral when unmeasured or exploring`() {
+        val anchor = makeTrack("a1", "Lazerpunk", "Covenant")
+        val driving = makeTrack("c1", "Perturbator", "Future Club")
+        val ballad = makeTrack("c2", "Enigma", "Return to Innocence (Acoustic)")
+        val unknown = makeTrack("c3", "Unmeasured", "Mystery")
+
+        val features = mapOf(
+            OurWaveRanker.trackTasteKeys(anchor).first() to io.github.audiz.dsp.TrackAudioFeatures(
+                energy = 0.88f, crestDb = 6.5f, bassRatio = 0.45f, midRatio = 0.30f, highRatio = 0.25f, analyzedSeconds = 190f
+            ),
+            OurWaveRanker.trackTasteKeys(driving).first() to io.github.audiz.dsp.TrackAudioFeatures(
+                energy = 0.85f, crestDb = 7.0f, bassRatio = 0.42f, midRatio = 0.33f, highRatio = 0.25f, analyzedSeconds = 210f
+            ),
+            OurWaveRanker.trackTasteKeys(ballad).first() to io.github.audiz.dsp.TrackAudioFeatures(
+                energy = 0.18f, crestDb = 18.5f, bassRatio = 0.12f, midRatio = 0.72f, highRatio = 0.16f, analyzedSeconds = 200f
+            ),
+        )
+
+        val exploringSnap = OurWaveSessionSnapshot(phase = WaveMoodPhase.EXPLORING, positiveAnchors = listOf(anchor))
+        assertNull(OurWaveRanker.buildAcousticTarget(exploringSnap, features))
+
+        val lockedSnap = OurWaveSessionSnapshot(phase = WaveMoodPhase.LOCKED, positiveAnchors = listOf(anchor))
+        val target = OurWaveRanker.buildAcousticTarget(lockedSnap, features)
+        assertTrue(target != null)
+        val drivingAdj = OurWaveRanker.scoreAcousticAlignment(OurWaveRanker.trackTasteKeys(driving), target, features)
+        val balladAdj = OurWaveRanker.scoreAcousticAlignment(OurWaveRanker.trackTasteKeys(ballad), target, features)
+        val unknownAdj = OurWaveRanker.scoreAcousticAlignment(OurWaveRanker.trackTasteKeys(unknown), target, features)
+
+        assertTrue(drivingAdj > 0.15f, "Matching high-energy track should get positive boost, got $drivingAdj")
+        assertTrue(balladAdj < -0.15f, "Contrasting quiet ballad should get negative penalty, got $balladAdj")
+        assertEquals(0f, unknownAdj, 1e-6f)
+    }
 }

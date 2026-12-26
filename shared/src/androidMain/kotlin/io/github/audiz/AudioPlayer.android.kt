@@ -852,6 +852,8 @@ actual class AudioPlayer actual constructor() {
         // Android handles near-end progress via PlaybackManager polling
     }
 
+    actual fun snapshotAudioFeatures(): io.github.audiz.dsp.TrackAudioFeatures? = null
+
     actual fun release() {
         stop()
         runOnMain {

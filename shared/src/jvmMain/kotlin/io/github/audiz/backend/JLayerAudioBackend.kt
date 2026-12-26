@@ -2,7 +2,9 @@ package io.github.audiz.backend
 
 import io.github.audiz.dsp.AudioVisualizer
 import io.github.audiz.dsp.EqualizerEngine
+import io.github.audiz.dsp.PcmAudioFeatureExtractor
 import io.github.audiz.dsp.PcmGainProcessor
+import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.util.AudioHeaderParser
 import io.github.audiz.volumeToGain
 import javazoom.jl.decoder.Bitstream
@@ -30,6 +32,8 @@ class JLayerAudioBackend(
     @Volatile private var currentThread: Thread? = null
     @Volatile private var currentLine: SourceDataLine? = null
     @Volatile private var currentSessionId: Long = 0L
+    @Volatile private var sessionExtractor: PcmAudioFeatureExtractor? = null
+    @Volatile private var extractorSessionId: Long = 0L
 
     @Volatile private var isPlayingState: Boolean = false
     @Volatile private var isPausedState: Boolean = false
@@ -100,6 +104,12 @@ class JLayerAudioBackend(
                 if (sessionId != currentSessionId) return@Thread
 
                 audioDevice.open(decoder)
+                val extractor = PcmAudioFeatureExtractor(
+                    sampleRateHz = firstHeader.frequency(),
+                    channels = if (firstHeader.mode() == Header.SINGLE_CHANNEL) 1 else 2,
+                )
+                sessionExtractor = extractor
+                extractorSessionId = sessionId
                 isPlayingState = true
                 isPausedState = false
                 startTimeNano = System.nanoTime()
@@ -109,6 +119,7 @@ class JLayerAudioBackend(
 
                 while (header != null && !isPausedState && !Thread.currentThread().isInterrupted && sessionId == currentSessionId) {
                     val sampleBuffer = decoder.decodeFrame(header, bitstream) as SampleBuffer
+                    extractor.feedPcm16Shorts(sampleBuffer.buffer, sampleBuffer.bufferLength)
                     val gain = (volumeToGain(currentVolume) * currentTrackGain).coerceIn(0f, 3.0f)
                     if (gain !in 0.999f..1.001f) {
                         val sBuf = sampleBuffer.buffer
@@ -246,6 +257,17 @@ class JLayerAudioBackend(
                 val buffer = ByteArray(4096)
                 var readBytes = 0
                 val is16BitLe = decodedFormat.sampleSizeInBits == 16 && !decodedFormat.isBigEndian
+                val extractor = if (is16BitLe) {
+                    PcmAudioFeatureExtractor(
+                        sampleRateHz = decodedFormat.sampleRate.toInt().coerceAtLeast(8000),
+                        channels = decodedFormat.channels.coerceIn(1, 2),
+                    ).also {
+                        sessionExtractor = it
+                        extractorSessionId = sessionId
+                    }
+                } else {
+                    null
+                }
                 while (!Thread.currentThread().isInterrupted && sessionId == currentSessionId) {
                     if (isPausedState) {
                         Thread.sleep(50)
@@ -255,6 +277,7 @@ class JLayerAudioBackend(
                     if (readBytes == -1) break
                     if (readBytes > 0) {
                         if (is16BitLe) {
+                            extractor?.feedPcm16(buffer, readBytes)
                             if (EqualizerEngine.isEnabled) {
                                 EqualizerEngine.processPcm(buffer, readBytes)
                             }
@@ -370,6 +393,9 @@ class JLayerAudioBackend(
     }
 
     override fun isPlaying(): Boolean = isPlayingState && !isPausedState
+
+    override fun snapshotAudioFeatures(): TrackAudioFeatures? =
+        sessionExtractor?.takeIf { extractorSessionId == currentSessionId }?.snapshotIfReady()
 
     override fun release() {
         stop()
