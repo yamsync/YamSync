@@ -249,10 +249,12 @@ internal class WaveTelemetryQueueStore(
                 (resolvedBasisEpoch > 0 && activeBasisEpoch > 0 && resolvedBasisEpoch != activeBasisEpoch) ||
                     (input.weightsEpoch > 0 && activeWeightsEpoch > 0 && input.weightsEpoch != activeWeightsEpoch)
                 )
+            val idleExpired = activeLastEventAtMs > 0L && (now - activeLastEventAtMs) > MAX_SESSION_IDLE_MS
             if (activeSid.isEmpty() ||
                 activeLocalDay != localDay ||
                 activeNextSeq >= WaveTelemetrySchema.MAX_EVENTS_PER_SESSION ||
-                epochChanged
+                epochChanged ||
+                idleExpired
             ) {
                 activeSid = generateSid()
                 activeLocalDay = localDay
@@ -646,16 +648,6 @@ internal class WaveTelemetryQueueStore(
                             sessions.addLast(mem)
                         }
                     }
-                    if (activeSid.isEmpty() && parsed.activeSid.isNotBlank()) {
-                        activeSid = parsed.activeSid
-                        activeLocalDay = parsed.activeLocalDay
-                        activeDayBucket = parsed.activeDayBucket
-                        activeWeekend = parsed.activeWeekend
-                        activeBasisEpoch = parsed.activeBasisEpoch
-                        activeWeightsEpoch = parsed.activeWeightsEpoch
-                        activeNextSeq = parsed.activeNextSeq
-                        activeLastEventAtMs = parsed.activeLastEventAtMs
-                    }
                     if (lastModelDeltaSentAtMs == 0L && parsed.lastModelDeltaSentAtMs > 0L) {
                         lastModelDeltaSentAtMs = parsed.lastModelDeltaSentAtMs
                     }
@@ -714,14 +706,6 @@ internal class WaveTelemetryQueueStore(
     private fun encodeFileLocked(): String {
         val file = WaveTelemetryQueueFile(
             version = 1,
-            activeSid = activeSid,
-            activeLocalDay = activeLocalDay,
-            activeDayBucket = activeDayBucket,
-            activeWeekend = activeWeekend,
-            activeBasisEpoch = activeBasisEpoch,
-            activeWeightsEpoch = activeWeightsEpoch,
-            activeNextSeq = activeNextSeq,
-            activeLastEventAtMs = activeLastEventAtMs,
             lastModelDeltaSentAtMs = lastModelDeltaSentAtMs,
             redirectBaseUrl = redirectBaseUrl,
             sessions = sessions.map { it.toSerializable() },
@@ -788,6 +772,7 @@ internal class WaveTelemetryQueueStore(
         internal const val MAX_QUEUE_BYTES: Int = 256 * 1024
         private const val DEFAULT_DEBOUNCE_MS: Long = 4_000L
         private const val DAY_MS: Long = 86_400_000L
+        internal const val MAX_SESSION_IDLE_MS: Long = WaveTelemetrySchema.MAX_DELTA_SEC * 1_000L
         internal const val MODEL_DELTA_INTERVAL_MS: Long = 7L * DAY_MS
 
         internal fun storagePath(musicStoragePath: String): String {

@@ -506,4 +506,152 @@ class WaveTelemetryTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `never falls back to external proxy for cleartext http or loopback endpoints`() = runBlocking {
+        assertFalse(WaveTelemetryUploader.isProxyFallbackAllowed("http://127.0.0.1:8787"))
+        assertFalse(WaveTelemetryUploader.isProxyFallbackAllowed("http://telemetry.example.com"))
+        assertFalse(WaveTelemetryUploader.isProxyFallbackAllowed("https://127.0.0.1:8787"))
+        assertFalse(WaveTelemetryUploader.isProxyFallbackAllowed("https://localhost:8443"))
+        assertFalse(WaveTelemetryUploader.isProxyFallbackAllowed("https://[::1]:8443"))
+        assertFalse(WaveTelemetryUploader.isProxyFallbackAllowed("https://10.66.66.2:8787"))
+        assertFalse(WaveTelemetryUploader.isProxyFallbackAllowed("https://192.168.1.50:8443"))
+        assertFalse(WaveTelemetryUploader.isProxyFallbackAllowed("https://172.20.0.5:8443"))
+        assertTrue(WaveTelemetryUploader.isProxyFallbackAllowed("https://edge.example.com"))
+        assertTrue(WaveTelemetryUploader.isProxyFallbackAllowed("https://fcn-edge.example.com:8443"))
+
+        val closedLocalSocket = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val deadPort = closedLocalSocket.address.port
+        closedLocalSocket.stop(0)
+        val deadLocalUrl = "http://127.0.0.1:$deadPort"
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val now = 1_760_000_000_000L
+            val creds = RemoteWaveCredentials(
+                apiBaseUrl = deadLocalUrl,
+                accessToken = "tok_local_secret",
+                refreshToken = "ref_local_secret",
+                expiresAtSec = (now / 1_000L) + 3600L,
+                deviceId = "dev_local_01",
+                enabled = true,
+            )
+            val cfg = HashMap<String, String>()
+            cfg[io.github.audiz.AppConfigKeys.WAVE_SERVER_CREDENTIALS] =
+                RecSysWaveClient.json.encodeToString(RemoteWaveCredentials.serializer(), creds)
+            val recSysClient = RecSysWaveClient(
+                loadConfig = { cfg[it] },
+                saveConfig = { k, v -> cfg[k] = v },
+                nowMs = { now },
+            )
+            val store = WaveTelemetryQueueStore(
+                scope = scope,
+                getMusicStoragePath = { "/tmp/telemetry-no-proxy-leak" },
+                isOptInEnabled = { true },
+                readStorage = { null },
+                writeStorage = { _, _ -> true },
+                deleteStorage = { true },
+                nowMs = { now },
+                tzOffsetMs = { 0L },
+                generateSid = { "d".repeat(32) },
+                debounceMs = 0L,
+            )
+            store.recordOutcome(sampleOutcome())
+
+            val proxyInvocations = AtomicInteger(0)
+            val uploader = WaveTelemetryUploader(
+                scope = scope,
+                queueStore = store,
+                isOptInEnabled = { true },
+                recSysClient = recSysClient,
+                proxyHttpClientProvider = {
+                    proxyInvocations.incrementAndGet()
+                    error("External proxy must never be queried for local http endpoint")
+                },
+                nowMs = { now },
+                interBatchDelayMsProvider = { 0L },
+            )
+
+            val sent = uploader.flushPendingBatches()
+            assertEquals(0, sent)
+            assertEquals(0, proxyInvocations.get())
+            assertEquals(1, store.queuedEventsCount)
+
+            uploader.close()
+            store.close()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `persisted reload and multi hour idle gap rotate sid without gluing sessions`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val files = HashMap<String, String>()
+            var now = 1_760_000_000_000L
+            var sidIdx = 0
+
+            val firstRunStore = WaveTelemetryQueueStore(
+                scope = scope,
+                getMusicStoragePath = { "/tmp/telemetry-restart" },
+                isOptInEnabled = { true },
+                readStorage = { files[it] },
+                writeStorage = { p, t -> files[p] = t; true },
+                deleteStorage = { files.remove(it) != null },
+                nowMs = { now },
+                tzOffsetMs = { 0L },
+                generateSid = { "e".repeat(31) + (++sidIdx) },
+                debounceMs = 0L,
+            )
+            assertTrue(firstRunStore.recordOutcome(sampleOutcome(track = sampleTrack(id = "7001", realId = null))))
+            firstRunStore.flushNowForTest()
+            firstRunStore.close()
+
+            now += 600_000L
+            val secondRunStore = WaveTelemetryQueueStore(
+                scope = scope,
+                getMusicStoragePath = { "/tmp/telemetry-restart" },
+                isOptInEnabled = { true },
+                readStorage = { files[it] },
+                writeStorage = { p, t -> files[p] = t; true },
+                deleteStorage = { files.remove(it) != null },
+                nowMs = { now },
+                tzOffsetMs = { 0L },
+                generateSid = { "e".repeat(31) + (++sidIdx) },
+                debounceMs = 0L,
+            )
+            secondRunStore.startNewSession()
+            secondRunStore.awaitLoaded()
+            assertTrue(secondRunStore.recordOutcome(sampleOutcome(track = sampleTrack(id = "7002", realId = null))))
+
+            now += WaveTelemetryQueueStore.MAX_SESSION_IDLE_MS + 5_000L
+            assertTrue(secondRunStore.recordOutcome(sampleOutcome(track = sampleTrack(id = "7003", realId = null))))
+
+            assertEquals(3, secondRunStore.queuedEventsCount)
+
+            val b1 = assertNotNull(secondRunStore.peekNextBatch())
+            assertEquals("e".repeat(31) + "1", b1.sid)
+            assertEquals(1, b1.batch.events.size)
+            secondRunStore.acknowledgeBatch(b1)
+
+            val b2 = assertNotNull(secondRunStore.peekNextBatch())
+            assertEquals("e".repeat(31) + "2", b2.sid)
+            assertEquals(1, b2.batch.events.size)
+            assertEquals(0, b2.batch.events.single().seq)
+            secondRunStore.acknowledgeBatch(b2)
+
+            val b3 = assertNotNull(secondRunStore.peekNextBatch())
+            assertEquals("e".repeat(31) + "3", b3.sid)
+            assertEquals(1, b3.batch.events.size)
+            assertEquals(0, b3.batch.events.single().seq)
+            assertEquals(0, b3.batch.events.single().dt)
+            secondRunStore.acknowledgeBatch(b3)
+
+            assertNull(secondRunStore.peekNextBatch())
+            secondRunStore.close()
+        } finally {
+            scope.cancel()
+        }
+    }
 }

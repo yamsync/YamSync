@@ -275,7 +275,7 @@ internal class WaveTelemetryUploader(
                 ?: return SingleBatchOutcome.RetryLater
             val activeCreds = client.snapshotCredentials()
             val baseUrl = activeCreds.apiBaseUrl.trim().trimEnd('/').ifBlank { target.baseUrl }
-            val result = executeWithProxyFallback { http ->
+            val result = executeWithProxyFallback(baseUrl) { http ->
                 http.post("$baseUrl$TELEMETRY_PATH") {
                     timeout {
                         requestTimeoutMillis = REQUEST_TIMEOUT_MS
@@ -308,7 +308,7 @@ internal class WaveTelemetryUploader(
         target: EndpointTarget,
         gzipBytes: ByteArray,
     ): SingleBatchOutcome {
-        val challengeCall = executeWithProxyFallback { http ->
+        val challengeCall = executeWithProxyFallback(target.baseUrl) { http ->
             http.get("${target.baseUrl}$CHALLENGE_PATH") {
                 timeout {
                     requestTimeoutMillis = CHALLENGE_TIMEOUT_MS
@@ -354,7 +354,7 @@ internal class WaveTelemetryUploader(
         }
 
         val effectiveUrl = queueStore.currentRedirectBaseUrl().ifBlank { target.baseUrl }
-        val postCall = executeWithPreferredClient(preferProxy = usedProxy) { http ->
+        val postCall = executeWithPreferredClient(effectiveUrl, preferProxy = usedProxy) { http ->
             http.post("$effectiveUrl$TELEMETRY_PATH") {
                 timeout {
                     requestTimeoutMillis = REQUEST_TIMEOUT_MS
@@ -379,6 +379,7 @@ internal class WaveTelemetryUploader(
     }
 
     private suspend fun executeWithProxyFallback(
+        baseUrl: String,
         request: suspend (HttpClient) -> HttpResponse,
     ): Pair<HttpResponse, Boolean>? {
         try {
@@ -386,6 +387,10 @@ internal class WaveTelemetryUploader(
         } catch (e: CancellationException) {
             throw e
         } catch (directErr: Throwable) {
+            if (!isProxyFallbackAllowed(baseUrl)) {
+                AppLogger.d(TAG, "Не удалось отправить телеметрию напрямую: ${directErr.message}")
+                return null
+            }
             val proxyClient = proxyHttpClientProvider()
             if (proxyClient == null || proxyClient === directClientLazy.value) {
                 AppLogger.d(TAG, "Не удалось отправить телеметрию напрямую: ${directErr.message}")
@@ -403,10 +408,11 @@ internal class WaveTelemetryUploader(
     }
 
     private suspend fun executeWithPreferredClient(
+        baseUrl: String,
         preferProxy: Boolean,
         request: suspend (HttpClient) -> HttpResponse,
     ): HttpResponse? {
-        if (preferProxy) {
+        if (preferProxy && isProxyFallbackAllowed(baseUrl)) {
             val proxyClient = proxyHttpClientProvider()
             if (proxyClient != null) {
                 return try {
@@ -418,7 +424,7 @@ internal class WaveTelemetryUploader(
                 }
             }
         }
-        return executeWithProxyFallback(request)?.first
+        return executeWithProxyFallback(baseUrl, request)?.first
     }
 
     private fun maybeApplyAnonRedirect(response: HttpResponse, currentBaseUrl: String) {
@@ -496,6 +502,59 @@ internal class WaveTelemetryUploader(
         private const val CONNECT_TIMEOUT_MS: Long = 4_000L
         private const val CHALLENGE_TIMEOUT_MS: Long = 5_000L
         private const val REQUEST_TIMEOUT_MS: Long = 12_000L
+
+        internal fun isProxyFallbackAllowed(baseUrl: String): Boolean {
+            val trimmed = baseUrl.trim()
+            if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+            val authority = trimmed.substringAfter("://", "")
+                .substringBefore('/')
+                .substringBefore('?')
+                .substringAfterLast('@')
+                .trim()
+            if (authority.isEmpty()) return false
+            val isBracketedIpv6 = authority.startsWith("[")
+            val host = if (isBracketedIpv6) {
+                if (!authority.contains(']')) return false
+                authority.substringAfter('[').substringBefore(']').trim().lowercase()
+            } else {
+                authority.substringBefore(':').trim().lowercase()
+            }
+            if (host.isEmpty()) return false
+            if (isBracketedIpv6 || ':' in host) {
+                return !(
+                    host == "::1" ||
+                        host == "::" ||
+                        host == "0:0:0:0:0:0:0:1" ||
+                        host.startsWith("fe80:") ||
+                        host.startsWith("fc") ||
+                        host.startsWith("fd") ||
+                        host.startsWith("::ffff:127.") ||
+                        host.startsWith("::ffff:10.") ||
+                        host.startsWith("::ffff:192.168.")
+                    )
+            }
+            if (host == "localhost" ||
+                host.endsWith(".localhost") ||
+                host.endsWith(".local") ||
+                host == "0.0.0.0" ||
+                host.startsWith("127.") ||
+                host.startsWith("10.") ||
+                host.startsWith("192.168.") ||
+                host.startsWith("169.254.")
+            ) {
+                return false
+            }
+            if (host.startsWith("172.")) {
+                val parts = host.split('.')
+                val secondOctet = if (parts.size == 4 && parts.all { it.isNotEmpty() && it.all(Char::isDigit) }) {
+                    parts[1].toIntOrNull()
+                } else {
+                    null
+                }
+                if (secondOctet != null && secondOctet in 16..31) return false
+            }
+            return true
+        }
 
         internal suspend fun solveMicroPow(
             token: String,

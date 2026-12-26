@@ -2413,7 +2413,7 @@ class WaveManager(
                     artistAffinityBeforePlay = startSnap?.microAiArtistAffinity ?: 0f,
                     featuresBeforePlay = startSnap?.microAiFeatures,
                     mode = startSnap?.microAiMode ?: OurWaveSeeds.modeForSeeds(currentWaveSeeds),
-                    phaseAtStart = startSnap?.phaseAtStart ?: phaseBefore,
+                    phaseAtStart = startSnap?.frozenPhase ?: startSnap?.phaseAtStart ?: phaseBefore,
                     isFocusedArtist = startSnap?.microAiFocusedArtist ?: false,
                     endReason = endReason,
                     listenedMs = listenedMs,
