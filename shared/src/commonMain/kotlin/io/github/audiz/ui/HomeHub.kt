@@ -2,10 +2,15 @@
 
 package io.github.audiz.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -33,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -411,7 +417,7 @@ private fun HomeWaveSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = topBreath, bottom = bottomBreath),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             // Отделяем слой клика с clip от Column, чтобы внешнее размытие теней букв не обрезалось по краям карточки.
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -581,54 +587,159 @@ private fun HomeWaveSection(
             }
         }
             if (state.dailyTasteScenes.isNotEmpty()) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    state.dailyTasteScenes.forEach { scene ->
-                        val isActiveScene = state.isWaveMode && scene.seed in state.currentWaveSeeds
-                        val chipBg = when {
-                            isActiveScene -> accent.copy(alpha = if (hasHeroCover) 0.28f else 0.18f)
-                            hasHeroCover -> colors.surfaceContainerLow.copy(alpha = if (isDark) 0.52f else 0.74f)
-                            else -> colors.surfaceContainerLow
-                        }
-                        val chipBorder = if (isActiveScene) {
-                            accent.copy(alpha = 0.75f)
-                        } else {
-                            colors.outlineVariant.copy(alpha = if (hasHeroCover) 0.45f else 0.6f)
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = chipBg,
-                            border = BorderStroke(if (isActiveScene) 1.dp else 0.75.dp, chipBorder),
-                            modifier = Modifier
-                                .widthIn(max = maxChipWidth)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(role = Role.Button, onClick = { onStartTasteSceneWave(scene) })
-                                .pointerHoverIcon(PointerIcon.Hand),
+                HomeTasteScenesPanel(
+                    scenes = state.dailyTasteScenes,
+                    isWaveMode = state.isWaveMode,
+                    currentWaveSeeds = state.currentWaveSeeds,
+                    hasHeroCover = hasHeroCover,
+                    isDark = isDark,
+                    accent = accent,
+                    maxChipWidth = maxChipWidth,
+                    onStartTasteSceneWave = onStartTasteSceneWave,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTasteScenesPanel(
+    scenes: List<TasteSceneWave>,
+    isWaveMode: Boolean,
+    currentWaveSeeds: List<String>,
+    hasHeroCover: Boolean,
+    isDark: Boolean,
+    accent: Color,
+    maxChipWidth: Dp,
+    onStartTasteSceneWave: (TasteSceneWave) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val activeScene = remember(scenes, isWaveMode, currentWaveSeeds) {
+        if (!isWaveMode) null else scenes.firstOrNull { it.seed in currentWaveSeeds }
+    }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "tasteScenesChevron",
+    )
+
+    val pillBg = when {
+        activeScene != null -> accent.copy(alpha = if (hasHeroCover) 0.24f else 0.16f)
+        expanded -> colors.surfaceContainerHigh.copy(alpha = if (hasHeroCover) 0.68f else 0.95f)
+        hasHeroCover -> colors.surfaceContainerLow.copy(alpha = if (isDark) 0.48f else 0.72f)
+        else -> colors.surfaceContainerLow
+    }
+    val pillBorder = if (activeScene != null || expanded) {
+        accent.copy(alpha = if (activeScene != null) 0.65f else 0.40f)
+    } else {
+        colors.outlineVariant.copy(alpha = if (hasHeroCover) 0.45f else 0.6f)
+    }
+    val pillTint = if (activeScene != null) accent else colors.onSurfaceVariant
+    val pillLabel = if (!expanded && activeScene != null) {
+        "Мои вайбы · ${activeScene.title}"
+    } else {
+        "Мои вайбы · ${scenes.size}"
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = pillBg,
+            border = BorderStroke(if (activeScene != null) 0.9.dp else 0.75.dp, pillBorder),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClick = { expanded = !expanded })
+                .pointerHoverIcon(PointerIcon.Hand),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Layers,
+                    contentDescription = null,
+                    tint = pillTint,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = pillLabel,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    fontWeight = FontWeight.Medium,
+                    color = if (activeScene != null) accent else colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Свернуть подборки по вайбам" else "Развернуть подборки по вайбам",
+                    tint = pillTint,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = tween(200, easing = FastOutSlowInEasing)) +
+                fadeIn(animationSpec = tween(160)),
+            exit = shrinkVertically(animationSpec = tween(180, easing = FastOutSlowInEasing)) +
+                fadeOut(animationSpec = tween(120)),
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                scenes.forEach { scene ->
+                    val isActiveScene = isWaveMode && scene.seed in currentWaveSeeds
+                    val chipBg = when {
+                        isActiveScene -> accent.copy(alpha = if (hasHeroCover) 0.28f else 0.18f)
+                        hasHeroCover -> colors.surfaceContainerLow.copy(alpha = if (isDark) 0.52f else 0.74f)
+                        else -> colors.surfaceContainerLow
+                    }
+                    val chipBorder = if (isActiveScene) {
+                        accent.copy(alpha = 0.75f)
+                    } else {
+                        colors.outlineVariant.copy(alpha = if (hasHeroCover) 0.45f else 0.6f)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = chipBg,
+                        border = BorderStroke(if (isActiveScene) 1.dp else 0.75.dp, chipBorder),
+                        modifier = Modifier
+                            .widthIn(max = maxChipWidth)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button, onClick = { onStartTasteSceneWave(scene) })
+                            .pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(1.dp),
-                            ) {
+                            Text(
+                                text = scene.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isActiveScene) accent else colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (scene.subtitle.isNotBlank()) {
                                 Text(
-                                    text = scene.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isActiveScene) accent else colors.onSurface,
+                                    text = scene.subtitle,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = colors.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (scene.subtitle.isNotBlank()) {
-                                    Text(
-                                        text = scene.subtitle,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = colors.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
                             }
                         }
                     }
