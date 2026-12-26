@@ -170,7 +170,7 @@ internal object MicroAiWeightSpec {
             OurWaveMode.OFFLINE -> 1.20f
             else -> 0.45f
         }
-        IDX_AI_LEVEL_NORM -> -0.20f
+        IDX_AI_LEVEL_NORM -> -0.85f
         IDX_TIME_OF_DAY_AFFINITY -> 0.30f
         else -> 0f
     }

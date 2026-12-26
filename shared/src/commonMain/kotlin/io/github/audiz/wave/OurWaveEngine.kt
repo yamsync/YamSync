@@ -1730,11 +1730,11 @@ internal object OurWaveRanker {
     }
 
     private val LOW_QUALITY_TITLE_REGEX = Regex(
-        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|sound[- ]?a[- ]?like|remix\s+this\s+short|youtube\s+shorts?)\b|\b(?:128|192|256|320)kbit|\b(?:asot|abgt|fyh|fsoe|tatw|gdjb)\s*\d+\b|[\(\[]\s*(?:lyrics?|outro|intro|interlude|skit|beats\s+intro|service\s+for\s+dreamers|classic\s+selection|mix\s+cut|mixed)\s*[\)\]]|[\(\[][^\)\]]*\bdub(?:\s+mix)?\s*[\)\]]|^\s*intro(?:\s*\d+)?\s*$|(?:-\s*|\[\s*|\(\s*)(?:official\s+)?(?:music|lyric)s?\s+video\b|\blyrics?\s+video\b|\b(?:outro|interlude|skit)\s*$|\|\s*(?:female\s+|male\s+|acoustic\s+)?cover\b|#(?:shorts?|findamelody)\b""",
+        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|sound[- ]?a[- ]?like|remix\s+this\s+short|youtube\s+shorts?)\b|\{[^}]*(?:slow|reverb)[^}]*\}|\bslowed\s*(?:\+|&|and)\s*reverb\b|\b(?:128|192|256|320)kbit|\b(?:10|174|285|396|417|432|528|639|741|852|963)\s*hz\b|\b(?:binaural|brainwave|solfeggio|white\s+noise|brown\s+noise|pink\s+noise|rain\s+sounds?|sleep\s+sounds?|meditation\s+music|asmr|audiobook)\b|\b(?:asot|abgt|fyh|fsoe|tatw|gdjb)\s*\d+\b|[\(\[]\s*(?:lyrics?|outro|intro|interlude|skit|beats\s+intro|service\s+for\s+dreamers|classic\s+selection|mix\s+cut|mixed)\s*[\)\]]|[\(\[][^\)\]]*\bdub(?:\s+mix)?\s*[\)\]]|^\s*intro(?:\s*\d+)?\s*$|(?:-\s*|\[\s*|\(\s*)(?:official\s+)?(?:music|lyric)s?\s+video\b|\blyrics?\s+video\b|\b(?:outro|interlude|skit)\s*$|\|\s*(?:female\s+|male\s+|acoustic\s+)?cover\b|#(?:shorts?|findamelody)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val LOW_QUALITY_ARTIST_REGEX = Regex(
-        """\b(?:7clouds|tribute\s+band|studio\s+group|greatest\s+hits|the\s+big\s+80s\s+guys|classic\s+sounds|movie\s+sounds\s+unlimited|karaoke|cover\s+band|(?:80|90)'?s\s+hits)\b""",
+        """\b(?:7clouds|tribute\s+band|studio\s+group|greatest\s+hits|the\s+big\s+80s\s+guys|classic\s+sounds|movie\s+sounds\s+unlimited|karaoke|cover\s+band|(?:80|90)'?s\s+hits|relax\s+bgm|best\s+music\s+relax|healing\s+frequencies|solfeggio|miracle\s+tones|body\s*&\s*spirit|binaural\s+beats|white\s+noise|sleep\s+music|study\s+music|meditation\s+music|nature\s+sounds?|lofi\s+sleep|lo-?fi\s+beats|jazzy\s+coffee)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val PROMPT_ALLOWS_EDITS_REGEX = Regex(

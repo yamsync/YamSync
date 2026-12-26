@@ -850,8 +850,13 @@ internal class VectorCatalogPoolCollector(
                                 val rawW = profile.artistWeights[tasteKey] ?: 0f
                                 (tanh((rawW / 3.0).toDouble()).toFloat() * 0.14f).coerceIn(-0.18f, 0.14f)
                             }
+                            val suspectPenalty = if (map.aiLevel(agg.slot) == 1 && (profile.artistWeights[tasteKey] ?: 0f) <= 0.35f) {
+                                0.15f
+                            } else {
+                                0f
+                            }
                             val subRep = repulsionRing.evaluate(map, TrackSlotMatch(agg.slot), matchKey).subgenreRamp
-                            val score = agg.bestSim + graphBonus + famBonus + eraBonus + ymBonus + affinityBonus - subRep * 0.35f + random.nextFloat() * 0.06f
+                            val score = agg.bestSim + graphBonus + famBonus + eraBonus + ymBonus + affinityBonus - suspectPenalty - subRep * 0.35f + random.nextFloat() * 0.06f
                             agg to score
                         }
                         .sortedWith(

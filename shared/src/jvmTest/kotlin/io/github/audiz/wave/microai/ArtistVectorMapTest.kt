@@ -222,10 +222,11 @@ class ArtistVectorMapTest {
         assertEquals(-1, map.findSlotByName("KIRA WEST"))
         assertEquals(-1, map.findSlotByName("The Mosh Pit"))
 
-        // Fold-In ai:confirmed artists are present with aiLevel=2 and excluded by default.
-        val alekSlot = map.findSlotByYmId(24218269L)
-        assertTrue(alekSlot >= 0, "Expected Fold-In AI artist Alek Human")
-        assertEquals(2, map.aiLevel(alekSlot))
+        // Bundled local map excludes confirmed AI artists completely.
+        assertEquals(-1, map.findSlotByYmId(24218269L))
+        for (slot in 0 until map.artistCount) {
+            assertTrue(map.aiLevel(slot) < 2, "Confirmed AI slot $slot (${map.displayName(slot)}) must not be bundled")
+        }
 
         // Density-normalized localScale must equalize tight regional cones (ДДТ, Скриптонит)
         // and wide international scenes (Daft Punk, Enigma).
