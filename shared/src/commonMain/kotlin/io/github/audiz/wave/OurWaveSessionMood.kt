@@ -132,6 +132,8 @@ internal class OurWaveSessionMood {
     private val rejectedSeedIds = LinkedHashSet<String>()
     private val activeAnchorOriginKeys = HashSet<String>()
     private val triedExploreClusters = LinkedHashSet<String>()
+    private val unconfirmedStartAnchorIds = HashSet<String>()
+    private val skippedStartAnchorIds = HashSet<String>()
 
     fun reset() = synchronized(lock) {
         _generation++
@@ -158,6 +160,27 @@ internal class OurWaveSessionMood {
         rejectedSeedIds.clear()
         activeAnchorOriginKeys.clear()
         triedExploreClusters.clear()
+        unconfirmedStartAnchorIds.clear()
+        skippedStartAnchorIds.clear()
+    }
+
+    fun seedRestoredStartAnchor(
+        track: FullTrackInfo,
+        familyId: Int = 0,
+    ): SessionMoodAction = synchronized(lock) {
+        val action = applyPositiveVibe(
+            track = track,
+            liked = false,
+            reason = "старт сессии",
+            familyId = familyId,
+            isRestoredSeed = true,
+        )
+        val normId = normalizeCanonicalTrackId(track.id)
+        if (normId.isNotEmpty()) {
+            unconfirmedStartAnchorIds.add(normId)
+            skippedStartAnchorIds.remove(normId)
+        }
+        action
     }
 
     fun recordActiveAnchorOrigins(keys: Collection<String>) = synchronized(lock) {
@@ -204,6 +227,8 @@ internal class OurWaveSessionMood {
             activeAnchorSkipCounts.clear()
             weightedYears.clear()
             activeAnchorOriginKeys.clear()
+            unconfirmedStartAnchorIds.clear()
+            skippedStartAnchorIds.clear()
         }
         for (genre in avoidGenres) {
             val norm = normalizeTrackTastePart(genre)
@@ -458,7 +483,11 @@ internal class OurWaveSessionMood {
                 } else {
                     0
                 }
-                val isTrackOnlyAnchorSkip = isActiveAnchorArtist && anchorArtistSkipCount <= 2
+                val isSkippedUnconfirmedStart = normId.isNotEmpty() && unconfirmedStartAnchorIds.remove(normId)
+                if (isSkippedUnconfirmedStart) {
+                    skippedStartAnchorIds.add(normId)
+                }
+                val isTrackOnlyAnchorSkip = isActiveAnchorArtist && anchorArtistSkipCount <= 2 && !isSkippedUnconfirmedStart
                 var seedSkips = 0
                 if (originSeed != null && !isActiveAnchorSeed && !isTrackOnlyAnchorSkip) {
                     seedSkips = (seedSkipCounts[originSeed] ?: 0) + 1
@@ -525,6 +554,8 @@ internal class OurWaveSessionMood {
                     activeAnchorSkipCounts.clear()
                     weightedYears.clear()
                     activeAnchorOriginKeys.clear()
+                    unconfirmedStartAnchorIds.clear()
+                    skippedStartAnchorIds.clear()
                     genreWeights.entries.removeAll { it.value > 0f }
                     _moodConfidence = 0f
                     _shiftRatio = 0f
@@ -700,6 +731,7 @@ internal class OurWaveSessionMood {
         reason: String,
         familyId: Int = 0,
         isRelatedAnchor: ((FullTrackInfo) -> Boolean)? = null,
+        isRestoredSeed: Boolean = false,
     ): SessionMoodAction {
         _generation++
         _positiveMoodGeneration++
@@ -716,6 +748,34 @@ internal class OurWaveSessionMood {
         val recoveredFromShift = prevPhase == WaveMoodPhase.SHIFTING && isExistingAnchorArtist
 
         val normTrackId = normalizeCanonicalTrackId(track.id)
+        var replacedSkippedStartAnchor = false
+        var confirmedDirectionFromStart = false
+        if (!isRestoredSeed) {
+            if (normTrackId.isNotEmpty()) {
+                unconfirmedStartAnchorIds.remove(normTrackId)
+                skippedStartAnchorIds.remove(normTrackId)
+            }
+            if (skippedStartAnchorIds.isNotEmpty()) {
+                val removedArtists = HashSet<String>()
+                for (skippedId in skippedStartAnchorIds) {
+                    val removed = weightedAnchors.remove(skippedId)
+                    removed?.track?.artists?.firstOrNull()?.name?.let(::normalizeTrackTastePart)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { removedArtists.add(it) }
+                }
+                for (remArt in removedArtists) {
+                    if (remArt != primaryArtist) {
+                        sessionArtistScores.remove(remArt)
+                    }
+                }
+                skippedStartAnchorIds.clear()
+                unconfirmedStartAnchorIds.clear()
+                replacedSkippedStartAnchor = true
+            } else if (unconfirmedStartAnchorIds.isNotEmpty() && !isExistingAnchorArtist) {
+                unconfirmedStartAnchorIds.clear()
+                confirmedDirectionFromStart = true
+            }
+        }
         val trackOrigin = if (normTrackId.isNotEmpty()) trackOriginSeeds[normTrackId] else null
         val isFromActiveAnchorOrigin = trackOrigin != null && (
             trackOrigin in activeAnchorOriginKeys ||
@@ -810,9 +870,11 @@ internal class OurWaveSessionMood {
         )
         val newlyLocked = prevPhase == WaveMoodPhase.EXPLORING && currentPhaseLocked() == WaveMoodPhase.LOCKED
         return SessionMoodAction(
-            shouldRebuildTail = newlyLocked || pivotedFromShift || recoveredFromShift || addedCrossSceneDirection,
+            shouldRebuildTail = newlyLocked || pivotedFromShift || recoveredFromShift || addedCrossSceneDirection || replacedSkippedStartAnchor || confirmedDirectionFromStart,
             reason = when {
                 pivotedFromShift -> "переход на новый вайб ($reason)"
+                replacedSkippedStartAnchor -> "вайб уточнён ($reason)"
+                confirmedDirectionFromStart -> "вайб подтверждён ($reason)"
                 addedCrossSceneDirection -> "добавлено направление ($reason)"
                 recoveredFromShift -> "возврат в текущий вайб ($reason)"
                 newlyLocked -> "вайб пойман ($reason)"

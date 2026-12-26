@@ -238,4 +238,33 @@ class WaveHelpersTest {
         )
         assertEquals("e1", ranked.first().id, "Strong Enigma candidate must not sit behind weak off-vibe tracks: ${ranked.map { it.id }}")
     }
+
+    @Test
+    fun skippedRestoredStartAnchorIsCooledAndReplacedOnFirstRealListen() {
+        val mood = OurWaveSessionMood()
+        val limahl = track("l1", "Limahl", "Never Ending Story", genre = "pop")
+        val martika = track("m1", "Martika", "Temptation", genre = "pop")
+        mood.seedRestoredStartAnchor(limahl, familyId = 2)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+
+        mood.onTrackOutcome(limahl, listenedMs = 3_700L, durationMs = 210_000L, completed = false, familyId = 2)
+        assertTrue("limahl" in mood.snapshot().cooledArtists, "Skipped unconfirmed start anchor should be cooled immediately")
+
+        val act = mood.onTrackOutcome(martika, listenedMs = 259_000L, durationMs = 286_000L, completed = true, familyId = 2)
+        assertTrue(act.shouldRebuildTail, "First real listen after skipped start anchor must rebuild tail")
+        assertEquals(listOf("m1"), mood.snapshot().positiveAnchors.map { it.id })
+    }
+
+    @Test
+    fun firstRealListenOfDifferentArtistAfterRestoredStartRebuildsTailKeepingBothAnchors() {
+        val mood = OurWaveSessionMood()
+        val enigma = track("e1", "Enigma", "The Child In Us", genre = "newage")
+        val gregorian = track("g1", "Gregorian", "Moment of Peace", genre = "newage")
+        mood.seedRestoredStartAnchor(enigma, familyId = 11)
+
+        val act = mood.onTrackOutcome(gregorian, listenedMs = 229_000L, durationMs = 238_000L, completed = true, familyId = 11)
+        assertTrue(act.shouldRebuildTail, "Confirming new direction from restored start should refresh tail")
+        val ids = mood.snapshot().positiveAnchors.map { it.id }
+        assertTrue("e1" in ids && "g1" in ids, "Both Enigma and Gregorian should coexist in anchors: $ids")
+    }
 }

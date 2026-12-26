@@ -1011,15 +1011,25 @@ class WaveManager(
             }
             else -> emptyList()
         }
+        val isRestoredPersonalAnchor = sceneAnchorTracks.isEmpty() &&
+            restoredTrack != null &&
+            waveModeForSeed == OurWaveMode.PERSONAL
         for ((anc, ancFamilyId) in initialAnchors) {
             val dur = anc.durationMs.takeIf { it > 0L } ?: 210_000L
-            ourWaveSessionMood.onTrackOutcome(
-                track = anc,
-                listenedMs = dur,
-                durationMs = dur,
-                completed = true,
-                familyId = ancFamilyId,
-            )
+            if (isRestoredPersonalAnchor) {
+                ourWaveSessionMood.seedRestoredStartAnchor(
+                    track = anc,
+                    familyId = ancFamilyId,
+                )
+            } else {
+                ourWaveSessionMood.onTrackOutcome(
+                    track = anc,
+                    listenedMs = dur,
+                    durationMs = dur,
+                    completed = true,
+                    familyId = ancFamilyId,
+                )
+            }
             remoteWaveCoordinator?.recordSessionEvent(
                 track = anc,
                 endReason = PlaybackEndReason.NATURAL_END,
