@@ -1993,7 +1993,11 @@ class WaveManager(
         val likedMap = getArtistVectorMap()
         val likedSlot = likedMap?.resolveTrackSlots(track.artists, track.artists.firstOrNull()?.name.orEmpty())?.primarySlot ?: -1
         val likedFamilyId = if (likedSlot >= 0 && likedMap != null) likedMap.familyId(likedSlot) else 0
-        val action = ourWaveSessionMood.onTrackLiked(track, familyId = likedFamilyId)
+        val action = ourWaveSessionMood.onTrackLiked(
+            track = track,
+            familyId = likedFamilyId,
+            isRelatedAnchor = buildAnchorRelationMatcher(likedMap, likedSlot),
+        )
         if (isCurrent) {
             // Defer G-counter artist delta to final track outcome so accidental like->unlike does not pollute taste,
             // and avoid triple-counting on top of LikedTracksStore warm-start + outcome learning.
@@ -2028,6 +2032,24 @@ class WaveManager(
 
     fun onOurWaveTrackLiked(track: FullTrackInfo) {
         onOurWaveTrackLikeChanged(track, liked = true)
+    }
+
+    private fun buildAnchorRelationMatcher(
+        map: ArtistVectorMap?,
+        trackSlot: Int,
+    ): ((FullTrackInfo) -> Boolean)? {
+        if (map == null || trackSlot < 0) return null
+        return { anchor ->
+            val anchorSlot = map.resolveTrackSlots(
+                anchor.artists,
+                anchor.artists.firstOrNull()?.name.orEmpty(),
+            )?.primarySlot ?: -1
+            anchorSlot >= 0 && (
+                anchorSlot == trackSlot ||
+                    map.localSimilarityToAnchor(trackSlot, anchorSlot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD ||
+                    map.localSimilarityToAnchor(anchorSlot, trackSlot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD
+                )
+        }
     }
 
     private fun maybeReinforceLockedVibe(
@@ -2172,6 +2194,7 @@ class WaveManager(
                 seekForwardCount = seekForwardCount,
                 familyId = outcomeFamilyId,
                 isKnownFavorite = isKnownFav,
+                isRelatedAnchor = buildAnchorRelationMatcher(vectorMapForOutcome, artistSlot),
             )
         } else {
             precomputedMoodAction ?: SessionMoodAction()

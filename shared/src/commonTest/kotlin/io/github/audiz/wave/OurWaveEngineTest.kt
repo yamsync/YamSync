@@ -215,17 +215,17 @@ class OurWaveEngineTest {
         assertTrue(mood.moodConfidence >= 0.75f)
 
         // 1-й и 2-й случайные скипы НЕ ломают устоявшийся вайб (только убирают кластер после 2 скипов одного сида)
-        val s1 = mood.onTrackOutcome(skip1, listenedMs = 40_000L, durationMs = 210_000L, completed = false)
+        val s1 = mood.onTrackOutcome(skip1, listenedMs = 8_000L, durationMs = 210_000L, completed = false)
         assertEquals(false, s1.shouldRebuildTail)
-        val s2 = mood.onTrackOutcome(skip2, listenedMs = 30_000L, durationMs = 210_000L, completed = false)
+        val s2 = mood.onTrackOutcome(skip2, listenedMs = 10_000L, durationMs = 210_000L, completed = false)
         assertEquals(false, s2.shouldRebuildTail)
         assertEquals("yt:seed2", s2.dropOriginSeedId)
 
-        // При терпеливых порогах: 1..4 скипа соседей держат LOCKED, 5-й начинает мягкий SHIFTING (0.35), 7-й — 0.65, 9-й — EXPLORING.
-        val s3 = mood.onTrackOutcome(skip3, listenedMs = 25_000L, durationMs = 210_000L, completed = false)
+        // При терпеливых порогах: 1..4 быстрых скипа соседей держат LOCKED, 5-й начинает мягкий SHIFTING (0.35), 7-й — 0.65, 9-й — EXPLORING.
+        val s3 = mood.onTrackOutcome(skip3, listenedMs = 6_000L, durationMs = 210_000L, completed = false)
         assertEquals(WaveMoodPhase.LOCKED, mood.phase)
         assertFalse(s3.shouldRebuildTail)
-        val s4 = mood.onTrackOutcome(skip4, listenedMs = 15_000L, durationMs = 210_000L, completed = false)
+        val s4 = mood.onTrackOutcome(skip4, listenedMs = 12_000L, durationMs = 210_000L, completed = false)
         assertEquals(WaveMoodPhase.LOCKED, mood.phase)
         assertFalse(s4.shouldRebuildTail)
 

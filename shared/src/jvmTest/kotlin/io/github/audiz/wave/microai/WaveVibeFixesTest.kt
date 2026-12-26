@@ -1058,10 +1058,12 @@ class WaveVibeFixesTest {
     }
 
     @Test
-    fun `exiting to exploring rejects active anchor origin keys and incompatible locked families do not split anchors`() {
+    fun `exiting to exploring rejects active anchor origin keys and unrelated cross-family anchors fade smoothly`() {
         val mood = OurWaveSessionMood()
         val rockTrack = makeTrack("r1", "Blacktop Mojo", "Tail Lights")
         val danceTrack = makeTrack("d1", "DJ Dado", "Dreaming")
+        val danceTrack2 = makeTrack("d2", "Robert Miles", "Children")
+        val danceTrack3 = makeTrack("d3", "ATB", "Ecstasy")
         val ambientTrack = makeTrack("a1", "Enigma", "Gravity Of Love")
 
         val lockAct = mood.onTrackOutcome(rockTrack, listenedMs = 200_000L, durationMs = 210_000L, completed = true, familyId = 4)
@@ -1069,15 +1071,22 @@ class WaveVibeFixesTest {
         assertEquals(WaveMoodPhase.LOCKED, mood.phase)
         mood.recordActiveAnchorOrigins(listOf("anchor:10675"))
 
-        // Incompatible macro-family (electronic=1 vs rock=4) pivots cleanly instead of creating split anchors.
-        val pivotAct = mood.onTrackOutcome(danceTrack, listenedMs = 238_000L, durationMs = 244_000L, completed = true, familyId = 1)
-        assertTrue(pivotAct.shouldRebuildTail)
-        assertEquals(listOf("d1"), mood.snapshot().positiveAnchors.map { it.id })
+        // Unrelated incompatible macro-family (electronic=1 vs rock=4) requests a tail update and puts d1 first
+        // while softening r1 instead of hard-wiping it immediately.
+        val crossAct = mood.onTrackOutcome(danceTrack, listenedMs = 238_000L, durationMs = 244_000L, completed = true, familyId = 1)
+        assertTrue(crossAct.shouldRebuildTail)
+        assertEquals("d1", mood.snapshot().positiveAnchors.first().id)
+        assertTrue("r1" in mood.snapshot().positiveAnchors.map { it.id })
 
-        // Compatible adjacent family (ambient=7 with electronic=1) coexists without clearing the electronic anchor.
+        // Continuing in electronic lets the unconfirmed rock anchor fade out naturally.
+        mood.onTrackOutcome(danceTrack2, listenedMs = 220_000L, durationMs = 230_000L, completed = true, familyId = 1)
+        mood.onTrackOutcome(danceTrack3, listenedMs = 220_000L, durationMs = 230_000L, completed = true, familyId = 1)
+        assertFalse("r1" in mood.snapshot().positiveAnchors.map { it.id })
+
+        // Compatible adjacent family (ambient=7 with electronic=1) coexists without triggering a rebuild.
         val compatAct = mood.onTrackOutcome(ambientTrack, listenedMs = 230_000L, durationMs = 240_000L, completed = true, familyId = 7)
         assertFalse(compatAct.shouldRebuildTail)
-        assertEquals(setOf("d1", "a1"), mood.snapshot().positiveAnchors.map { it.id }.toSet())
+        assertTrue("a1" in mood.snapshot().positiveAnchors.map { it.id })
 
         mood.recordActiveAnchorOrigins(listOf("anchor:142", "anchor:181"))
         repeat(9) { idx ->
@@ -1092,6 +1101,92 @@ class WaveVibeFixesTest {
         val snap = mood.snapshot()
         assertTrue("anchor:142" in snap.rejectedSeedIds)
         assertTrue("anchor:181" in snap.rejectedSeedIds)
+    }
+
+    @Test
+    fun `close neighbor or active-origin child never wipes locked anchor even across different families`() {
+        val map = loadBundledMap()
+        val keepShellySlot = map.findSlotByName("Keep Shelly in Athens")
+        val cannonsSlot = map.findSlotByName("Cannons")
+        assertTrue(keepShellySlot >= 0 && cannonsSlot >= 0)
+
+        val mood = OurWaveSessionMood()
+        val ksTrack = makeTrack("ks1", "Keep Shelly in Athens", "Bendable")
+        val cannonsTrack = makeTrack("cn1", "Cannons", "Mood Ring")
+        val originKey = "anchor:$keepShellySlot"
+
+        mood.onTrackOutcome(ksTrack, listenedMs = 200_000L, durationMs = 210_000L, completed = true, familyId = map.familyId(keepShellySlot))
+        mood.recordActiveAnchorOrigins(listOf(originKey))
+        mood.registerBatchOrigins(mapOf(cannonsTrack.id to originKey))
+
+        val neighborAct = mood.onTrackOutcome(
+            track = cannonsTrack,
+            listenedMs = 200_000L,
+            durationMs = 207_000L,
+            completed = true,
+            familyId = map.familyId(cannonsSlot),
+            isRelatedAnchor = { anc ->
+                val ancSlot = map.resolveTrackSlots(anc.artists, anc.artists.firstOrNull()?.name.orEmpty())?.primarySlot ?: -1
+                ancSlot >= 0 && (
+                    map.localSimilarityToAnchor(cannonsSlot, ancSlot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD ||
+                        map.localSimilarityToAnchor(ancSlot, cannonsSlot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD
+                    )
+            },
+        )
+        assertFalse(neighborAct.shouldRebuildTail, "Neighbor child from active anchor must not trigger a direction wipe: $neighborAct")
+        assertEquals(setOf("ks1", "cn1"), mood.snapshot().positiveAnchors.map { it.id }.toSet())
+    }
+
+    @Test
+    fun `multimodal window preserves distinct coexisting scenes when one scene plays multiple artists`() {
+        val mood = OurWaveSessionMood()
+        val gregorian1 = makeTrack("g1", "Gregorian", "Moment of Peace")
+        val gregorian2 = makeTrack("g2", "Gregorian", "Voyage Voyage")
+        val garbage = makeTrack("r1", "Garbage", "Milk")
+        val placebo = makeTrack("r2", "Placebo", "Every You Every Me")
+        val cranberries = makeTrack("r3", "The Cranberries", "Zombie")
+
+        val rockGroup = setOf("Garbage", "Placebo", "The Cranberries")
+        val rockMatcher: (FullTrackInfo) -> Boolean = { anc -> anc.artists.firstOrNull()?.name in rockGroup }
+
+        mood.onTrackOutcome(gregorian1, 200_000L, 210_000L, completed = true, familyId = 7)
+        mood.onTrackOutcome(gregorian2, 200_000L, 210_000L, completed = true, familyId = 7)
+        mood.onTrackOutcome(garbage, 200_000L, 210_000L, completed = true, familyId = 4, isRelatedAnchor = rockMatcher)
+        mood.onTrackOutcome(placebo, 200_000L, 210_000L, completed = true, familyId = 4, isRelatedAnchor = rockMatcher)
+        mood.onTrackOutcome(cranberries, 200_000L, 210_000L, completed = true, familyId = 4, isRelatedAnchor = rockMatcher)
+
+        val anchorArtists = mood.snapshot().positiveAnchors.map { it.artists.first().name }
+        assertTrue("Gregorian" in anchorArtists, "Confirmed scene 1 must stay in multimodal positiveAnchors: $anchorArtists")
+        assertTrue(anchorArtists.any { it in rockGroup }, "Active scene 2 must coexist in positiveAnchors: $anchorArtists")
+    }
+
+    @Test
+    fun `slow skips carry half weight compared to fast skips in locked shift thresholds`() {
+        val mood = OurWaveSessionMood()
+        val anchor = makeTrack("a1", "Enigma", "Sadeness")
+        mood.onTrackOutcome(anchor, 200_000L, 210_000L, completed = true, familyId = 7)
+
+        // 4 slow anchor skips (30s each = 2.0 weighted < 3.0) keep LOCKED instead of over-shifting.
+        repeat(4) { idx ->
+            val act = mood.onTrackOutcome(
+                makeTrack("as$idx", "Enigma", "Slow Skip $idx"),
+                listenedMs = 30_000L,
+                durationMs = 240_000L,
+                completed = false,
+            )
+            assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+            assertFalse(act.shouldRebuildTail)
+        }
+        // One fast anchor skip (+1.0 -> 3.0) crosses into gentle SHIFTING (0.35).
+        val shiftAct = mood.onTrackOutcome(
+            makeTrack("af1", "Enigma", "Fast Skip"),
+            listenedMs = 3_000L,
+            durationMs = 240_000L,
+            completed = false,
+        )
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+        assertEquals(0.35f, mood.snapshot().shiftRatio, 1e-4f)
+        assertTrue(shiftAct.shouldRebuildTail)
     }
 
     @Test
