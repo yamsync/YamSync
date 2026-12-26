@@ -154,59 +154,15 @@ internal fun ArtistAlbumsScreen(
                 }
             }
 
-            if (totalLoadedCount > 0 || canChangeSort) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    ArtistAlbumFilter.entries.forEach { filter ->
-                        FilterChip(
-                            selected = selectedFilter == filter,
-                            onClick = { onSelectFilter(filter) },
-                            label = {
-                                Text(
-                                    text = filter.label,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                        )
-                    }
-                    if (canChangeSort) {
-                        FilterChip(
-                            selected = sortBy == ArtistAlbumSort.RATING,
-                            onClick = onToggleSort,
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Sort,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = sortBy.label,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                        )
-                    }
-                }
-            }
-
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
             when {
-                isLoading && albums.isEmpty() -> {
+                isLoading && totalLoadedCount == 0 -> {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                     }
                 }
-                errorMessage != null && albums.isEmpty() -> {
+                errorMessage != null && totalLoadedCount == 0 -> {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -226,10 +182,10 @@ internal fun ArtistAlbumsScreen(
                         }
                     }
                 }
-                albums.isEmpty() -> {
+                totalLoadedCount == 0 -> {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Text(
-                            text = if (totalLoadedCount > 0) "Нет релизов в выбранной категории" else "Альбомы не найдены",
+                            text = "Альбомы не найдены",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -240,15 +196,73 @@ internal fun ArtistAlbumsScreen(
                         columns = columns,
                         state = gridState,
                         modifier = Modifier.fillMaxWidth().weight(1f),
-                        contentPadding = PaddingValues(top = 12.dp, bottom = 16.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(albums, key = { it.stableKey }) { album ->
-                            ArtistAlbumCard(
-                                album = album,
-                                onClick = { onSelectAlbum(album) },
-                            )
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "filters_bar") {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                ArtistAlbumFilter.entries.forEach { filter ->
+                                    FilterChip(
+                                        selected = selectedFilter == filter,
+                                        onClick = { onSelectFilter(filter) },
+                                        label = {
+                                            Text(
+                                                text = filter.label,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                    )
+                                }
+                                if (canChangeSort) {
+                                    FilterChip(
+                                        selected = sortBy == ArtistAlbumSort.RATING,
+                                        onClick = onToggleSort,
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Sort,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = sortBy.label,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                    )
+                                }
+                            }
+                        }
+                        if (albums.isEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "empty_filter") {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Нет релизов в выбранной категории",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
+                        } else {
+                            items(albums, key = { it.stableKey }) { album ->
+                                ArtistAlbumCard(
+                                    album = album,
+                                    onClick = { onSelectAlbum(album) },
+                                )
+                            }
                         }
                         if (isLoadingMore) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "loading_more") {
