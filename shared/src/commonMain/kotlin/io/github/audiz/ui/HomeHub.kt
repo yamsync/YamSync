@@ -81,6 +81,7 @@ import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.sync.YamSyncConnectionState
 import io.github.audiz.ui.playlists.formatTrackPlural
+import io.github.audiz.wave.TasteSceneWave
 import io.github.audiz.wave.WaveDisplayInfo
 import io.github.audiz.wave.WaveEngineSource
 import io.github.audiz.wave.resolveWaveEngineSource
@@ -114,6 +115,7 @@ internal data class HomeHubUiState(
     val currentWaveDisplay: WaveDisplayInfo?,
     val currentWaveTitle: String?,
     val isAiWaveReady: Boolean = false,
+    val dailyTasteScenes: List<TasteSceneWave> = emptyList(),
     val yamSyncConnectionState: YamSyncConnectionState,
     val customMediaSources: List<CustomMediaSource>,
     val localPlaylists: List<LocalPlaylist>,
@@ -138,6 +140,7 @@ internal data class HomeHubActions(
     val onOpenCustomSource: (CustomMediaSource) -> Unit,
     val onOpenLocalPlaylist: (LocalPlaylist) -> Unit,
     val onAddCustomSource: (path: String) -> Unit,
+    val onStartTasteSceneWave: (TasteSceneWave) -> Unit = {},
 )
 
 @Composable
@@ -225,6 +228,7 @@ internal fun HomeHub(
                                     hasHeroCover = hasHeroCover,
                                     onOpenThemes = onOpenWaveThemes,
                                     onOpenAiWave = onOpenAiWave,
+                                    onStartTasteSceneWave = actions.onStartTasteSceneWave,
                                     modifier = positionModifier,
                                 )
                                 HomeSection.NEW_RELEASES -> HomeNewReleasesShelf(
@@ -372,6 +376,7 @@ private fun HomeWaveSection(
     hasHeroCover: Boolean,
     onOpenThemes: () -> Unit,
     onOpenAiWave: () -> Unit,
+    onStartTasteSceneWave: (TasteSceneWave) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -401,31 +406,34 @@ private fun HomeWaveSection(
 
         val textShadow = LocalHeroTextShadow.current
         val interactionSource = remember { MutableInteractionSource() }
-        // Отделяем слой клика с clip от Column, чтобы внешнее размытие теней букв не обрезалось по краям карточки.
-        Box(
+        val maxChipWidth = if (maxWidth < 380.dp) maxWidth else 210.dp
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = topBreath, bottom = bottomBreath)
+                .padding(top = topBreath, bottom = bottomBreath),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(RoundedCornerShape(12.dp))
-                    .indication(interactionSource, LocalIndication.current)
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onOpenThemes,
-                    )
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
+            // Отделяем слой клика с clip от Column, чтобы внешнее размытие теней букв не обрезалось по краям карточки.
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .indication(interactionSource, LocalIndication.current)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onOpenThemes,
+                        )
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -569,6 +577,61 @@ private fun HomeWaveSection(
                         shadow = textShadow,
                         modifier = Modifier.size(18.dp),
                     )
+                }
+            }
+        }
+            if (state.dailyTasteScenes.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    state.dailyTasteScenes.forEach { scene ->
+                        val isActiveScene = state.isWaveMode && scene.seed in state.currentWaveSeeds
+                        val chipBg = when {
+                            isActiveScene -> accent.copy(alpha = if (hasHeroCover) 0.28f else 0.18f)
+                            hasHeroCover -> colors.surfaceContainerLow.copy(alpha = if (isDark) 0.52f else 0.74f)
+                            else -> colors.surfaceContainerLow
+                        }
+                        val chipBorder = if (isActiveScene) {
+                            accent.copy(alpha = 0.75f)
+                        } else {
+                            colors.outlineVariant.copy(alpha = if (hasHeroCover) 0.45f else 0.6f)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = chipBg,
+                            border = BorderStroke(if (isActiveScene) 1.dp else 0.75.dp, chipBorder),
+                            modifier = Modifier
+                                .widthIn(max = maxChipWidth)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button, onClick = { onStartTasteSceneWave(scene) })
+                                .pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                Text(
+                                    text = scene.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isActiveScene) accent else colors.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (scene.subtitle.isNotBlank()) {
+                                    Text(
+                                        text = scene.subtitle,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

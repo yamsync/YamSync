@@ -42,6 +42,7 @@ import io.github.audiz.models.isLocal
 import io.github.audiz.models.isLocalTrackId
 import io.github.audiz.api.generatePlayUuid
 import io.github.audiz.download.DownloadManager
+import io.github.audiz.likes.toPlaybackTrackInfo
 import io.github.audiz.player.LocalTrackResolver
 import io.github.audiz.player.PlaybackManager
 import io.github.audiz.player.RecentPlaybackHistory
@@ -1068,6 +1069,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             if (updated.seedCatalog != null) {
                 seedCatalog = updated.seedCatalog
             }
+            refreshDailyTasteScenes()
         },
     )
 
@@ -1154,6 +1156,85 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     @Volatile
     private var seedCatalog: SeedCatalog? = null
+
+    var dailyTasteScenes by mutableStateOf<List<io.github.audiz.wave.TasteSceneWave>>(emptyList())
+        private set
+
+    fun refreshDailyTasteScenes() {
+        val map = artistVectorMap ?: return
+        launchSafe {
+            playlistManager.awaitLikedStoreLoaded()
+            val scenes = withContext(DispatcherIO) {
+                val likes = playlistManager.likedTracksStore.allEntriesUnorderedSnapshot().second
+                val hidden = playlistManager.hiddenRecommendationsStore.allHiddenArtists().mapTo(HashSet()) { it.name }
+                val clusters = tasteModelStore.clustersFor(
+                    map = map,
+                    likesVersion = playlistManager.likedTracksStore.currentMutationVersion,
+                    getLikes = { likes },
+                    hiddenVersion = playlistManager.hiddenRecommendationsStore.revision,
+                    getHiddenArtists = { hidden },
+                )
+                val timeCtx = io.github.audiz.wave.microai.LocalTimeContext.fromEpochMs(
+                    currentTimeMillis(),
+                    localTimezoneOffsetMs(),
+                )
+                io.github.audiz.wave.TasteSceneCatalog.buildDailyScenes(
+                    map = map,
+                    clusters = clusters,
+                    timeContext = timeCtx,
+                    limit = 4,
+                )
+            }
+            dailyTasteScenes = scenes
+        }
+    }
+
+    fun startTasteSceneWave(scene: io.github.audiz.wave.TasteSceneWave) {
+        launchSafe {
+            playlistManager.awaitLikedStoreLoaded()
+            val anchors = withContext(DispatcherIO) {
+                val targetArtists = scene.anchorArtistNames.mapTo(HashSet()) { it.lowercase() }
+                val likes = playlistManager.likedTracksStore.allEntriesSortedNewestFirst()
+                val matched = ArrayList<FullTrackInfo>(2)
+                val usedArtists = HashSet<String>()
+                for (entry in likes) {
+                    val primary = entry.artist.substringBefore(",").trim().lowercase()
+                    if (primary in targetArtists && usedArtists.add(primary)) {
+                        val track = entry.toPlaybackTrackInfo()
+                        if (!io.github.audiz.wave.OurWaveRanker.isLivePerformanceTrack(track)) {
+                            matched.add(track)
+                            if (matched.size >= 2) break
+                        }
+                    }
+                }
+                if (matched.isEmpty()) {
+                    val map = artistVectorMap
+                    val medoidName = if (map != null && scene.medoidSlot in 0 until map.artistCount) {
+                        map.displayName(scene.medoidSlot)
+                    } else {
+                        scene.anchorArtistNames.firstOrNull().orEmpty()
+                    }
+                    val ymArtistId = if (map != null && scene.medoidSlot in 0 until map.artistCount) {
+                        map.ymArtistId(scene.medoidSlot)
+                    } else {
+                        0L
+                    }
+                    if (medoidName.isNotBlank()) {
+                        matched.add(
+                            FullTrackInfo(
+                                id = "scene:${scene.medoidSlot}",
+                                title = scene.title,
+                                artists = listOf(io.github.audiz.models.FullArtistInfo(id = ymArtistId, name = medoidName)),
+                                available = true,
+                            )
+                        )
+                    }
+                }
+                matched
+            }
+            waveManager.startTasteSceneWave(scene, anchors)
+        }
+    }
 
     private fun shouldSkipTrackByAi(track: FullTrackInfo): Boolean {
         val isLiked: () -> Boolean = { playlistManager.isTrackLiked(track) }
@@ -1836,6 +1917,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 val loaded = microAiAssetLoader.loadAssets()
                 artistVectorMap = loaded.vectorMap
                 seedCatalog = loaded.seedCatalog
+                refreshDailyTasteScenes()
                 AppLogger.i(
                     "WaveAssets",
                     "Загружены данные рекомендаций (артистов=${loaded.vectorMap.artistCount}, " +
@@ -2411,6 +2493,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         playlistManager.loadEditorialShowcase(forceRefresh = forceRefresh)
         refreshYouTubeNewReleases(force = forceRefresh)
         refreshHomeFreshTracks()
+        refreshDailyTasteScenes()
     }
 
     fun openNewRelease(

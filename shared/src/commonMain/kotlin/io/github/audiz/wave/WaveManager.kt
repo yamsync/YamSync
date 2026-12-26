@@ -1074,6 +1074,22 @@ class WaveManager(
         }
     }
 
+    fun startTasteSceneWave(
+        scene: TasteSceneWave,
+        seedTracks: List<FullTrackInfo>,
+    ) {
+        startOurWaveBatch(
+            title = scene.title,
+            seeds = listOf(scene.seed),
+            autoPlay = true,
+            source = TrackPlaySource.PLAY,
+            restoredTrack = null,
+            anchorTrack = seedTracks.firstOrNull(),
+            sceneAnchorTracks = seedTracks,
+            sceneFamilyId = scene.familyId,
+        )
+    }
+
     private fun startOurWaveBatch(
         title: String?,
         seeds: List<String>,
@@ -1081,9 +1097,12 @@ class WaveManager(
         source: TrackPlaySource,
         restoredTrack: FullTrackInfo?,
         anchorTrack: FullTrackInfo? = null,
+        sceneAnchorTracks: List<FullTrackInfo> = emptyList(),
+        sceneFamilyId: Int = 0,
     ) {
         val engine = ourWaveEngine ?: return
         val isAiSeed = OurWaveSeeds.isAiWaveSeeds(seeds)
+        val isSceneSeed = OurWaveSeeds.extractSceneMedoidSlot(seeds) != null
         if (!isAiSeed) {
             activeAiWaveContext = null
         } else if (activeAiWaveContext == null) {
@@ -1101,8 +1120,8 @@ class WaveManager(
         ourWaveAnchorTrack = anchorTrack ?: ourWaveAnchorTrack?.takeIf {
             OurWaveSeeds.extractAnchorTrackId(seeds) == it.id
         } ?: restoredTrack
-        if (isAiSeed) {
-            // Эфемерный AI-контекст живёт в рамках сессии, не перезаписываем им LAST_WAVE_STYLE.
+        if (isAiSeed || isSceneSeed) {
+            // Эфемерный контекст сцены/запроса живёт в рамках сессии, не перезаписываем им LAST_WAVE_STYLE.
         } else if (!OurWaveSeeds.extractAnchorTrackId(seeds).isNullOrBlank()) {
             // Храним тематический стиль (кроме одноразового трека, если он без anchor при рестарте не загрузится — PERSONAL всегда подхватит)
             recordThematicWave(cleanTitle, seeds)
@@ -1140,6 +1159,18 @@ class WaveManager(
         preLockedMoodAction = null
         sessionReinforcedTrackKeys.clear()
         ourWaveSessionMood.reset()
+        if (sceneAnchorTracks.isNotEmpty()) {
+            for (anc in sceneAnchorTracks.take(2)) {
+                val dur = anc.durationMs.takeIf { it > 0L } ?: 210_000L
+                ourWaveSessionMood.onTrackOutcome(
+                    track = anc,
+                    listenedMs = dur,
+                    durationMs = dur,
+                    completed = true,
+                    familyId = sceneFamilyId,
+                )
+            }
+        }
         sessionRepulsionRing.reset()
         remoteWaveCoordinator?.resetSessionEvents()
         lastEvaluatedOurWavePlayId = null

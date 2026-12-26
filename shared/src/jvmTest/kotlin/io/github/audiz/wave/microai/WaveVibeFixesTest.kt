@@ -1613,4 +1613,49 @@ class WaveVibeFixesTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `daily taste scenes diversify families, boost time-matched scene, and produce unique titles`() {
+        val map = loadBundledMap()
+        val roxetteSlot = map.findSlotByName("Roxette")
+        val enigmaSlot = map.findSlotByName("Enigma")
+        val nightwishSlot = map.findSlotByName("Nightwish")
+        val marvelSlot = map.findSlotByName("Marvel83'")
+        val dynatronSlot = map.findSlotByName("Dynatron")
+        assertTrue(listOf(roxetteSlot, enigmaSlot, nightwishSlot, marvelSlot, dynatronSlot).all { it >= 0 })
+
+        // Evening weekday bucket is index 3 (isWeekend=false, dayBucket=3).
+        val eveningHist = FloatArray(8).apply { this[3] = 0.70f }
+        val flatHist = FloatArray(8) { 0.125f }
+        val snap = TasteClusterSnapshot(
+            basisEpoch = map.basisEpoch,
+            clusters = listOf(
+                TasteCluster(0, roxetteSlot, intArrayOf(roxetteSlot), "Roxette", 10f, 9f, 2f, flatHist, 2, likesCount = 10),
+                TasteCluster(1, marvelSlot, intArrayOf(marvelSlot, dynatronSlot), "Marvel83'", 9.5f, 9f, 2f, eveningHist, 1, likesCount = 6),
+                TasteCluster(2, dynatronSlot, intArrayOf(dynatronSlot), "Dynatron", 9.0f, 8f, 2f, flatHist, 1, likesCount = 4),
+                TasteCluster(3, enigmaSlot, intArrayOf(enigmaSlot), "Enigma", 8f, 8f, 2f, flatHist, 7, likesCount = 8),
+                TasteCluster(4, nightwishSlot, intArrayOf(nightwishSlot), "Nightwish", 7f, 7f, 2f, flatHist, 5, likesCount = 5),
+                TasteCluster(5, roxetteSlot, intArrayOf(roxetteSlot), "Weak", 0.5f, 1f, 1f, flatHist, 4, likesCount = 1),
+            ),
+            dislikedSlots = IntArray(0),
+            scriptComfortByClass = emptyMap(),
+        )
+
+        val eveningCtx = LocalTimeContext(month = 12, dayOfMonth = 26, isWeekend = false, dayBucket = 3)
+        val scenes = io.github.audiz.wave.TasteSceneCatalog.buildDailyScenes(map, snap, eveningCtx, limit = 4)
+        assertEquals(4, scenes.size)
+        // Time-boosted electronic scene outranks slightly heavier flat pop cluster in the evening.
+        assertEquals(marvelSlot, scenes.first().medoidSlot)
+        assertEquals("Ночная электроника", scenes.first().title)
+        assertTrue(scenes.first().subtitle.contains("Marvel83'"))
+        // Distinct macro-families across the 4 scenes (dynatronSlot in family 1 skipped on first pass).
+        assertEquals(4, scenes.map { it.familyId }.distinct().size)
+        assertEquals(4, scenes.map { it.title.lowercase() }.distinct().size)
+
+        // Seed round-trip.
+        val seed = io.github.audiz.wave.OurWaveSeeds.sceneSeed(marvelSlot)
+        assertTrue(io.github.audiz.wave.OurWaveSeeds.isOurWaveSeeds(listOf(seed)))
+        assertEquals(marvelSlot, io.github.audiz.wave.OurWaveSeeds.extractSceneMedoidSlot(listOf(seed)))
+        assertNull(io.github.audiz.wave.OurWaveSeeds.extractSceneMedoidSlot(listOf("our:personal")))
+    }
 }

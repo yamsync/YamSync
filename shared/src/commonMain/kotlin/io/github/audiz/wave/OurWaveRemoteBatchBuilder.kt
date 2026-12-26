@@ -25,6 +25,7 @@ import io.github.audiz.wave.remote.RecSysWaveClient
 import io.github.audiz.wave.remote.RemoteAnchorTrack
 import io.github.audiz.wave.remote.RemoteNextFilters
 import io.github.audiz.wave.remote.RemoteNextRequest
+import io.github.audiz.wave.remote.RemotePlaybackEvent
 import io.github.audiz.wave.remote.RemoteTasteArtist
 import io.github.audiz.wave.remote.RemoteWaveCoordinator
 import kotlinx.coroutines.CancellationException
@@ -168,6 +169,33 @@ internal class OurWaveRemoteBatchBuilder(
             null
         }
 
+        val exportedEvents = coordinator.exportSessionEvents(now)
+        val effectiveEvents = if (exportedEvents.isNotEmpty() || sessionMood.positiveAnchors.isEmpty()) {
+            exportedEvents
+        } else {
+            // Pre-seeded scene waves start locked before the first playback outcome; forward anchors as session events.
+            sessionMood.positiveAnchors.take(2).mapIndexed { idx, anc ->
+                val primaryArt = anc.artists.firstOrNull()
+                RemotePlaybackEvent(
+                    trackId = normalizeCanonicalTrackId(anc.id).takeIf { it.isNotBlank() && !it.startsWith("scene:") },
+                    yandexTrackId = RemoteWaveCoordinator.parseYandexTrackId(anc.id)
+                        ?: anc.realId?.let(RemoteWaveCoordinator::parseYandexTrackId),
+                    ytVideoId = extractYouTubeVideoId(anc.id)
+                        ?: anc.realId?.let(::extractYouTubeVideoId),
+                    artist = primaryArt?.name?.trim()?.takeIf { it.isNotEmpty() },
+                    yandexArtistId = primaryArt?.id?.takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt(),
+                    title = anc.title.trim().takeIf { it.isNotEmpty() && !anc.id.startsWith("scene:") },
+                    endReason = "NATURAL_END",
+                    isForeground = true,
+                    actualListenedMs = anc.durationMs.takeIf { it > 0L } ?: 210_000L,
+                    durationMs = anc.durationMs.takeIf { it > 0L } ?: 210_000L,
+                    manualPick = true,
+                    phase = sessionMood.phase.name,
+                    tsAgoSec = (idx + 1) * 5L,
+                )
+            }
+        }
+
         val batchId = nextBatchId(now)
         val aiFilterMode = getAiFilterMode()
         val allowedAiIds = getAllowedAiArtistIds().take(100)
@@ -184,7 +212,7 @@ internal class OurWaveRemoteBatchBuilder(
             allowedAiArtistIds = allowedAiIds,
             temperature = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 0.45f else 0.30f,
             limit = (batchSize + REMOTE_ENRICH_HEADROOM).coerceIn(1, RecSysWaveClient.MAX_NEXT_LIMIT),
-            events = coordinator.exportSessionEvents(now),
+            events = effectiveEvents,
             userSkipRate = aggTaste.userSkipRate,
             tasteArtists = tasteArtists,
             dislikedArtists = dislikedList,

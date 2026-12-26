@@ -38,6 +38,7 @@ object OurWaveSeeds {
     const val DISCOVER = "our:discover"
     const val OFFLINE = "our:offline"
     const val TRACK_PREFIX = "our:track:"
+    const val SCENE_PREFIX = "our:scene:"
     const val AI_PREFIX = "our:ai:"
 
     val PRESETS: List<ThematicWavePreset> = listOf(
@@ -54,10 +55,15 @@ object OurWaveSeeds {
 
     fun trackSeed(trackId: String): String = "$TRACK_PREFIX$trackId"
 
+    fun sceneSeed(medoidSlot: Int): String = "$SCENE_PREFIX$medoidSlot"
+
     fun aiSeed(slug: String): String = "$AI_PREFIX$slug"
 
     fun extractAnchorTrackId(seeds: List<String>): String? =
         seeds.firstOrNull { it.startsWith(TRACK_PREFIX) }?.removePrefix(TRACK_PREFIX)?.takeIf { it.isNotBlank() }
+
+    fun extractSceneMedoidSlot(seeds: List<String>): Int? =
+        seeds.firstOrNull { it.startsWith(SCENE_PREFIX) }?.removePrefix(SCENE_PREFIX)?.toIntOrNull()
 
     fun modeForSeeds(seeds: List<String>): OurWaveMode {
         val first = seeds.firstOrNull { it.startsWith(PREFIX) }.orEmpty()
