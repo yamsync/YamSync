@@ -114,9 +114,43 @@ internal class OurWaveRemoteBatchBuilder(
         } else {
             emptyList()
         }
-        val dislikedList = hiddenArtists.filter { it.isNotBlank() }.take(RecSysWaveClient.MAX_DISLIKED_ARTISTS)
+        val positiveAnchorArtistKeys = sessionMood.positiveAnchors
+            .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart)?.takeIf { n -> n.isNotEmpty() } }
+            .toHashSet()
+        val dislikedSet = LinkedHashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS)
+        val dislikedLower = HashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS * 2)
+        fun addDislikedArtist(rawName: String, allowProtected: Boolean = false) {
+            val trimmed = rawName.trim()
+            if (trimmed.isEmpty() || dislikedSet.size >= RecSysWaveClient.MAX_DISLIKED_ARTISTS) return
+            val norm = normalizeTrackTastePart(trimmed)
+            if (!allowProtected && norm in positiveAnchorArtistKeys) return
+            if (dislikedLower.add(trimmed.lowercase())) {
+                dislikedSet.add(trimmed)
+            }
+        }
+        for (h in hiddenArtists) addDislikedArtist(h, allowProtected = true)
+        for (cooled in sessionMood.cooledArtists) {
+            val display = vectorMap?.findSlotByName(cooled)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: cooled
+            addDislikedArtist(display)
+        }
+        if (vectorMap != null) {
+            for (slot in clusters.dislikedSlots) {
+                if (slot in 0 until vectorMap.artistCount) {
+                    addDislikedArtist(vectorMap.displayName(slot))
+                }
+            }
+        }
+        profile.artistWeights.entries
+            .asSequence()
+            .filter { it.key.isNotBlank() && it.value <= -0.5f }
+            .sortedBy { it.value }
+            .forEach { (normName, _) ->
+                val display = vectorMap?.findSlotByName(normName)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: normName
+                addDislikedArtist(display)
+            }
+        val dislikedList = dislikedSet.toList()
         val recentArtists = recentPastTracks
-            .takeLast(20)
+            .takeLast(6)
             .mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
             .distinct()
         val excludeIds = excludedNormalized
@@ -222,6 +256,8 @@ internal class OurWaveRemoteBatchBuilder(
             excludeTrackIds = excludeIds,
             excludeBloomB64 = bloomB64,
             unplayableTrackIds = unplayableIds,
+            sessionPhase = sessionMood.phase.name,
+            shiftRatio = sessionMood.shiftRatio,
         )
 
         var triggerAssetUpdate = false
@@ -324,7 +360,13 @@ internal class OurWaveRemoteBatchBuilder(
                     0f
                 }
                 val zRank = (meanRank - idx) / stdRank
-                val clientScore = zRank + 0.35f * deltaDot.coerceIn(-4f, 4f) + 0.50f * bd.tasteDirAdj + acousticAdj
+                val negArtistPen = if (rawArtW <= -0.5f) -1.5f else 0f
+                val clientScore = zRank +
+                    0.35f * deltaDot.coerceIn(-4f, 4f) +
+                    0.50f * bd.tasteDirAdj +
+                    0.25f * freshAdj.coerceIn(-2f, 2f) +
+                    acousticAdj +
+                    negArtistPen
                 Triple(track, clientScore, isLiked)
             }.sortedByDescending { it.second }.take(batchSize)
 

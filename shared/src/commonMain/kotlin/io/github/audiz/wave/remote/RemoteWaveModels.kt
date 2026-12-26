@@ -148,6 +148,8 @@ internal data class RemoteNextRequest(
     @SerialName("exclude_track_ids") val excludeTrackIds: List<String> = emptyList(),
     @SerialName("exclude_bloom_b64") val excludeBloomB64: String? = null,
     @SerialName("unplayable_track_ids") val unplayableTrackIds: List<String> = emptyList(),
+    @SerialName("session_phase") val sessionPhase: String? = null,
+    @SerialName("shift_ratio") val shiftRatio: Float = 0f,
 )
 
 @Serializable
