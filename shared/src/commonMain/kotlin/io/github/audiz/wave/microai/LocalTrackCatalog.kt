@@ -15,7 +15,26 @@ internal class LocalTrackCatalog(
     private val likes: List<LikedTrackEntry>,
     private val trackStats: TrackPlayStatsView,
     private val deadTrackIds: DeadTrackIdsStore? = null,
+    private val personalPack: PersonalPack? = null,
+    private val recentRemoteTracks: List<FullTrackInfo> = emptyList(),
 ) {
+    private val personalPackIndicesBySlot: Map<Int, IntArray> by lazy {
+        val pack = personalPack ?: return@lazy emptyMap()
+        if (pack.basisEpoch != map.basisEpoch) return@lazy emptyMap()
+        pack.groupTrackIndicesByArtistSlot(map)
+    }
+
+    private val recentRemoteBySlot: Map<Int, List<FullTrackInfo>> by lazy {
+        if (recentRemoteTracks.isEmpty()) return@lazy emptyMap()
+        val grouped = HashMap<Int, MutableList<FullTrackInfo>>()
+        for (track in recentRemoteTracks) {
+            val slot = map.resolveTrackSlots(track.artists, track.artists.firstOrNull()?.name.orEmpty())?.primarySlot
+                ?: continue
+            grouped.getOrPut(slot) { ArrayList(2) }.add(track)
+        }
+        grouped
+    }
+
     private val diskBySlot: Map<Int, List<FullTrackInfo>> by lazy {
         val grouped = HashMap<Int, MutableList<FullTrackInfo>>()
         for (track in downloadedTracks) {
@@ -111,6 +130,29 @@ internal class LocalTrackCatalog(
 
         if (mode != OurWaveMode.DISCOVER) {
             for (t in diskBySlot[artistSlot].orEmpty()) {
+                addIfFresh(t)
+                if (out.size >= maxTracks) return out
+            }
+        }
+
+        val pack = personalPack
+        val packIndices = personalPackIndicesBySlot[artistSlot]
+        if (pack != null && packIndices != null && packIndices.isNotEmpty()) {
+            for (tIdx in packIndices) {
+                val track = pack.buildPlayableTrack(
+                    trackIndex = tIdx,
+                    preferYandex = preferYandex,
+                    allowYandex = allowYandex,
+                    allowYouTube = allowYouTube,
+                    isDeadTrackId = isDead,
+                ) ?: continue
+                addIfFresh(track)
+                if (out.size >= maxTracks) return out
+            }
+        }
+
+        if (mode != OurWaveMode.DISCOVER) {
+            for (t in recentRemoteBySlot[artistSlot].orEmpty()) {
                 addIfFresh(t)
                 if (out.size >= maxTracks) return out
             }

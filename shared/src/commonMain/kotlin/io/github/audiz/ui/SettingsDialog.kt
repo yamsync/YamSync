@@ -106,6 +106,8 @@ data class SettingsState(
     val aiTokenUsageStats: AiTokenUsageStats = AiTokenUsageStats(),
     val testingAiProviderId: String? = null,
     val aiProviderTestResults: Map<String, AiProviderTestResult> = emptyMap(),
+    val remoteWaveState: io.github.audiz.wave.remote.RemoteWaveConnectionUiState =
+        io.github.audiz.wave.remote.RemoteWaveConnectionUiState(),
 )
 
 data class SettingsActions(
@@ -164,6 +166,11 @@ data class SettingsActions(
     val onToggleAiProviderEnabled: (String, Boolean) -> Unit = { _, _ -> },
     val onMoveAiProvider: (String, Int) -> Unit = { _, _ -> },
     val onTestAiProvider: (AiProviderConfig) -> Unit = {},
+    val onActivateRemoteWaveTicket: (String) -> Unit = {},
+    val onToggleRemoteWaveEnabled: (Boolean) -> Unit = {},
+    val onToggleRemoteWaveFeedbackOptIn: (Boolean) -> Unit = {},
+    val onRefreshRemoteWavePack: () -> Unit = {},
+    val onDisconnectRemoteWave: () -> Unit = {},
 )
 
 @Composable
@@ -381,6 +388,7 @@ private enum class SettingsSection(
             if (state.proxySettings.isConfigured) "$sourcesLabel · Прокси" else sourcesLabel
         }
         MyWave -> buildList {
+            if (state.remoteWaveState.isConnected && state.remoteWaveState.isEnabled) add("Сервер")
             if (state.waveLoopProtectionEnabled) add("Анти-повтор")
             if (state.waveFallbacksEnabled) add("Резерв")
             if (state.waveFallbacksEnabled && state.isSoundCloudEnabled && state.waveSoundCloudEnabled) add("SoundCloud")

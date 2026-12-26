@@ -90,6 +90,7 @@ class WaveManager(
     internal val sessionRepulsionRing = SessionRepulsionRing()
     private var ourWaveTraceLogger: OurWaveTraceLogger? = null
     private var microAiTasteModelStore: TasteModelStore? = null
+    private var remoteWaveCoordinator: io.github.audiz.wave.remote.RemoteWaveCoordinator? = null
     private var switchbackController: io.github.audiz.wave.microai.WaveSwitchbackController? = null
     private var getArtistVectorMap: () -> ArtistVectorMap? = { null }
     private var getLikedTracksVersion: () -> Long = { -1L }
@@ -183,6 +184,10 @@ class WaveManager(
 
     internal fun attachAiWaveCoordinator(provider: () -> AiWaveCoordinator) {
         this.aiWaveCoordinatorProvider = provider
+    }
+
+    internal fun attachRemoteWaveCoordinator(coordinator: io.github.audiz.wave.remote.RemoteWaveCoordinator) {
+        this.remoteWaveCoordinator = coordinator
     }
 
     fun attachPlayback(playback: PlaybackManager) {
@@ -635,7 +640,9 @@ class WaveManager(
         val current = currentWaveTrack ?: return
         val hasNextRecommended = recommendedIndex(waveCurrentIndex + 1, current.id) != null
         val needsYouTubeRecovery = isWaveFallback ||
-            (effectiveWaveSource != WaveEngineSource.OUR_YOUTUBE && effectiveWaveSource != WaveEngineSource.OUR_MICROAI)
+            (effectiveWaveSource != WaveEngineSource.OUR_YOUTUBE &&
+                effectiveWaveSource != WaveEngineSource.OUR_MICROAI &&
+                effectiveWaveSource != WaveEngineSource.OUR_SERVER)
         if (!needsYouTubeRecovery && hasNextRecommended) return
         val now = currentTimeMillis()
         if (lastProxyRecoveryAtMs > 0L && now - lastProxyRecoveryAtMs < PROXY_RECOVERY_DEBOUNCE_MS) return
@@ -699,6 +706,7 @@ class WaveManager(
             sessionReinforcedTrackKeys.clear()
             ourWaveSessionMood.reset()
             sessionRepulsionRing.reset()
+            remoteWaveCoordinator?.resetSessionEvents()
             likedDuringCurrentPlayTrackId = null
             lastEvaluatedOurWavePlayId = null
             if (OurWaveSeeds.isOurWaveSeeds(seeds)) {
@@ -1133,6 +1141,7 @@ class WaveManager(
         sessionReinforcedTrackKeys.clear()
         ourWaveSessionMood.reset()
         sessionRepulsionRing.reset()
+        remoteWaveCoordinator?.resetSessionEvents()
         lastEvaluatedOurWavePlayId = null
         ourWaveTraceLogger?.recordSessionStart(
             mode = OurWaveSeeds.modeForSeeds(seeds),
@@ -1253,7 +1262,9 @@ class WaveManager(
         remainingYouTubeTracks: Int,
     ): Boolean = newBatchIsFallback &&
         !currentlyOnFallback &&
-        (currentSource == WaveEngineSource.OUR_YOUTUBE || currentSource == WaveEngineSource.OUR_MICROAI) &&
+        (currentSource == WaveEngineSource.OUR_YOUTUBE ||
+            currentSource == WaveEngineSource.OUR_MICROAI ||
+            currentSource == WaveEngineSource.OUR_SERVER) &&
         effectiveSkipStreak < 3 &&
         remainingYouTubeTracks >= 2
 
@@ -1305,6 +1316,7 @@ class WaveManager(
                         batchSize = 14,
                         aiContext = activeAiWaveContext,
                         recentOutcomeTimeline = recentAiTimeline.toList(),
+                        isBackgroundPrefetch = true,
                     )
                     val batch = result.tracks
                     if (!isWaveMode || currentWaveSeeds != seeds) return@launch
@@ -1721,10 +1733,14 @@ class WaveManager(
         }
     }
 
-    /** 0-ms reaction on skip / "Not in mood now": prunes immediate local twins from upcoming queue without touching anchors or liked tracks. */
-    private fun pruneVectorTwinsFromTail(skippedSlot: Int, skippedArtistKey: String) {
+    private fun pruneVectorTwinsFromTail(
+        skippedSlot: Int,
+        skippedArtistKey: String,
+        skippedTrackId: String? = null,
+    ) {
         val map = getArtistVectorMap()
-        if (map == null && skippedArtistKey.isBlank()) return
+        val skippedVec = skippedTrackId?.let { remoteWaveCoordinator?.trackVectorFor(it) }
+        if (map == null && skippedArtistKey.isBlank() && skippedVec == null) return
         val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
         if (start >= waveTracks.size) return
         val protectedSlots = HashSet<Int>()
@@ -1735,6 +1751,7 @@ class WaveManager(
             if (ancKey.isNotEmpty()) protectedKeys.add(ancKey)
             map?.resolveTrackSlots(anc.artists, ancRaw)?.primarySlot?.takeIf { it >= 0 }?.let { protectedSlots.add(it) }
         }
+        val trackTwinThreshold = map?.thresholds?.twin ?: 0.88f
         var removed = 0
         for (i in waveTracks.lastIndex downTo start) {
             val cand = waveTracks[i]
@@ -1747,7 +1764,15 @@ class WaveManager(
                     allNames.any { ArtistNameNormalizer.normalizeArtistMatchKey(it) == ArtistNameNormalizer.normalizeArtistMatchKey(skippedArtistKey) }
                 )
             if (!isExactSkip && isTrackCurrentlyLiked(cand)) continue
-            if (sessionRepulsionRing.isImmediateTwinOf(
+            val isProtected = (candSlots != null && candSlots.primarySlot in protectedSlots) ||
+                (candKey.isNotEmpty() && candKey in protectedKeys)
+            val isTrackVectorTwin = if (!isProtected && skippedVec != null) {
+                val candVec = remoteWaveCoordinator?.trackVectorFor(cand.id)
+                candVec != null && dotProduct(skippedVec, candVec) >= trackTwinThreshold
+            } else {
+                false
+            }
+            if (isTrackVectorTwin || sessionRepulsionRing.isImmediateTwinOf(
                     map = map,
                     skippedSlot = skippedSlot,
                     skippedArtistKey = skippedArtistKey,
@@ -1764,8 +1789,43 @@ class WaveManager(
         }
         if (removed > 0) {
             playbackManager?.onQueueUpdated()
-            AppLogger.d("WaveManager", "🌊 Микро-ИИ: из хвоста за 0 мс убрано $removed близких треков")
+            AppLogger.d("WaveManager", "🌊 Волна: из хвоста убрано $removed близких треков")
         }
+    }
+
+    private fun boostSimilarTracksInTail(likedTrack: FullTrackInfo) {
+        val likedVec = remoteWaveCoordinator?.trackVectorFor(likedTrack.id) ?: return
+        val start = (waveCurrentIndex + 2).coerceAtMost(waveTracks.size)
+        if (start >= waveTracks.size) return
+        val subgenreThreshold = getArtistVectorMap()?.thresholds?.subgenre ?: 0.72f
+        val scored = ArrayList<Pair<Int, Float>>()
+        for (i in start until waveTracks.size) {
+            val candVec = remoteWaveCoordinator?.trackVectorFor(waveTracks[i].id) ?: continue
+            val sim = dotProduct(likedVec, candVec)
+            if (sim >= subgenreThreshold) {
+                scored.add(i to sim)
+            }
+        }
+        if (scored.isEmpty()) return
+        val bestIndices = scored.sortedByDescending { it.second }.take(2).map { it.first }.sortedDescending()
+        val promoted = ArrayList<FullTrackInfo>(bestIndices.size)
+        for (idx in bestIndices) {
+            promoted.add(waveTracks.removeAt(idx))
+        }
+        val insertAt = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
+        for (track in promoted) {
+            waveTracks.add(insertAt, track)
+        }
+        playbackManager?.onQueueUpdated()
+    }
+
+    private fun dotProduct(a: FloatArray, b: FloatArray): Float {
+        val len = minOf(a.size, b.size)
+        var acc = 0f
+        for (i in 0 until len) {
+            acc += a[i] * b[i]
+        }
+        return acc
     }
 
     fun canMarkTrackNotInMoodNow(track: FullTrackInfo): Boolean {
@@ -1804,8 +1864,22 @@ class WaveManager(
         val snapBefore = ourWaveSessionMood.snapshot()
         val famId = if (artistSlot >= 0 && map != null) map.familyId(artistSlot) else 0
         val action = ourWaveSessionMood.onNotInMood(track, familyId = famId)
-        pruneVectorTwinsFromTail(artistSlot, artistKey)
+        pruneVectorTwinsFromTail(artistSlot, artistKey, track.id)
         pruneRejectedTracksFromTail(dropRejectedSeeds = true)
+        val interactionForRemote = playbackManager?.currentTrackInteractionSnapshot()
+        remoteWaveCoordinator?.recordSessionEvent(
+            track = track,
+            endReason = PlaybackEndReason.NOT_IN_MOOD,
+            isForeground = interactionForRemote?.isForeground ?: true,
+            listenedMs = interactionForRemote?.listenedMs ?: 0L,
+            durationMs = track.durationMs,
+            replays = interactionForRemote?.replayCount ?: 0,
+            seekBack = interactionForRemote?.seekBackCount ?: 0,
+            seekForward = interactionForRemote?.seekForwardCount ?: 0,
+            liked = false,
+            notInMood = true,
+            phase = snapBefore.phase.name,
+        )
         if (!isStillCurrent) {
             val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
             for (i in waveTracks.lastIndex downTo start) {
@@ -1943,6 +2017,8 @@ class WaveManager(
         if (action.shouldRebuildTail) {
             val current = currentWaveTrack ?: track
             rebuildOurWaveTail(track, current, action.reason)
+        } else {
+            boostSimilarTracksInTail(track)
         }
     }
 
@@ -2127,8 +2203,20 @@ class WaveManager(
                 repulsionRing = sessionRepulsionRing,
             )
             if (learnRes?.enteredRepulsionRing == true) {
-                pruneVectorTwinsFromTail(artistSlot, artistKey)
+                pruneVectorTwinsFromTail(artistSlot, artistKey, track.id)
             }
+            remoteWaveCoordinator?.recordSessionEvent(
+                track = track,
+                endReason = endReason,
+                isForeground = isForeground,
+                listenedMs = listenedMs,
+                durationMs = durationMs,
+                replays = replayCount,
+                seekBack = seekBackCount,
+                seekForward = seekForwardCount,
+                liked = likedFlag,
+                phase = (startSnap?.phaseAtStart ?: phaseBefore).name,
+            )
             val sbArm = startSnap?.switchbackArm ?: batchMetaByTrackId[normalizeCanonicalTrackId(track.id)]?.switchbackArm
             switchbackController?.onEvaluatedOutcome(sbArm)
         }

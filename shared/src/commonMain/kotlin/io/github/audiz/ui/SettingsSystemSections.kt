@@ -302,6 +302,19 @@ internal fun YandexAccountSettings(state: SettingsState, actions: SettingsAction
 
 @Composable
 internal fun WaveConnectionSettings(state: SettingsState, actions: SettingsActions) {
+    RemoteWaveServerSettingsCard(
+        remote = state.remoteWaveState,
+        onActivate = actions.onActivateRemoteWaveTicket,
+        onToggleEnabled = actions.onToggleRemoteWaveEnabled,
+        onToggleFeedbackOptIn = actions.onToggleRemoteWaveFeedbackOptIn,
+        onRefreshPack = actions.onRefreshRemoteWavePack,
+        onDisconnect = actions.onDisconnectRemoteWave,
+    )
+
+    Spacer(modifier = Modifier.height(14.dp))
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+    Spacer(modifier = Modifier.height(14.dp))
+
     Text(
         text = "🌊 Ynison WebSocket (Моя Волна)",
         style = MaterialTheme.typography.labelLarge
@@ -389,6 +402,165 @@ internal fun WaveConnectionSettings(state: SettingsState, actions: SettingsActio
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+private fun RemoteWaveServerSettingsCard(
+    remote: io.github.audiz.wave.remote.RemoteWaveConnectionUiState,
+    onActivate: (String) -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onToggleFeedbackOptIn: (Boolean) -> Unit,
+    onRefreshPack: () -> Unit,
+    onDisconnect: () -> Unit,
+) {
+    var ticketInput by remember { mutableStateOf("") }
+    val colors = MaterialTheme.colorScheme
+
+    LaunchedEffect(remote.isConnected, remote.statusMessage) {
+        if (remote.isConnected && !remote.isActivating) {
+            ticketInput = ""
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = "Сервер рекомендаций (Наша Волна)",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitle = when {
+                    remote.authNeedsReconnect ->
+                        "Сессия истекла или устройство отвязано — вставьте новый одноразовый код из Telegram-бота."
+                    remote.isConnected ->
+                        "Подключено · устройств: ${remote.devicesUsed}/${remote.devicesLimit}" +
+                            if (remote.personalPackTracks > 0) " · кэш: ${remote.personalPackTracks} тр." else ""
+                    else ->
+                        "Подключение по одноразовому коду из Telegram-бота. При недоступности автоматически работает локальный подбор."
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (remote.authNeedsReconnect) colors.error else colors.onSurfaceVariant,
+                )
+            }
+            if (remote.isConnected && !remote.authNeedsReconnect) {
+                Switch(
+                    checked = remote.isEnabled,
+                    onCheckedChange = onToggleEnabled,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                )
+            }
+        }
+
+        if (!remote.isConnected || remote.authNeedsReconnect) {
+            OutlinedTextField(
+                value = ticketInput,
+                onValueChange = { ticketInput = it },
+                label = { Text("Ссылка yamsync://recsys?t=... или код активации") },
+                singleLine = true,
+                enabled = !remote.isActivating,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = { onActivate(ticketInput.trim()) },
+                    enabled = !remote.isActivating && ticketInput.trim().isNotEmpty(),
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Text(
+                        text = if (remote.isActivating) "Подключение..." else "Подключить",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (remote.authNeedsReconnect) {
+                    OutlinedButton(
+                        onClick = onDisconnect,
+                        enabled = !remote.isActivating,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Text("Отключить", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onRefreshPack,
+                    enabled = !remote.isSyncingPack,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Text(
+                        text = if (remote.isSyncingPack) "Обновление кэша..." else "Обновить персональный кэш",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onDisconnect,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Text("Отключить", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Обезличенная статистика качества",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Раз в сутки отправлять суммарные счётчики дослушиваний без названий треков и артистов.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = remote.feedbackOptIn,
+                    onCheckedChange = onToggleFeedbackOptIn,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                )
+            }
+        }
+
+        remote.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+            Text(
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.error,
+            )
+        }
+        remote.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.primary,
+            )
+        }
     }
 }
 

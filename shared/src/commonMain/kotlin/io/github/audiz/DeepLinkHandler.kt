@@ -11,9 +11,16 @@ object DeepLinkHandler {
     private val _pendingYamSyncUri = MutableStateFlow<String?>(null)
     val pendingYamSyncUri: StateFlow<String?> = _pendingYamSyncUri.asStateFlow()
 
+    private val _pendingRecSysUri = MutableStateFlow<String?>(null)
+    val pendingRecSysUri: StateFlow<String?> = _pendingRecSysUri.asStateFlow()
+
     fun handleUrl(url: String?) {
         if (url.isNullOrBlank()) return
         val clean = url.trim()
+        if (clean.startsWith("yamsync://recsys", ignoreCase = true)) {
+            _pendingRecSysUri.value = clean
+            return
+        }
         if (clean.startsWith("yamsync://pair", ignoreCase = true) ||
             (clean.contains("/pair") && (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)))) {
             _pendingYamSyncUri.value = clean
@@ -57,6 +64,12 @@ object DeepLinkHandler {
     fun consumeYamSyncUri(): String? {
         val uri = _pendingYamSyncUri.value
         _pendingYamSyncUri.value = null
+        return uri
+    }
+
+    fun consumeRecSysUri(): String? {
+        val uri = _pendingRecSysUri.value
+        _pendingRecSysUri.value = null
         return uri
     }
 }

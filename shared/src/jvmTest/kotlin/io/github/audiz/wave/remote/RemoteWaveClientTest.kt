@@ -1,0 +1,418 @@
+package io.github.audiz.wave.remote
+
+import com.sun.net.httpserver.HttpServer
+import io.github.audiz.addons.AiFilterMode
+import io.github.audiz.models.FullArtistInfo
+import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.player.PlaybackEndReason
+import io.github.audiz.player.TrackPlayStatsView
+import io.github.audiz.sync.RecSysActivationTicket
+import io.github.audiz.wave.OurWaveMode
+import io.github.audiz.wave.microai.ArtistVectorMap
+import io.github.audiz.wave.microai.LocalTrackCatalog
+import io.github.audiz.wave.microai.PersonalPack
+import io.github.audiz.wave.microai.PersonalPackStore
+import io.github.audiz.wave.microai.SeedCatalog
+import io.github.audiz.wave.microai.WavePoolArm
+import io.github.audiz.wave.microai.WaveSwitchbackController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.InetSocketAddress
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.Deflater
+import kotlin.math.abs
+import kotlin.math.sqrt
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class RemoteWaveClientTest {
+
+    private fun resolveResourceFile(name: String): File {
+        val candidates = listOf(
+            File("src/commonMain/composeResources/files/$name"),
+            File("shared/src/commonMain/composeResources/files/$name"),
+        )
+        return candidates.firstOrNull { it.isFile }
+            ?: error("$name not found in ${candidates.map { it.absolutePath }}")
+    }
+
+    private fun rawDeflate(input: ByteArray): ByteArray {
+        if (input.isEmpty()) return ByteArray(0)
+        val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, true)
+        deflater.setInput(input)
+        deflater.finish()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(1024)
+        while (!deflater.finished()) {
+            val n = deflater.deflate(buf)
+            if (n > 0) out.write(buf, 0, n)
+        }
+        deflater.end()
+        return out.toByteArray()
+    }
+
+    private fun buildSyntheticPersonalPack(
+        version: Int = 2,
+        basisEpoch: Int = 2,
+        artistName: String = "Enigma",
+        artistYmId: Int = 142,
+        trackTitle: String = "Return to Innocence",
+        trackYmId: Int = 777123,
+        trackYtId: String = "Rk_sAHh9s08",
+    ): ByteArray {
+        val stringsRaw = "$artistName\n$trackTitle".encodeToByteArray()
+        val stringsDeflated = rawDeflate(stringsRaw)
+        val total = 36 + 6 + 51 + stringsDeflated.size
+        val buf = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put('Y'.code.toByte())
+        buf.put('P'.code.toByte())
+        buf.put('P'.code.toByte())
+        buf.put(1.toByte())
+        buf.putInt(version)
+        buf.putInt(basisEpoch)
+        buf.putInt(1)
+        buf.putInt(1)
+        buf.putInt(0)
+        buf.putInt(stringsRaw.size)
+        buf.putInt(stringsDeflated.size)
+        buf.putInt(0)
+
+        buf.putInt(artistYmId)
+        buf.put(3.toByte())
+        buf.put(90.toByte())
+
+        buf.putShort(0)
+        buf.putInt(trackYmId)
+        buf.put(SeedCatalog.packYtVideoId9b(trackYtId))
+        buf.putShort(257)
+        buf.put(93.toByte())
+        val flags = PersonalPack.FLAG_HAS_YM or PersonalPack.FLAG_HAS_YT or PersonalPack.FLAG_YM_AVAILABLE
+        buf.put(flags.toByte())
+        val vec = ByteArray(32) { i -> if (i == 0) 120 else if (i == 1) 40 else 0 }
+        buf.put(vec)
+        buf.put(stringsDeflated)
+        return buf.array()
+    }
+
+    @Test
+    fun `activation ticket parses deep-link and bare payload while rejecting invalid schemes`() {
+        val payload = """{"e":"https://edge.example.com/","c":"code_abc_123"}""".encodeToByteArray()
+        val encoded = RemoteBase64.encodeUrlNoPad(payload)
+        val uri = "yamsync://recsys?t=$encoded"
+
+        val parsedUri = RecSysActivationTicket.parse(uri)
+        assertNotNull(parsedUri)
+        assertEquals("https://edge.example.com", parsedUri.apiBaseUrl)
+        assertEquals("code_abc_123", parsedUri.oneTimeCode)
+        assertEquals(uri, parsedUri.toUri())
+
+        val parsedBare = RecSysActivationTicket.parse(" `$encoded` ")
+        assertNotNull(parsedBare)
+        assertEquals("https://edge.example.com", parsedBare.apiBaseUrl)
+        assertEquals("code_abc_123", parsedBare.oneTimeCode)
+
+        val badScheme = RemoteBase64.encodeUrlNoPad("""{"e":"javascript:alert(1)","c":"abc"}""".encodeToByteArray())
+        assertNull(RecSysActivationTicket.parse("yamsync://recsys?t=$badScheme"))
+        assertNull(RecSysActivationTicket.parse("not-a-valid-ticket"))
+    }
+
+    @Test
+    fun `personal pack binary parses cleanly, decodes normalized track vector and integrates with LocalTrackCatalog`() {
+        val map = ArtistVectorMap.parse(resolveResourceFile("artist_vectors.bin").readBytes())
+        val packBytes = buildSyntheticPersonalPack(basisEpoch = map.basisEpoch)
+        val pack = PersonalPack.parse(packBytes)
+
+        assertEquals(map.basisEpoch, pack.basisEpoch)
+        assertEquals(1, pack.trackCount)
+        assertEquals(1, pack.artistCount)
+
+        val entry = pack.entryAt(0)
+        assertEquals("Enigma", entry.artistName)
+        assertEquals("Return to Innocence", entry.title)
+        assertEquals(777123L, entry.ymTrackId)
+        assertEquals("Rk_sAHh9s08", entry.ytVideoId)
+        assertEquals(1993, entry.year)
+
+        val vec = pack.decodeTrackVectorById("777123")
+        assertNotNull(vec)
+        assertEquals(32, vec.size)
+        val norm = sqrt(vec.sumOf { (it * it).toDouble() }.toFloat())
+        assertTrue(abs(norm - 1f) < 1e-4f)
+
+        val enigmaSlot = map.findSlotByName("Enigma")
+        assertTrue(enigmaSlot >= 0)
+        val catalog = LocalTrackCatalog(
+            map = map,
+            seedCatalog = null,
+            downloadedTracks = emptyList(),
+            likes = emptyList(),
+            trackStats = TrackPlayStatsView.EMPTY,
+            personalPack = pack,
+        )
+        val ymTracks = catalog.tracksForArtistSlot(
+            artistSlot = enigmaSlot,
+            mode = OurWaveMode.DISCOVER,
+            preferYandex = true,
+            allowYandex = true,
+            allowYouTube = false,
+        )
+        assertEquals(1, ymTracks.size)
+        assertEquals("777123", ymTracks[0].id)
+        assertNull(ymTracks[0].realId)
+
+        val ytTracks = catalog.tracksForArtistSlot(
+            artistSlot = enigmaSlot,
+            mode = OurWaveMode.PERSONAL,
+            preferYandex = false,
+            allowYandex = false,
+            allowYouTube = true,
+        )
+        assertEquals(1, ytTracks.size)
+        assertEquals("yt:Rk_sAHh9s08", ytTracks[0].id)
+        assertNull(ytTracks[0].realId)
+    }
+
+    @Test
+    fun `exclude bloom encoder builds 64k-bit filter matching server base64 size`() {
+        val bloom = ExcludeBloomEncoder()
+        bloom.insertTrackId("1234567")
+        bloom.insertTrackId("yt:Rk_sAHh9s08")
+        bloom.insertSong("Кино", "Группа крови")
+        assertEquals(3, bloom.insertedKeys)
+
+        val b64 = bloom.toBase64Url()
+        val decoded = RemoteBase64.decode(b64)
+        assertNotNull(decoded)
+        assertEquals(ExcludeBloomEncoder.BYTES_64K, decoded.size)
+        assertTrue(decoded.any { it.toInt() != 0 })
+    }
+
+    @Test
+    fun `pool selector alternates remote_server and local catalog when remote server is active`() {
+        val ctrl = WaveSwitchbackController(blockSize = 2, random = Random(42))
+        val a1 = ctrl.currentAssignment(OurWaveMode.PERSONAL, mapAvailable = true, remoteServerAvailable = true)
+        assertEquals(WaveSwitchbackController.SERVER_EXPERIMENT_NAME, a1.experimentName)
+        assertTrue(a1.arm == WavePoolArm.REMOTE_SERVER || a1.arm == WavePoolArm.VECTOR_CATALOG)
+
+        ctrl.onEvaluatedOutcome(a1.arm.id)
+        ctrl.onEvaluatedOutcome(a1.arm.id)
+        val a2 = ctrl.currentAssignment(OurWaveMode.PERSONAL, mapAvailable = true, remoteServerAvailable = true)
+        assertTrue(a2.arm != a1.arm, "Second block in pair must flip between remote_server and vector_catalog")
+        assertTrue(a2.arm == WavePoolArm.REMOTE_SERVER || a2.arm == WavePoolArm.VECTOR_CATALOG)
+    }
+
+    @Test
+    fun `client and coordinator complete activate, auto-refresh, redirect, next, pack sync, feedback and soft fallback`() = runBlocking {
+        val map = ArtistVectorMap.parse(resolveResourceFile("artist_vectors.bin").readBytes())
+        val packBytes = buildSyntheticPersonalPack(basisEpoch = map.basisEpoch)
+        val nextAttempts = AtomicInteger(0)
+        val refreshCalls = AtomicInteger(0)
+        val feedbackCalls = AtomicInteger(0)
+        var forceServerFail = false
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+
+        server.createContext("/api/recsys/activate") { ex ->
+            val resp = """
+                {
+                  "access_token": "tok_initial",
+                  "refresh_token": "ref_secret_1",
+                  "api_base_url": "$baseUrl",
+                  "expires_at": 4102444800,
+                  "devices_used": 1,
+                  "devices_limit": 3
+                }
+            """.trimIndent().encodeToByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.createContext("/api/recsys/refresh") { ex ->
+            refreshCalls.incrementAndGet()
+            val resp = """{"access_token":"tok_refreshed","expires_at":4102444800}""".encodeToByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.createContext("/api/recsys/next") { ex ->
+            if (forceServerFail) {
+                val err = """{"error":"server_busy"}""".encodeToByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(503, err.size.toLong())
+                ex.responseBody.use { it.write(err) }
+                return@createContext
+            }
+            val auth = ex.requestHeaders.getFirst("Authorization")
+            if (nextAttempts.incrementAndGet() == 1 && auth == "Bearer tok_initial") {
+                val err = """{"error":"access_token_expired"}""".encodeToByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(401, err.size.toLong())
+                ex.responseBody.use { it.write(err) }
+                return@createContext
+            }
+            val vecB64 = RemoteBase64.encodeUrlNoPad(ByteArray(32) { i -> if (i == 0) 127 else 0 })
+            val resp = """
+                {
+                  "model_version": 2,
+                  "server_basis_epoch": ${map.basisEpoch},
+                  "ota_update_available": false,
+                  "cold_start": false,
+                  "tracks": [
+                    {
+                      "artist": "Enigma",
+                      "yandex_artist_id": 142,
+                      "title": "Sadeness",
+                      "duration_ms": 255000,
+                      "genre": "ambient",
+                      "family": "ambient_newage",
+                      "year": 1990,
+                      "yt_video_id": "4F9DxYhqmKw",
+                      "yandex_track_id": 555001,
+                      "yandex_album_id": 1001,
+                      "ai_flag": 0,
+                      "popularity_bucket": 3,
+                      "reason_code": "session_vibe",
+                      "v32_b64": "$vecB64"
+                    }
+                  ]
+                }
+            """.trimIndent().encodeToByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.createContext("/api/recsys/personal-pack") { ex ->
+            ex.responseHeaders.add("Content-Type", "application/octet-stream")
+            ex.sendResponseHeaders(200, packBytes.size.toLong())
+            ex.responseBody.use { it.write(packBytes) }
+        }
+        server.createContext("/api/recsys/feedback") { ex ->
+            feedbackCalls.incrementAndGet()
+            ex.sendResponseHeaders(204, -1)
+            ex.responseBody.close()
+        }
+        server.start()
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val configMap = HashMap<String, String>()
+        val binaryFiles = HashMap<String, ByteArray>()
+        var fakeNow = 1_800_000_000_000L
+
+        try {
+            val client = RecSysWaveClient(
+                loadConfig = { k -> configMap[k] },
+                saveConfig = { k, v -> configMap[k] = v },
+                nowMs = { fakeNow },
+                generateDeviceId = { "test-device-43" },
+            )
+            val packStore = PersonalPackStore(
+                getMusicStoragePath = { "/virtual" },
+                readBytes = { p -> binaryFiles[p] },
+                writeBytes = { p, b -> binaryFiles[p] = b; true },
+            )
+            val coordinator = RemoteWaveCoordinator(
+                scope = scope,
+                client = client,
+                personalPackStore = packStore,
+                nowMs = { fakeNow },
+                deviceNameProvider = { "Test PC" },
+                platformNameProvider = { "jvm-linux" },
+            )
+
+            // 1. Activate with deep-link ticket
+            val ticketPayload = """{"e":"$baseUrl","c":"otc_xyz"}""".encodeToByteArray()
+            val deepLink = "yamsync://recsys?t=${RemoteBase64.encodeUrlNoPad(ticketPayload)}"
+            val actRes = coordinator.activateWithTicket(deepLink)
+            assertIs<RemoteActivationResult.Success>(actRes)
+            assertTrue(coordinator.uiState.isConnected)
+            assertEquals(1, coordinator.uiState.devicesUsed)
+
+            // 2. Request `/next`: 1st attempt returns 401 -> auto-refreshes -> 2nd attempt succeeds & caches track vector!
+            val nextPair = coordinator.requestNextBatch(
+                request = RemoteNextRequest(sessionId = "s1", requestId = "r1", clientBasisEpoch = map.basisEpoch),
+                isBackgroundPrefetch = false,
+                allowYandex = true,
+                allowYouTube = false,
+                preferYandex = true,
+                isDeadTrackId = { false },
+                clientBasisEpoch = map.basisEpoch,
+            )
+            assertNotNull(nextPair)
+            assertEquals(1, refreshCalls.get())
+            assertEquals(1, nextPair.first.size)
+            assertEquals("555001", nextPair.first[0].id)
+            assertNull(nextPair.first[0].realId, "Yandex-only mode must strip yt backup ID")
+            assertNotNull(coordinator.trackVectorFor("555001"), "Track vector must be decoded and cached")
+
+            // 3. Record outcome + run background maintenance -> syncs personal_pack.bin + opt-in feedback!
+            coordinator.toggleFeedbackOptIn(true)
+            coordinator.recordSessionEvent(
+                track = nextPair.first[0],
+                endReason = PlaybackEndReason.NATURAL_END,
+                isForeground = true,
+                listenedMs = 250_000L,
+                durationMs = 255_000L,
+                replays = 0,
+                seekBack = 0,
+                seekForward = 0,
+                liked = true,
+                phase = "LOCKED",
+            )
+            val synced = coordinator.runBackgroundMaintenance(
+                vectorMap = map,
+                tasteArtists = listOf(RemoteTasteArtist("Enigma", 142, 8f)),
+                clusterAnchors = emptyList(),
+                dislikedArtists = emptyList(),
+                allowedSources = listOf("yandex"),
+                aiFilterMode = AiFilterMode.SKIP_IN_WAVE,
+                allowedAiArtistIds = emptyList(),
+                forcePersonalPack = true,
+            )
+            assertTrue(synced)
+            assertEquals(1, coordinator.currentPersonalPack()?.trackCount)
+            assertEquals(1, coordinator.uiState.personalPackTracks)
+            assertEquals(1, feedbackCalls.get())
+
+            // 4. Byte-cap guard keeps huge `/next` payloads strictly <= 32 KB
+            val hugeReq = RemoteNextRequest(
+                sessionId = "s_big",
+                requestId = "r_big",
+                excludeTrackIds = List(400) { "ym:${10_000_000 + it}" },
+                dislikedArtists = List(150) { "Very Long Disliked Artist Name Number $it" },
+                excludeBloomB64 = ExcludeBloomEncoder().toBase64Url(),
+            )
+            val fitted = client.fitNextRequestUnderByteCap(hugeReq)
+            assertTrue(fitted.encodeToByteArray().size <= RecSysWaveClient.MAX_NEXT_BODY_BYTES)
+
+            // 5. Circuit breaker opens after 3 consecutive 5xx failures -> clean soft fallback
+            forceServerFail = true
+            repeat(3) { idx ->
+                val res = client.fetchNext(
+                    RemoteNextRequest(sessionId = "s_err", requestId = "err_$idx"),
+                    isBackgroundPrefetch = false,
+                )
+                assertIs<RemoteNextCallResult.Fallback>(res)
+            }
+            assertFalse(client.isReadyForRequests(), "Circuit breaker must open after 3 consecutive 5xx errors")
+            fakeNow += 120_000L
+            assertTrue(client.isReadyForRequests(), "Circuit breaker must close again after cooldown")
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
+}

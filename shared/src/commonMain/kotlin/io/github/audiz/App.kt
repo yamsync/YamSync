@@ -287,6 +287,20 @@ fun App() {
                     }
                 }
             }
+            LaunchedEffect(Unit) {
+                DeepLinkHandler.pendingRecSysUri.collect { uri ->
+                    if (uri != null) {
+                        DeepLinkHandler.consumeRecSysUri()
+                        searchViewModel.activateRemoteWaveTicket(uri) { ok, message ->
+                            notifications.show(
+                                rawMessage = message,
+                                kind = if (ok) AppNotificationKind.SUCCESS else AppNotificationKind.ERROR,
+                                autoDismissMs = 5_000L,
+                            )
+                        }
+                    }
+                }
+            }
             val eqState by EqualizerEngine.state.collectAsState()
             val isCarUi = searchViewModel.uiMode == "car"
             val isMobileUi = searchViewModel.isMobileUi

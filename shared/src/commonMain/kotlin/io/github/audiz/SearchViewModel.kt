@@ -13,9 +13,15 @@ import io.github.audiz.wave.microai.ArtistVectorMap
 import io.github.audiz.wave.microai.DeadTrackIdsStore
 import io.github.audiz.wave.microai.MicroAiAssetLoader
 import io.github.audiz.wave.microai.MicroAiRanker
+import io.github.audiz.wave.microai.PersonalPackStore
 import io.github.audiz.wave.microai.SeedCatalog
 import io.github.audiz.wave.microai.TasteModelStore
 import io.github.audiz.wave.microai.WaveSwitchbackController
+import io.github.audiz.wave.remote.RecSysWaveClient
+import io.github.audiz.wave.remote.RemoteActivationResult
+import io.github.audiz.wave.remote.RemoteTasteArtist
+import io.github.audiz.wave.remote.RemoteWaveConnectionUiState
+import io.github.audiz.wave.remote.RemoteWaveCoordinator
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
 import io.github.audiz.models.toTrackInfo
@@ -1036,6 +1042,103 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getMusicStoragePath = { settingsManager.musicStoragePath },
     )
 
+    private val personalPackStore: PersonalPackStore = PersonalPackStore(
+        getMusicStoragePath = { settingsManager.musicStoragePath },
+    )
+
+    private val recSysWaveClient: RecSysWaveClient = RecSysWaveClient()
+
+    internal val remoteWaveCoordinator: RemoteWaveCoordinator = RemoteWaveCoordinator(
+        scope = viewModelScope,
+        client = recSysWaveClient,
+        personalPackStore = personalPackStore,
+        assetLoader = microAiAssetLoader,
+        onAssetsUpdated = { updated ->
+            artistVectorMap = updated.vectorMap
+            if (updated.seedCatalog != null) {
+                seedCatalog = updated.seedCatalog
+            }
+        },
+    )
+
+    val remoteWaveConnectionState: RemoteWaveConnectionUiState
+        get() = remoteWaveCoordinator.uiState
+
+    fun activateRemoteWaveTicket(
+        rawTicketOrUri: String,
+        onComplete: ((Boolean, String) -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            val res = remoteWaveCoordinator.activateWithTicket(rawTicketOrUri)
+            when (res) {
+                is RemoteActivationResult.Success -> {
+                    refreshRemoteWavePersonalPack(force = true)
+                    onComplete?.invoke(true, "Сервер рекомендаций подключён (устройств: ${res.devicesUsed}/${res.devicesLimit})")
+                }
+                is RemoteActivationResult.Failure -> {
+                    onComplete?.invoke(false, res.userMessage)
+                }
+            }
+        }
+    }
+
+    fun toggleRemoteWaveEnabled(enabled: Boolean) {
+        remoteWaveCoordinator.toggleEnabled(enabled)
+    }
+
+    fun toggleRemoteWaveFeedbackOptIn(optIn: Boolean) {
+        remoteWaveCoordinator.toggleFeedbackOptIn(optIn)
+    }
+
+    fun disconnectRemoteWave() {
+        remoteWaveCoordinator.disconnect()
+    }
+
+    fun refreshRemoteWavePersonalPack(force: Boolean = true) {
+        val map = artistVectorMap
+        val allowYm = settingsManager.currentAccessToken.isNotBlank()
+        val allowYt = settingsManager.isYouTubeEnabled
+        val allowedSources = buildList {
+            if (allowYm) add("yandex")
+            if (allowYt) add("youtube")
+        }
+        if (allowedSources.isEmpty()) return
+        val likes = playlistManager.likedTracksStore.allEntriesSortedNewestFirst()
+        val tasteCounts = LinkedHashMap<String, Float>()
+        for (entry in likes.take(500)) {
+            val name = entry.artist.substringBefore(",").trim()
+            if (name.isNotEmpty()) {
+                tasteCounts[name] = (tasteCounts[name] ?: 0f) + 1f
+            }
+        }
+        val tasteArtists = tasteCounts.entries
+            .sortedByDescending { it.value }
+            .take(RecSysWaveClient.MAX_TASTE_ARTISTS)
+            .map { (name, w) ->
+                val slot = map?.findSlotByName(name) ?: -1
+                val ymAid = if (slot >= 0 && map != null) {
+                    map.ymArtistId(slot).takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
+                } else {
+                    null
+                }
+                RemoteTasteArtist(artist = name, yandexArtistId = ymAid, weight = w.coerceIn(0.5f, 10f))
+            }
+        val hidden = playlistManager.hiddenRecommendationsStore.allHiddenArtists().map { it.name }
+        val allowedAiIds = aiFilterCoordinator.likedArtists.mapNotNull {
+            it.id.takeIf { id -> id > 0L && id <= Int.MAX_VALUE }?.toInt()
+        }
+        remoteWaveCoordinator.scheduleBackgroundMaintenance(
+            vectorMap = map,
+            tasteArtists = tasteArtists,
+            clusterAnchors = emptyList(),
+            dislikedArtists = hidden,
+            allowedSources = allowedSources,
+            aiFilterMode = aiFilterCoordinator.aiFilterMode,
+            allowedAiArtistIds = allowedAiIds,
+            forcePersonalPack = force,
+        )
+    }
+
     @Volatile
     private var artistVectorMap: ArtistVectorMap? = null
 
@@ -1091,6 +1194,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             getAiFilterMode = { aiFilterCoordinator.aiFilterMode },
             hasYandexAccessToken = { settingsManager.currentAccessToken.isNotBlank() },
             switchbackController = waveSwitchbackController,
+            remoteWaveCoordinator = remoteWaveCoordinator,
+            getAllowedAiArtistIds = {
+                aiFilterCoordinator.likedArtists.mapNotNull {
+                    it.id.takeIf { id -> id > 0L && id <= Int.MAX_VALUE }?.toInt()
+                }
+            },
         )
     }
 
@@ -1696,6 +1805,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         aiFilterCoordinator.loadBundledBlacklist()
         tasteModelStore.preload()
         deadTrackIdsStore.preload()
+        remoteWaveCoordinator.preloadPersonalPack()
+        waveManager.attachRemoteWaveCoordinator(remoteWaveCoordinator)
         waveManager.attachMicroAi(
             tasteModelStore = tasteModelStore,
             getArtistVectorMap = { artistVectorMap },

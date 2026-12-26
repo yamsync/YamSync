@@ -1,0 +1,569 @@
+package io.github.audiz.wave.remote
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import io.github.audiz.DispatcherIO
+import io.github.audiz.addons.AiFilterMode
+import io.github.audiz.currentTimeMillis
+import io.github.audiz.external.extractYouTubeVideoId
+import io.github.audiz.external.normalizeCanonicalTrackId
+import io.github.audiz.getDeviceName
+import io.github.audiz.getPlatform
+import io.github.audiz.models.FullAlbumInfo
+import io.github.audiz.models.FullArtistInfo
+import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.player.PlaybackEndReason
+import io.github.audiz.synchronized
+import io.github.audiz.util.AppLogger
+import io.github.audiz.wave.microai.ArtistVectorMap
+import io.github.audiz.wave.microai.LoadedMicroAiAssets
+import io.github.audiz.wave.microai.MicroAiAssetLoader
+import io.github.audiz.wave.microai.PersonalPack
+import io.github.audiz.wave.microai.PersonalPackStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.concurrent.Volatile
+
+internal data class RemoteSessionEventRecord(
+    val trackId: String,
+    val yandexTrackId: Long?,
+    val ytVideoId: String?,
+    val artist: String?,
+    val yandexArtistId: Int?,
+    val title: String?,
+    val endReason: String,
+    val isForeground: Boolean,
+    val actualListenedMs: Long,
+    val durationMs: Long,
+    val replays: Int,
+    val seekBack: Int,
+    val seekForward: Int,
+    val liked: Boolean,
+    val disliked: Boolean,
+    val notInMood: Boolean,
+    val manualPick: Boolean,
+    val phase: String?,
+    val recordedAtMs: Long,
+)
+
+internal class RemoteWaveCoordinator(
+    private val scope: CoroutineScope,
+    internal val client: RecSysWaveClient,
+    private val personalPackStore: PersonalPackStore,
+    private val assetLoader: MicroAiAssetLoader? = null,
+    private val onAssetsUpdated: ((LoadedMicroAiAssets) -> Unit)? = null,
+    private val nowMs: () -> Long = ::currentTimeMillis,
+    private val deviceNameProvider: () -> String = ::getDeviceName,
+    private val platformNameProvider: () -> String = { getPlatform().name },
+) {
+    private val lock = Any()
+    private val bgSyncMutex = Mutex()
+
+    @Volatile
+    private var loadedPersonalPack: PersonalPack? = null
+
+    private val recentRemoteTracks = LinkedHashMap<String, FullTrackInfo>()
+    private val trackVectorsById = LinkedHashMap<String, FloatArray>()
+    private val reasonByTrackId = LinkedHashMap<String, Pair<Int, String>>()
+    private val sessionEvents = ArrayDeque<RemoteSessionEventRecord>(MAX_SESSION_EVENTS + 4)
+
+    private data class FeedbackAcc(
+        var shown: Int = 0,
+        var positive: Int = 0,
+        var userSkip: Int = 0,
+    )
+
+    private val feedbackBuckets = LinkedHashMap<Pair<Int, String>, FeedbackAcc>()
+
+    var uiState by mutableStateOf(buildUiState())
+        private set
+
+    val isAvailableForRequests: Boolean
+        get() = client.isReadyForRequests()
+
+    fun currentPersonalPack(): PersonalPack? = loadedPersonalPack
+
+    fun recentTracksSnapshot(): List<FullTrackInfo> = synchronized(lock) {
+        recentRemoteTracks.values.toList().asReversed()
+    }
+
+    fun trackVectorFor(trackId: String): FloatArray? {
+        val norm = normalizeCanonicalTrackId(trackId)
+        if (norm.isBlank()) return null
+        val cached = synchronized(lock) { trackVectorsById[norm] }
+        if (cached != null) return cached
+        return loadedPersonalPack?.decodeTrackVectorById(norm)
+    }
+
+    fun preloadPersonalPack() {
+        scope.launch(DispatcherIO) {
+            val pack = personalPackStore.load()
+            if (pack != null) {
+                loadedPersonalPack = pack
+                refreshUiState()
+                AppLogger.i(TAG, "Загружен персональный кэш рекомендаций (треков=${pack.trackCount})")
+            }
+        }
+    }
+
+    fun resetSessionEvents() = synchronized(lock) {
+        sessionEvents.clear()
+    }
+
+    fun recordSessionEvent(
+        track: FullTrackInfo,
+        endReason: PlaybackEndReason,
+        isForeground: Boolean,
+        listenedMs: Long,
+        durationMs: Long,
+        replays: Int,
+        seekBack: Int,
+        seekForward: Int,
+        liked: Boolean,
+        disliked: Boolean = false,
+        notInMood: Boolean = false,
+        manualPick: Boolean = false,
+        phase: String? = null,
+    ) {
+        val now = nowMs()
+        val normId = normalizeCanonicalTrackId(track.id)
+        val ymId = parseYandexTrackId(track.id) ?: track.realId?.let(::parseYandexTrackId)
+        val ytId = extractYouTubeVideoId(track.id) ?: track.realId?.let(::extractYouTubeVideoId)
+        val primaryArtist = track.artists.firstOrNull()
+        val artistName = primaryArtist?.name?.trim()?.takeIf { it.isNotEmpty() }
+        val ymArtistId = primaryArtist?.id?.takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
+        val record = RemoteSessionEventRecord(
+            trackId = normId,
+            yandexTrackId = ymId,
+            ytVideoId = ytId,
+            artist = artistName,
+            yandexArtistId = ymArtistId,
+            title = track.title.trim().takeIf { it.isNotEmpty() },
+            endReason = if (notInMood) "USER_SKIP" else endReason.name,
+            isForeground = isForeground,
+            actualListenedMs = listenedMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+            replays = replays.coerceAtLeast(0),
+            seekBack = seekBack.coerceAtLeast(0),
+            seekForward = seekForward.coerceAtLeast(0),
+            liked = liked,
+            disliked = disliked,
+            notInMood = notInMood,
+            manualPick = manualPick,
+            phase = phase,
+            recordedAtMs = now,
+        )
+        synchronized(lock) {
+            if (sessionEvents.size >= MAX_SESSION_EVENTS) {
+                sessionEvents.removeFirst()
+            }
+            sessionEvents.addLast(record)
+
+            val meta = reasonByTrackId[normId]
+            if (meta != null && (endReason == PlaybackEndReason.NATURAL_END || endReason == PlaybackEndReason.USER_SKIP || notInMood)) {
+                val acc = feedbackBuckets.getOrPut(meta) { FeedbackAcc() }
+                val effectiveDur = durationMs.coerceAtLeast(0L)
+                val isPositive = liked || (endReason == PlaybackEndReason.NATURAL_END) ||
+                    (effectiveDur > 0L && listenedMs * 100L >= effectiveDur * 65L)
+                if (isPositive) {
+                    acc.positive++
+                } else if (endReason == PlaybackEndReason.USER_SKIP || notInMood) {
+                    acc.userSkip++
+                }
+            }
+        }
+    }
+
+    fun exportSessionEvents(now: Long = nowMs()): List<RemotePlaybackEvent> = synchronized(lock) {
+        sessionEvents.map { ev ->
+            RemotePlaybackEvent(
+                trackId = ev.trackId.takeIf { it.isNotBlank() },
+                yandexTrackId = ev.yandexTrackId,
+                ytVideoId = ev.ytVideoId,
+                artist = ev.artist,
+                yandexArtistId = ev.yandexArtistId,
+                title = ev.title,
+                endReason = ev.endReason,
+                isForeground = ev.isForeground,
+                actualListenedMs = ev.actualListenedMs,
+                durationMs = ev.durationMs,
+                replays = ev.replays,
+                seekBack = ev.seekBack,
+                seekForward = ev.seekForward,
+                liked = ev.liked,
+                disliked = ev.disliked,
+                notInMood = ev.notInMood,
+                manualPick = ev.manualPick,
+                phase = ev.phase,
+                tsAgoSec = ((now - ev.recordedAtMs).coerceAtLeast(0L) / 1_000L),
+            )
+        }
+    }
+
+    suspend fun activateWithTicket(rawInput: String): RemoteActivationResult {
+        uiState = uiState.copy(isActivating = true, errorMessage = null, statusMessage = null)
+        val result = client.activateWithTicket(
+            rawInput = rawInput,
+            deviceName = deviceNameProvider(),
+            platform = platformNameProvider(),
+        )
+        when (result) {
+            is RemoteActivationResult.Success -> {
+                uiState = buildUiState(
+                    statusMessage = "Подключено (устройств: ${result.devicesUsed}/${result.devicesLimit})",
+                )
+            }
+            is RemoteActivationResult.Failure -> {
+                uiState = buildUiState(errorMessage = result.userMessage)
+            }
+        }
+        return result
+    }
+
+    fun toggleEnabled(enabled: Boolean) {
+        client.setEnabled(enabled)
+        refreshUiState()
+    }
+
+    fun toggleFeedbackOptIn(optIn: Boolean) {
+        client.setFeedbackOptIn(optIn)
+        refreshUiState()
+    }
+
+    fun disconnect() {
+        client.disconnect()
+        resetSessionEvents()
+        uiState = buildUiState(statusMessage = "Сервер рекомендаций отключён")
+    }
+
+    suspend fun requestNextBatch(
+        request: RemoteNextRequest,
+        isBackgroundPrefetch: Boolean,
+        allowYandex: Boolean,
+        allowYouTube: Boolean,
+        preferYandex: Boolean,
+        isDeadTrackId: (String) -> Boolean,
+        clientBasisEpoch: Int?,
+        onUpdateAvailable: (() -> Unit)? = null,
+    ): Pair<List<FullTrackInfo>, RemoteNextResponse>? {
+        return when (val result = client.fetchNext(request, isBackgroundPrefetch)) {
+            is RemoteNextCallResult.Success -> {
+                val resp = result.response
+                val tracks = ArrayList<FullTrackInfo>(resp.tracks.size)
+                val sameEpoch = clientBasisEpoch != null && clientBasisEpoch == resp.serverBasisEpoch
+                for (dto in resp.tracks) {
+                    val playable = toPlayableTrack(
+                        dto = dto,
+                        allowYandex = allowYandex,
+                        allowYouTube = allowYouTube,
+                        preferYandex = preferYandex,
+                        isDeadTrackId = isDeadTrackId,
+                    ) ?: continue
+                    tracks.add(playable)
+                    val normId = normalizeCanonicalTrackId(playable.id)
+                    val decodedVec = if (sameEpoch) {
+                        RemoteBase64.decodeNormalizedTrackVector(dto.trackVecB64)
+                    } else {
+                        null
+                    }
+                    synchronized(lock) {
+                        recentRemoteTracks.remove(normId)
+                        recentRemoteTracks[normId] = playable
+                        while (recentRemoteTracks.size > MAX_RECENT_REMOTE_TRACKS) {
+                            val oldest = recentRemoteTracks.entries.firstOrNull()?.key ?: break
+                            recentRemoteTracks.remove(oldest)
+                        }
+                        if (decodedVec != null) {
+                            trackVectorsById.remove(normId)
+                            trackVectorsById[normId] = decodedVec
+                            while (trackVectorsById.size > MAX_TRACK_VECTOR_CACHE) {
+                                val oldest = trackVectorsById.entries.firstOrNull()?.key ?: break
+                                trackVectorsById.remove(oldest)
+                            }
+                        }
+                        val key = resp.modelVersion to dto.reasonCode
+                        reasonByTrackId[normId] = key
+                        while (reasonByTrackId.size > MAX_REASON_CACHE) {
+                            val oldest = reasonByTrackId.entries.firstOrNull()?.key ?: break
+                            reasonByTrackId.remove(oldest)
+                        }
+                        feedbackBuckets.getOrPut(key) { FeedbackAcc() }.shown++
+                    }
+                }
+                if (resp.updateAvailable) {
+                    onUpdateAvailable?.invoke()
+                }
+                tracks to resp
+            }
+            is RemoteNextCallResult.Fallback -> {
+                if (result.authInvalidated) {
+                    refreshUiState()
+                }
+                AppLogger.d(TAG, "Переход на локальный подбор рекомендаций (${result.reason})")
+                null
+            }
+        }
+    }
+
+    fun scheduleBackgroundMaintenance(
+        vectorMap: ArtistVectorMap?,
+        tasteArtists: List<RemoteTasteArtist>,
+        clusterAnchors: List<RemoteTasteArtist>,
+        dislikedArtists: List<String>,
+        allowedSources: List<String>,
+        aiFilterMode: AiFilterMode,
+        allowedAiArtistIds: List<Int>,
+        forceAssetUpdate: Boolean = false,
+        forcePersonalPack: Boolean = false,
+    ) {
+        if (!client.isConnectedAndEnabled()) return
+        scope.launch(DispatcherIO) {
+            runBackgroundMaintenance(
+                vectorMap = vectorMap,
+                tasteArtists = tasteArtists,
+                clusterAnchors = clusterAnchors,
+                dislikedArtists = dislikedArtists,
+                allowedSources = allowedSources,
+                aiFilterMode = aiFilterMode,
+                allowedAiArtistIds = allowedAiArtistIds,
+                forceAssetUpdate = forceAssetUpdate,
+                forcePersonalPack = forcePersonalPack,
+            )
+        }
+    }
+
+    internal suspend fun runBackgroundMaintenance(
+        vectorMap: ArtistVectorMap?,
+        tasteArtists: List<RemoteTasteArtist>,
+        clusterAnchors: List<RemoteTasteArtist>,
+        dislikedArtists: List<String>,
+        allowedSources: List<String>,
+        aiFilterMode: AiFilterMode,
+        allowedAiArtistIds: List<Int>,
+        forceAssetUpdate: Boolean = false,
+        forcePersonalPack: Boolean = false,
+    ): Boolean = bgSyncMutex.withLock {
+        if (!client.isConnectedAndEnabled()) return@withLock false
+        var activeMap = vectorMap
+
+        if (forceAssetUpdate && assetLoader != null) {
+            val updated = downloadAndInstallAssets()
+            if (updated != null) {
+                activeMap = updated.vectorMap
+            }
+        }
+
+        val now = nowMs()
+        val creds = client.snapshotCredentials()
+        val packNeedsSync = forcePersonalPack ||
+            loadedPersonalPack == null ||
+            (activeMap != null && loadedPersonalPack?.basisEpoch != activeMap.basisEpoch) ||
+            (now - creds.lastPersonalPackAtMs >= PERSONAL_PACK_REFRESH_INTERVAL_MS)
+
+        var syncedPack = false
+        if (packNeedsSync && activeMap != null && allowedSources.isNotEmpty()) {
+            uiState = uiState.copy(isSyncingPack = true, errorMessage = null)
+            try {
+                val aiPolicy = aiPolicyFor(aiFilterMode)
+                val req = RemotePersonalPackRequest(
+                    clientBasisEpoch = activeMap.basisEpoch,
+                    tasteArtists = tasteArtists.take(RecSysWaveClient.MAX_TASTE_ARTISTS),
+                    clusterAnchors = clusterAnchors.take(RecSysWaveClient.MAX_TASTE_ARTISTS),
+                    dislikedArtists = dislikedArtists.take(RecSysWaveClient.MAX_DISLIKED_ARTISTS),
+                    allowedSources = allowedSources,
+                    aiPolicy = aiPolicy,
+                    allowedAiArtistIds = allowedAiArtistIds.take(100),
+                    limit = DEFAULT_PERSONAL_PACK_LIMIT,
+                )
+                when (val packRes = client.fetchPersonalPack(req)) {
+                    is RemotePackCallResult.Success -> {
+                        val saved = personalPackStore.save(packRes.bytes)
+                        saved.onSuccess { parsed ->
+                            loadedPersonalPack = parsed
+                            client.recordPersonalPackSynced(now)
+                            syncedPack = true
+                            AppLogger.i(TAG, "Обновлён персональный кэш рекомендаций (треков=${parsed.trackCount})")
+                        }
+                    }
+                    is RemotePackCallResult.EpochMismatch -> {
+                        if (assetLoader != null) {
+                            val updated = downloadAndInstallAssets()
+                            if (updated != null && updated.vectorMap.basisEpoch == packRes.serverBasisEpoch) {
+                                val retryRes = client.fetchPersonalPack(
+                                    req.copy(clientBasisEpoch = updated.vectorMap.basisEpoch)
+                                )
+                                if (retryRes is RemotePackCallResult.Success) {
+                                    personalPackStore.save(retryRes.bytes).onSuccess { parsed ->
+                                        loadedPersonalPack = parsed
+                                        client.recordPersonalPackSynced(now)
+                                        syncedPack = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is RemotePackCallResult.Fallback -> {
+                        if (forcePersonalPack) {
+                            uiState = buildUiState(errorMessage = "Не удалось обновить персональный кэш")
+                        }
+                    }
+                }
+            } finally {
+                if (syncedPack) {
+                    uiState = buildUiState(
+                        statusMessage = if (forcePersonalPack) "Персональный кэш обновлён" else uiState.statusMessage,
+                    )
+                } else {
+                    uiState = uiState.copy(isSyncingPack = false)
+                }
+            }
+        }
+
+        if (creds.feedbackOptIn && now - creds.lastFeedbackAtMs >= FEEDBACK_INTERVAL_MS) {
+            flushDailyFeedback()
+        }
+        syncedPack
+    }
+
+    private suspend fun downloadAndInstallAssets(): LoadedMicroAiAssets? {
+        val loader = assetLoader ?: return null
+        val downloaded = client.fetchAssetUpdates() ?: return null
+        val installed = loader.installOtaBundle(
+            vectorsBytes = downloaded.vectorsBytes,
+            expectedVectorsSha256 = downloaded.vectorsSha256,
+            catalogBytes = downloaded.catalogBytes,
+            expectedCatalogSha256 = downloaded.catalogSha256,
+        ).getOrNull() ?: return null
+        onAssetsUpdated?.invoke(installed)
+        AppLogger.i(TAG, "Обновлены локальные данные рекомендаций (артистов=${installed.vectorMap.artistCount})")
+        return installed
+    }
+
+    private suspend fun flushDailyFeedback() {
+        val payload = synchronized(lock) {
+            if (feedbackBuckets.isEmpty()) return@synchronized null
+            val byModel = feedbackBuckets.entries.groupBy { it.key.first }
+            val latestModel = byModel.keys.maxOrNull() ?: return@synchronized null
+            val stats = byModel[latestModel].orEmpty()
+                .filter { it.value.shown > 0 }
+                .map { (key, acc) ->
+                    RemoteFeedbackReasonStat(
+                        reasonCode = key.second,
+                        shown = acc.shown,
+                        positive = acc.positive,
+                        userSkip = acc.userSkip,
+                    )
+                }
+            if (stats.isEmpty()) null else RemoteFeedbackRequest(modelVersion = latestModel, statsByReason = stats)
+        } ?: return
+        if (client.sendDailyFeedback(payload)) {
+            synchronized(lock) { feedbackBuckets.clear() }
+        }
+    }
+
+    private fun refreshUiState() {
+        uiState = buildUiState()
+    }
+
+    private fun buildUiState(
+        statusMessage: String? = null,
+        errorMessage: String? = null,
+    ): RemoteWaveConnectionUiState {
+        val creds = client.snapshotCredentials()
+        return RemoteWaveConnectionUiState(
+            isConnected = creds.isConnected,
+            isEnabled = creds.enabled,
+            isActivating = false,
+            isSyncingPack = false,
+            authNeedsReconnect = creds.isConnected && creds.authInvalidated,
+            devicesUsed = creds.devicesUsed,
+            devicesLimit = creds.devicesLimit,
+            personalPackTracks = loadedPersonalPack?.trackCount ?: 0,
+            lastPackSyncAtMs = creds.lastPersonalPackAtMs,
+            feedbackOptIn = creds.feedbackOptIn,
+            statusMessage = statusMessage,
+            errorMessage = errorMessage,
+        )
+    }
+
+    companion object {
+        private const val TAG = "RemoteWaveCoordinator"
+        private const val MAX_SESSION_EVENTS = 30
+        private const val MAX_RECENT_REMOTE_TRACKS = 2_500
+        private const val MAX_TRACK_VECTOR_CACHE = 512
+        private const val MAX_REASON_CACHE = 512
+        private const val DEFAULT_PERSONAL_PACK_LIMIT = 4_000
+        private const val PERSONAL_PACK_REFRESH_INTERVAL_MS = 12L * 60 * 60 * 1_000L
+        private const val FEEDBACK_INTERVAL_MS = 24L * 60 * 60 * 1_000L
+
+        internal fun aiPolicyFor(mode: AiFilterMode): String = when (mode) {
+            AiFilterMode.SKIP_IN_WAVE -> "exclude"
+            AiFilterMode.LABELS -> "allow_suspect"
+            AiFilterMode.OFF -> "allow_all"
+        }
+
+        internal fun parseYandexTrackId(trackId: String): Long? {
+            val clean = trackId.removePrefix("local:").substringBefore(":").trim()
+            if (clean.isEmpty() || !clean.all { it.isDigit() }) return null
+            return clean.toLongOrNull()?.takeIf { it > 0L }
+        }
+
+        internal fun toPlayableTrack(
+            dto: RemoteTrackDto,
+            allowYandex: Boolean,
+            allowYouTube: Boolean,
+            preferYandex: Boolean,
+            isDeadTrackId: (String) -> Boolean,
+        ): FullTrackInfo? {
+            if (!allowYandex && !allowYouTube) return null
+            val ymStr = if (allowYandex && (dto.yandexTrackId ?: 0L) > 0L) dto.yandexTrackId.toString() else null
+            val ytStr = if (allowYouTube && !dto.ytVideoId.isNullOrBlank()) "yt:${dto.ytVideoId.trim()}" else null
+            val ymUsable = ymStr != null && !isDeadTrackId(ymStr)
+            val ytUsable = ytStr != null && !isDeadTrackId(ytStr)
+            val primaryId: String
+            val backupId: String?
+            when {
+                preferYandex && ymUsable -> {
+                    primaryId = ymStr!!
+                    backupId = if (ytUsable) ytStr else null
+                }
+                ytUsable -> {
+                    primaryId = ytStr!!
+                    backupId = if (ymUsable) ymStr else null
+                }
+                ymUsable -> {
+                    primaryId = ymStr!!
+                    backupId = null
+                }
+                else -> return null
+            }
+            val artistName = dto.artist.trim().ifEmpty { "Unknown Artist" }
+            val title = dto.title.trim().ifEmpty { return null }
+            val albums = if ((dto.yandexAlbumId ?: 0L) > 0L || dto.year > 0 || dto.genre.isNotBlank()) {
+                listOf(
+                    FullAlbumInfo(
+                        id = dto.yandexAlbumId ?: 0L,
+                        title = "",
+                        year = dto.year.takeIf { it > 1900 },
+                        genre = dto.genre.takeIf { it.isNotBlank() },
+                    )
+                )
+            } else {
+                emptyList()
+            }
+            return FullTrackInfo(
+                id = primaryId,
+                realId = backupId,
+                title = title,
+                artists = listOf(FullArtistInfo(id = dto.yandexArtistId ?: 0L, name = artistName)),
+                albums = albums,
+                durationMs = dto.durationMs.coerceAtLeast(0L),
+                available = true,
+            )
+        }
+    }
+}

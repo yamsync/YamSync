@@ -143,6 +143,7 @@ internal fun AppDialogsHost(
             aiTokenUsageStats = aiTokenUsage,
             testingAiProviderId = searchViewModel.testingAiProviderId,
             aiProviderTestResults = searchViewModel.aiProviderTestResults,
+            remoteWaveState = searchViewModel.remoteWaveConnectionState,
         ),
         actions = SettingsActions(
             onClose = {
@@ -213,6 +214,11 @@ internal fun AppDialogsHost(
             onToggleAiProviderEnabled = searchViewModel::toggleAiProviderEnabled,
             onMoveAiProvider = searchViewModel::moveAiProvider,
             onTestAiProvider = searchViewModel::testAiProviderConnection,
+            onActivateRemoteWaveTicket = { ticket -> searchViewModel.activateRemoteWaveTicket(ticket) },
+            onToggleRemoteWaveEnabled = searchViewModel::toggleRemoteWaveEnabled,
+            onToggleRemoteWaveFeedbackOptIn = searchViewModel::toggleRemoteWaveFeedbackOptIn,
+            onRefreshRemoteWavePack = { searchViewModel.refreshRemoteWavePersonalPack(force = true) },
+            onDisconnectRemoteWave = searchViewModel::disconnectRemoteWave,
         )
     )
 

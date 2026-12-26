@@ -59,4 +59,15 @@ class DeepLinkHandlerTest {
         assertEquals(pairUri, DeepLinkHandler.consumeYamSyncUri())
         assertNull(DeepLinkHandler.pendingYamSyncUri.value)
     }
+
+    @Test
+    fun testConsumeRecSysActivationUri() {
+        val recUri = "yamsync://recsys?t=eyJlIjoiaHR0cHM6Ly9lZGdlLmV4YW1wbGUuY29tIiwiYyI6Im90cF8xMjM0In0"
+        DeepLinkHandler.handleUrl(recUri)
+        assertEquals(recUri, DeepLinkHandler.pendingRecSysUri.value)
+        assertNull(DeepLinkHandler.pendingTrackId.value)
+        assertNull(DeepLinkHandler.pendingYamSyncUri.value)
+        assertEquals(recUri, DeepLinkHandler.consumeRecSysUri())
+        assertNull(DeepLinkHandler.pendingRecSysUri.value)
+    }
 }
