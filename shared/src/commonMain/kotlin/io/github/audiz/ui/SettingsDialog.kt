@@ -404,7 +404,8 @@ private enum class SettingsSection(
             "Граф: ${s.graphArtistCount} артистов · дослушиваний: ${s.totalCompletedPlays}"
         } ?: "Граф вкуса, топ артистов и экспорт"
         Addons -> "Фильтр ИИ-музыки · ${state.aiFilterMode.title}"
-        Account, Diagnostics, Support -> null
+        Support -> "GitHub и донаты"
+        Account, Diagnostics -> null
     }
 }
 

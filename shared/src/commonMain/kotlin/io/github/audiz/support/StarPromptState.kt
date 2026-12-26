@@ -3,6 +3,7 @@ package io.github.audiz.support
 import kotlinx.serialization.Serializable
 
 const val PROJECT_GITHUB_URL = "https://github.com/yamsync/YamSync"
+const val PROJECT_DONATE_URL = "https://pay.cloudtips.ru/p/7ae78aef"
 
 @Serializable
 internal data class StarPromptState(

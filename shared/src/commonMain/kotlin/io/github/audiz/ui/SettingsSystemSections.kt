@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Check
@@ -39,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -904,90 +906,139 @@ internal fun StorageSettings(state: SettingsState, actions: SettingsActions) {
 
 @Composable
 internal fun SupportSettings(actions: SettingsActions) {
-    val uriHandler = LocalUriHandler.current
-    val clipboardManager = LocalClipboardManager.current
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = "Поддержать проект",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = "Звезда на GitHub помогает развитию YamSync",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        var copiedLink by remember { mutableStateOf(false) }
-        var projectOpenFailed by remember { mutableStateOf(false) }
-        if (projectOpenFailed) {
-            Text("Не удалось открыть браузер. Попробуйте ещё раз.", style = MaterialTheme.typography.bodySmall)
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "Поддержать проект",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "Звезда на GitHub помогает развитию YamSync",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SupportLinkRow(
+                label = "Поставить звезду",
+                url = io.github.audiz.support.PROJECT_GITHUB_URL,
+                icon = Icons.Filled.StarBorder,
+                iconTint = Color(0xFFFF922B),
+                onOpened = actions.onProjectOpened,
+            )
         }
 
-        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = {
-                        try {
-                            uriHandler.openUri(io.github.audiz.support.PROJECT_GITHUB_URL)
-                            projectOpenFailed = false
-                            actions.onProjectOpened()
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            projectOpenFailed = true
-                        }
-                    },
-                    modifier = Modifier.weight(1f).height(40.dp).pointerHoverIcon(PointerIcon.Hand),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.StarBorder,
-                        contentDescription = null,
-                        tint = Color(0xFFFF922B),
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Поставить звезду",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                OutlinedIconButton(
-                    onClick = {
-                        clipboardManager.setText(AnnotatedString(io.github.audiz.support.PROJECT_GITHUB_URL))
-                        copiedLink = true
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.size(40.dp).pointerHoverIcon(PointerIcon.Hand)
-                ) {
-                    Icon(
-                        imageVector = if (copiedLink) Icons.Filled.Check else Icons.Filled.ContentCopy,
-                        contentDescription = "Скопировать ссылку",
-                        tint = if (copiedLink) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "Донаты",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "Для тех, кто хочет поддержать проект. При переходе по ссылке откроется страница оплаты (pay.cloudtips.ru).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SupportLinkRow(
+                label = "Поддержать донатом",
+                url = io.github.audiz.support.PROJECT_DONATE_URL,
+                icon = Icons.Filled.Favorite,
+                iconTint = Color(0xFFE64980),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SupportLinkRow(
+    label: String,
+    url: String,
+    icon: ImageVector,
+    iconTint: Color,
+    onOpened: () -> Unit = {},
+) {
+    val uriHandler = LocalUriHandler.current
+    val clipboardManager = LocalClipboardManager.current
+    var copiedLink by remember(url) { mutableStateOf(false) }
+    var openFailed by remember(url) { mutableStateOf(false) }
+
+    if (openFailed) {
+        Text(
+            text = "Не удалось открыть браузер. Попробуйте ещё раз.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+    }
+
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = {
+                    try {
+                        uriHandler.openUri(url)
+                        openFailed = false
+                        onOpened()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        openFailed = true
+                    }
+                },
+                modifier = Modifier.weight(1f).height(40.dp).pointerHoverIcon(PointerIcon.Hand),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = label,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+
+            OutlinedIconButton(
+                onClick = {
+                    clipboardManager.setText(AnnotatedString(url))
+                    copiedLink = true
+                },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.size(40.dp).pointerHoverIcon(PointerIcon.Hand),
+            ) {
+                Icon(
+                    imageVector = if (copiedLink) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                    contentDescription = "Скопировать ссылку",
+                    tint = if (copiedLink) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
