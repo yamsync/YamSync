@@ -292,7 +292,7 @@ private fun PlaylistTrackThumbnail(
     isInPlaylist: Boolean = false,
 ) {
     val thumbnailSize = if (with(LocalDensity.current) { displaySize.roundToPx() } <= 120) 120 else 200
-    val coverUri = track.coverUri?.takeIf { it.isNotBlank() }
+    val coverUri = track.coverUri?.takeIf { it.isNotBlank() && CoverImageLoader.isCoverUriAllowed(it) }
         ?: track.realId?.takeIf(::isLocalTrackId)
         ?: track.id.takeIf(::isLocalTrackId)
     var bitmap by remember(coverUri, thumbnailSize) {

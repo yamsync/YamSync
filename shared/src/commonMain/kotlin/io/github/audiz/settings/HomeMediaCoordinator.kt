@@ -2,8 +2,13 @@ package io.github.audiz.settings
 
 import io.github.audiz.DispatcherIO
 import io.github.audiz.api.MusicRepository
+import io.github.audiz.external.isExternalTrackId
+import io.github.audiz.external.isSoundCloudMediaUrl
+import io.github.audiz.external.isYouTubeMediaUrl
 import io.github.audiz.loadPlaylistTracksCache
+import io.github.audiz.localFileExists
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.models.isLocalTrackId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -47,15 +52,33 @@ class HomeMediaCoordinator(
         }
     }
 
+    private fun isCoverUriAllowed(uri: String): Boolean {
+        val trimmed = uri.trim()
+        if (trimmed.isEmpty()) return false
+        if (isLocalTrackId(trimmed)) return true
+        if (isYouTubeMediaUrl(trimmed) && !settingsManager.isYouTubeEnabled) return false
+        if (isSoundCloudMediaUrl(trimmed) && !settingsManager.isSoundCloudEnabled) return false
+        return true
+    }
+
+    private fun preferredTrackCoverUri(track: FullTrackInfo): String? {
+        val remote = track.coverUri?.takeIf { it.isNotBlank() && isCoverUriAllowed(it) }
+        if (remote != null) return remote
+        val localRaw = track.realId?.takeIf(::isLocalTrackId) ?: track.id.takeIf(::isLocalTrackId) ?: return null
+        val filePath = localRaw.removePrefix("local:")
+        if (!localRaw.startsWith("file:") && !localFileExists(filePath)) return null
+        return if (localRaw.startsWith("local:") || localRaw.startsWith("file:")) localRaw else "local:$filePath"
+    }
+
     suspend fun resolveCurrentLikesCoverUri(): String? {
         val storagePath = settingsManager.musicStoragePath
-        val activeLikedCover = getPlayerCoverUri()?.takeIf { it.isNotBlank() && isCurrentTrackLiked() }
+        val activeLikedCover = getPlayerCoverUri()?.takeIf { it.isNotBlank() && isCurrentTrackLiked() && isCoverUriAllowed(it) }
         val accessToken = getAccessToken()
-        val firstLikedId = getFirstLikedTrackId()?.takeIf { it.isNotBlank() }
+        val firstLikedId = getFirstLikedTrackId()?.takeIf { it.isNotBlank() && !isExternalTrackId(it) }
         return withContext(DispatcherIO) {
             val cached = try {
                 loadPlaylistTracksCache(storagePath, "likes")
-                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+                    .firstNotNullOfOrNull(::preferredTrackCoverUri)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -67,7 +90,7 @@ class HomeMediaCoordinator(
             if (firstLikedId != null) {
                 try {
                     repository.getTracksDetails(listOf(firstLikedId)).result
-                        .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+                        .firstNotNullOfOrNull(::preferredTrackCoverUri)
                         ?.let { return@withContext it }
                 } catch (e: CancellationException) {
                     throw e
@@ -76,7 +99,7 @@ class HomeMediaCoordinator(
             try {
                 val uuid = repository.getLikesPlaylistUuid()
                 repository.getPlaylistWithTracksByUuid(uuid).second
-                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+                    .firstNotNullOfOrNull(::preferredTrackCoverUri)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -91,7 +114,7 @@ class HomeMediaCoordinator(
         return withContext(DispatcherIO) {
             try {
                 loadPlaylistTracksCache(storagePath, "history")
-                    .firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) }
+                    .firstNotNullOfOrNull(::preferredTrackCoverUri)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -101,11 +124,11 @@ class HomeMediaCoordinator(
     }
 
     private suspend fun resolveCurrentHistoryCoverUri(): String? {
-        getLatestHistoryCoverUri()?.takeIf(String::isNotBlank)?.let { return it }
+        getLatestHistoryCoverUri()?.takeIf { it.isNotBlank() && isCoverUriAllowed(it) }?.let { return it }
         resolveCachedHistoryCoverUri()?.let { return it }
         if (getAccessToken().isBlank()) return null
         return try {
-            repository.getLatestHistoryCoverUri()?.takeIf(String::isNotBlank)
+            repository.getLatestHistoryCoverUri()?.takeIf { it.isNotBlank() && isCoverUriAllowed(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

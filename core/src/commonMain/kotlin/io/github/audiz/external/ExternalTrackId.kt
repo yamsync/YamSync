@@ -73,7 +73,7 @@ fun makeYouTubeBrowseId(browseId: String): String = "$YOUTUBE_BROWSE_PREFIX$brow
 
 fun makeSoundCloudTrackId(id: String): String = "$SOUNDCLOUD_TRACK_PREFIX$id"
 
-fun isExternalMediaUrl(url: String): Boolean {
+fun isYouTubeMediaUrl(url: String): Boolean {
     val lower = url.lowercase()
     return "googlevideo.com" in lower ||
         "youtube.com" in lower ||
@@ -81,8 +81,15 @@ fun isExternalMediaUrl(url: String): Boolean {
         "ytimg.com" in lower ||
         "googleusercontent.com" in lower ||
         "ggpht.com" in lower ||
-        "soundcloud.com" in lower ||
-        "sndcdn.com" in lower ||
-        lower.startsWith("sc-hls:") ||
         lower.startsWith("yt-hls:")
 }
+
+fun isSoundCloudMediaUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    return "soundcloud.com" in lower ||
+        "sndcdn.com" in lower ||
+        lower.startsWith("sc-hls:")
+}
+
+fun isExternalMediaUrl(url: String): Boolean =
+    isYouTubeMediaUrl(url) || isSoundCloudMediaUrl(url)

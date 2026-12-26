@@ -41,6 +41,13 @@ class MusicRepository(
         youTubeMusicClient.onProxyChanged()
     }
 
+    fun updateExternalSources(youtubeEnabled: Boolean, soundCloudEnabled: Boolean) {
+        mediaStreamClient.updateExternalSources(youtubeEnabled, soundCloudEnabled)
+    }
+
+    fun isImageUrlAllowed(url: String): Boolean =
+        mediaStreamClient.isImageUrlAllowed(url)
+
     fun resetExternalSession() {
         externalHttpClientHolder.resetClient()
         youTubeMusicClient.onProxyChanged()

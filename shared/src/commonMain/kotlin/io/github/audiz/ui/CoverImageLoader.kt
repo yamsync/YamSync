@@ -11,6 +11,7 @@ import io.github.audiz.DispatcherIO
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.getLocalCoverArtUrl
 import io.github.audiz.loadLocalCoverBytes
+import io.github.audiz.models.isLocalTrackId
 import io.github.audiz.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -63,7 +64,14 @@ object CoverImageLoader {
     }
 
     private fun isLocal(uri: String): Boolean =
-        uri.startsWith("local:") || uri.startsWith("file:") || uri.startsWith("/")
+        isLocalTrackId(uri)
+
+    fun isCoverUriAllowed(coverUri: String?): Boolean {
+        val trimmed = coverUri?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (isLocal(trimmed)) return true
+        val key = formatCoverUrl(trimmed) ?: return false
+        return repository?.isImageUrlAllowed(key) ?: true
+    }
 
     /** Ключ кэша без обращения к диску: локальная обложка — по исходному пути, сетевая — по URL размера. */
     private fun cacheKey(coverUri: String?, size: Int): String? {
@@ -87,17 +95,20 @@ object CoverImageLoader {
     suspend fun loadCover(coverUri: String?, size: Int = 400): ImageBitmap? =
         loadCover(coverUri, size, includeInPrefetch = true)
 
-    internal suspend fun loadTrackThumbnail(coverUri: String, size: Int): ImageBitmap? =
-        thumbnailSlots.withPermit {
+    internal suspend fun loadTrackThumbnail(coverUri: String, size: Int): ImageBitmap? {
+        if (!isCoverUriAllowed(coverUri)) return null
+        return thumbnailSlots.withPermit {
             // A request already started in loaderScope keeps its slot until it finishes.
             withContext(NonCancellable) {
                 loadCover(coverUri, size, includeInPrefetch = false)
             }
         }
+    }
 
     private suspend fun loadCover(coverUri: String?, size: Int, includeInPrefetch: Boolean): ImageBitmap? {
         val key = cacheKey(coverUri, size) ?: return null
         val trimmed = coverUri!!.trim()
+        if (!isLocal(trimmed) && repository?.isImageUrlAllowed(key) == false) return null
         val request = synchronized(cacheLock) {
             if (includeInPrefetch) requestedSizes.add(size)
             val cached = memoryCache.remove(key)
@@ -116,10 +127,11 @@ object CoverImageLoader {
     /** Заранее загрузить обложку (например, следующего трека) во всех размерах, которые сейчас показывает UI. */
     fun prefetch(coverUri: String?) {
         if (coverUri.isNullOrBlank()) return
+        val trimmed = coverUri.trim()
+        if (!isLocal(trimmed) && !isCoverUriAllowed(trimmed)) return
         val sizes = synchronized(cacheLock) { requestedSizes.toList() }
         for (size in sizes) {
-            val key = cacheKey(coverUri, size) ?: continue
-            val trimmed = coverUri.trim()
+            val key = cacheKey(trimmed, size) ?: continue
             synchronized(cacheLock) {
                 if (memoryCache.containsKey(key) || inFlight.containsKey(key)) return@synchronized
                 val deferred = loaderScope.async { fetchAndDecode(key, trimmed) }

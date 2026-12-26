@@ -1274,6 +1274,9 @@ class PlaybackManager(
                             } catch (_: Exception) {}
                         }
                     }
+                    if (coverUri.isNullOrBlank() || !repository.isImageUrlAllowed(coverUri!!)) {
+                        coverUri = "local:$existingFilePath"
+                    }
                     isPlaying = true
                     isPaused = false
                     releasePlaybackWakeLock()
@@ -1558,6 +1561,9 @@ class PlaybackManager(
                     startPlayerWithNormalization(targetTrackId, 0L) {
                         playerStarted = true
                         audioPlayer.playFromFile(existingFilePath)
+                    }
+                    if (coverUri.isNullOrBlank() || !repository.isImageUrlAllowed(coverUri!!)) {
+                        coverUri = "local:$existingFilePath"
                     }
                     isPlaying = true
                     isPaused = false

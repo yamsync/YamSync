@@ -459,6 +459,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             if (searchCoordinator.searchSource == io.github.audiz.search.SearchSource.YOUTUBE) {
                 searchCoordinator.selectSearchSource(io.github.audiz.search.SearchSource.YANDEX)
             }
+            if (latestHistoryCoverUri?.let { !repository.isImageUrlAllowed(it) } == true) {
+                latestHistoryCoverUri = null
+                refreshLatestHistoryCover()
+            }
             refreshHomeFreshTracks()
         } else {
             waveManager.onNetworkOrProxyChanged()
@@ -469,8 +473,14 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun setSoundCloudEnabled(enabled: Boolean) {
         if (settingsManager.isSoundCloudEnabled == enabled) return
         settingsManager.toggleSoundCloudEnabled(enabled)
-        if (!enabled && searchCoordinator.searchSource == io.github.audiz.search.SearchSource.SOUNDCLOUD) {
-            searchCoordinator.selectSearchSource(io.github.audiz.search.SearchSource.YANDEX)
+        if (!enabled) {
+            if (searchCoordinator.searchSource == io.github.audiz.search.SearchSource.SOUNDCLOUD) {
+                searchCoordinator.selectSearchSource(io.github.audiz.search.SearchSource.YANDEX)
+            }
+            if (latestHistoryCoverUri?.let { !repository.isImageUrlAllowed(it) } == true) {
+                latestHistoryCoverUri = null
+                refreshLatestHistoryCover()
+            }
         }
     }
 
@@ -1454,7 +1464,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                     }
                 }
             }
-            recentPlaybackHistory.latestCoverUri(onlyMeaningfulListens = true)?.let {
+            recentPlaybackHistory.latestCoverUri(
+                onlyMeaningfulListens = true,
+                isCoverAllowed = repository::isImageUrlAllowed,
+            )?.let {
                 latestHistoryCoverUri = it
             }
         },
@@ -2367,7 +2380,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun refreshLatestHistoryCover() {
         launchSafe {
             recentPlaybackHistory.awaitLoaded()
-            val localCover = recentPlaybackHistory.latestCoverUri(onlyMeaningfulListens = true)
+            val localCover = recentPlaybackHistory.latestCoverUri(
+                onlyMeaningfulListens = true,
+                isCoverAllowed = repository::isImageUrlAllowed,
+            )
             if (!localCover.isNullOrBlank()) {
                 latestHistoryCoverUri = localCover
             }

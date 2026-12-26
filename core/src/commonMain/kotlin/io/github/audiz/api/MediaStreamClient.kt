@@ -5,12 +5,15 @@ import io.github.audiz.core.parseTrackDownloadInfo
 import io.github.audiz.external.extractSoundCloudTrackId
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.isExternalMediaUrl
+import io.github.audiz.external.isSoundCloudMediaUrl
+import io.github.audiz.external.isYouTubeMediaUrl
 import io.github.audiz.external.soundcloud.SoundCloudClient
 import io.github.audiz.external.youtube.YouTubeMusicClient
 import io.github.audiz.models.BatchDownloadResponse
 import io.github.audiz.models.BatchTrackDownloadInfo
 import io.github.audiz.models.DownloadedTrackAudio
 import io.github.audiz.models.TrackStreamMeta
+import io.github.audiz.models.isLocalTrackId
 import io.ktor.client.*
 import io.ktor.client.call.*
 import io.ktor.client.plugins.*
@@ -29,6 +32,26 @@ class MediaStreamClient(
     private val soundCloudClient: SoundCloudClient = SoundCloudClient(getExternalClient),
 ) {
     private val client get() = context.client
+
+    @kotlin.concurrent.Volatile
+    private var youtubeMediaEnabled: Boolean = true
+
+    @kotlin.concurrent.Volatile
+    private var soundCloudMediaEnabled: Boolean = true
+
+    fun updateExternalSources(youtubeEnabled: Boolean, soundCloudEnabled: Boolean) {
+        youtubeMediaEnabled = youtubeEnabled
+        soundCloudMediaEnabled = soundCloudEnabled
+    }
+
+    fun isImageUrlAllowed(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+        if (isLocalTrackId(trimmed)) return true
+        if (isYouTubeMediaUrl(trimmed) && !youtubeMediaEnabled) return false
+        if (isSoundCloudMediaUrl(trimmed) && !soundCloudMediaEnabled) return false
+        return true
+    }
 
     private fun HttpRequestBuilder.applyAuthHeaders() {
         with(context) { applyAuthHeaders() }
@@ -286,8 +309,9 @@ class MediaStreamClient(
     }
 
     suspend fun fetchImageBytes(url: String): ByteArray? {
+        val cleanUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) "https://$url" else url
+        if (!isImageUrlAllowed(cleanUrl)) return null
         return try {
-            val cleanUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) "https://$url" else url
             val external = isExternalMediaUrl(cleanUrl)
             val httpClient = if (external) getExternalClient() else client
             httpClient.get(cleanUrl) {

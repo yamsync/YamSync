@@ -237,17 +237,20 @@ internal class RecentPlaybackHistory(
         false
     }
 
-    fun latestCoverUri(onlyMeaningfulListens: Boolean = false): String? = synchronized(lock) {
+    fun latestCoverUri(
+        onlyMeaningfulListens: Boolean = false,
+        isCoverAllowed: (String) -> Boolean = { true },
+    ): String? = synchronized(lock) {
         if (onlyMeaningfulListens) {
             for (i in plays.lastIndex downTo 0) {
                 val entry = plays[i]
                 if (!entry.isMeaningfulListen()) continue
-                val uri = entry.coverUri?.takeIf { it.isNotBlank() }
+                val uri = entry.coverUri?.takeIf { it.isNotBlank() && isCoverAllowed(it) }
                 if (uri != null) return@synchronized uri
             }
         }
         for (i in plays.lastIndex downTo 0) {
-            val uri = plays[i].coverUri?.takeIf { it.isNotBlank() }
+            val uri = plays[i].coverUri?.takeIf { it.isNotBlank() && isCoverAllowed(it) }
             if (uri != null) return@synchronized uri
         }
         null

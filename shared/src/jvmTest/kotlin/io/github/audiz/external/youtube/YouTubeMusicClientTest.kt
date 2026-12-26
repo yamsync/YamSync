@@ -1,14 +1,21 @@
 package io.github.audiz.external.youtube
 
+import io.github.audiz.api.ApiSessionContext
+import io.github.audiz.api.MediaStreamClient
+import io.github.audiz.api.MusicRepository
 import io.github.audiz.external.extractYouTubeArtistId
 import io.github.audiz.external.extractYouTubeBrowseId
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.isExternalMediaUrl
+import io.github.audiz.external.isSoundCloudMediaUrl
 import io.github.audiz.external.isYouTubeAlbumBrowseId
 import io.github.audiz.external.isYouTubeArtistId
 import io.github.audiz.external.isYouTubeBrowseId
+import io.github.audiz.external.isYouTubeMediaUrl
 import io.github.audiz.external.isYouTubeTrackId
+import io.github.audiz.ui.CoverImageLoader
 import io.ktor.client.*
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -595,5 +602,54 @@ class YouTubeMusicClientTest {
         assertEquals("Homo quidam", track.title)
         assertEquals("Schola Gregoriana Mediolanensis", track.artists.first().name)
         assertEquals(206_000L, track.durationMs)
+    }
+
+    @Test
+    fun disabledExternalSourcesSkipYouTubeAndSoundCloudImageRequests() = runBlocking {
+        val ytImg = "https://i.ytimg.com/vi/u4HQevc9JE0/hq720.jpg"
+        val ytAvatar = "https://yt3.googleusercontent.com/abc=w600-h600-l90-rj"
+        val scImg = "https://i1.sndcdn.com/artworks-1-t500x500.jpg"
+        val ymImg = "https://avatars.yandex.net/get-music-content/1/2/400x400"
+        val localTrack = "local:/home/user/Music/YouTube/Cannons/Cannons — Fire for You.m4a"
+
+        assertTrue(isYouTubeMediaUrl(ytImg))
+        assertTrue(isYouTubeMediaUrl(ytAvatar))
+        assertFalse(isYouTubeMediaUrl(scImg))
+        assertTrue(isSoundCloudMediaUrl(scImg))
+        assertFalse(isSoundCloudMediaUrl(ytImg))
+
+        val streamClient = MediaStreamClient(
+            context = ApiSessionContext(),
+            getExternalClient = { error("External HTTP client must not be used when source is disabled") },
+        )
+        streamClient.updateExternalSources(youtubeEnabled = false, soundCloudEnabled = false)
+
+        assertFalse(streamClient.isImageUrlAllowed(ytImg))
+        assertFalse(streamClient.isImageUrlAllowed(ytAvatar))
+        assertFalse(streamClient.isImageUrlAllowed(scImg))
+        assertTrue(streamClient.isImageUrlAllowed(ymImg))
+        assertTrue(streamClient.isImageUrlAllowed(localTrack))
+
+        assertNull(streamClient.fetchImageBytes(ytImg))
+        assertNull(streamClient.fetchImageBytes(ytAvatar))
+        assertNull(streamClient.fetchImageBytes(scImg))
+
+        val prevRepo = CoverImageLoader.repository
+        try {
+            val repo = MusicRepository(mediaStreamClient = streamClient)
+            CoverImageLoader.repository = repo
+            assertFalse(CoverImageLoader.isCoverUriAllowed(ytImg))
+            assertFalse(CoverImageLoader.isCoverUriAllowed(scImg))
+            assertTrue(CoverImageLoader.isCoverUriAllowed(ymImg))
+            assertTrue(CoverImageLoader.isCoverUriAllowed(localTrack))
+            assertNull(CoverImageLoader.loadCover(ytImg, size = 400))
+            assertNull(CoverImageLoader.loadTrackThumbnail(ytAvatar, size = 200))
+
+            repo.updateExternalSources(youtubeEnabled = true, soundCloudEnabled = false)
+            assertTrue(CoverImageLoader.isCoverUriAllowed(ytImg))
+            assertFalse(CoverImageLoader.isCoverUriAllowed(scImg))
+        } finally {
+            CoverImageLoader.repository = prevRepo
+        }
     }
 }

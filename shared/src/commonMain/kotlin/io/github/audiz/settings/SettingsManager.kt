@@ -353,6 +353,7 @@ class SettingsManager(
 
     init {
         repository.updateProxy(proxySettings)
+        repository.updateExternalSources(isYouTubeEnabled, isSoundCloudEnabled)
     }
 
     fun saveProxySettings(settings: ProxySettings) {
@@ -369,12 +370,14 @@ class SettingsManager(
         if (isYouTubeEnabled == enabled) return
         isYouTubeEnabled = enabled
         saveAppConfig(AppConfigKeys.YOUTUBE_ENABLED, enabled.toString())
+        repository.updateExternalSources(isYouTubeEnabled, isSoundCloudEnabled)
     }
 
     fun toggleSoundCloudEnabled(enabled: Boolean) {
         if (isSoundCloudEnabled == enabled) return
         isSoundCloudEnabled = enabled
         saveAppConfig(AppConfigKeys.SOUNDCLOUD_ENABLED, enabled.toString())
+        repository.updateExternalSources(isYouTubeEnabled, isSoundCloudEnabled)
     }
 
     suspend fun testProxyConnection(settings: ProxySettings) {
