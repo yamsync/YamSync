@@ -74,6 +74,7 @@ internal class OurWaveSessionMood {
     private data class WeightedAnchor(
         val track: FullTrackInfo,
         var weight: Float,
+        var familyId: Int = 0,
     )
 
     private data class WeightedYear(
@@ -248,7 +249,7 @@ internal class OurWaveSessionMood {
 
     fun onTrackLiked(track: FullTrackInfo, familyId: Int = 0): SessionMoodAction = synchronized(lock) {
         if (familyId > 0) cooledFamilyWeights.remove(familyId)
-        applyPositiveVibe(track, liked = true, reason = "лайк «${track.title}»")
+        applyPositiveVibe(track, liked = true, reason = "лайк «${track.title}»", familyId = familyId)
     }
 
     fun onTrackOutcome(
@@ -269,7 +270,7 @@ internal class OurWaveSessionMood {
         when (verdict) {
             TrackListenVerdict.POSITIVE_VIBE -> {
                 if (familyId > 0) cooledFamilyWeights.remove(familyId)
-                applyPositiveVibe(track, liked = false, reason = "дослушивание «${track.title}»")
+                applyPositiveVibe(track, liked = false, reason = "дослушивание «${track.title}»", familyId = familyId)
             }
             TrackListenVerdict.NEUTRAL -> {
                 _generation++
@@ -297,7 +298,7 @@ internal class OurWaveSessionMood {
                     if (primaryArtist.isNotEmpty()) {
                         sessionArtistScores[primaryArtist] = (sessionArtistScores[primaryArtist] ?: 0f) + 0.4f
                     }
-                    recordWeightedTrack(track, targetWeight = 0.52f, genreDelta = 0.45f, yearWeight = 0.50f)
+                    recordWeightedTrack(track, targetWeight = 0.52f, genreDelta = 0.45f, yearWeight = 0.50f, familyId = familyId)
                 }
                 val newlyLocked = prevPhase == WaveMoodPhase.EXPLORING && currentPhaseLocked() == WaveMoodPhase.LOCKED
                 if (newlyLocked) {
@@ -427,6 +428,10 @@ internal class OurWaveSessionMood {
                         }
                     }
                     if (originSeed != null) addRejectedSeed(originSeed)
+                    // Reject active anchor origin keys (e.g. "anchor:<slot>") so stale tail pruning removes dead-vibe tracks.
+                    for (activeOrigin in activeAnchorOriginKeys) {
+                        addRejectedSeed(activeOrigin)
+                    }
                     weightedAnchors.clear()
                     sessionArtistScores.clear()
                     weightedYears.clear()
@@ -554,7 +559,12 @@ internal class OurWaveSessionMood {
         )
     }
 
-    private fun applyPositiveVibe(track: FullTrackInfo, liked: Boolean, reason: String): SessionMoodAction {
+    private fun applyPositiveVibe(
+        track: FullTrackInfo,
+        liked: Boolean,
+        reason: String,
+        familyId: Int = 0,
+    ): SessionMoodAction {
         _generation++
         _positiveMoodGeneration++
         val prevPhase = currentPhaseLocked()
@@ -569,6 +579,7 @@ internal class OurWaveSessionMood {
             !isExistingAnchorArtist
         val recoveredFromShift = prevPhase == WaveMoodPhase.SHIFTING && isExistingAnchorArtist
 
+        var pivotedByFamilyConflict = false
         if (pivotedFromShift) {
             if (dominantAnchorArtist.isNotEmpty()) {
                 cooledArtistWeights[dominantAnchorArtist] = maxOf(cooledArtistWeights[dominantAnchorArtist] ?: 0f, 1.0f)
@@ -580,7 +591,30 @@ internal class OurWaveSessionMood {
             genreWeights.entries.removeAll { it.value > 0f }
             _moodConfidence = 0f
         } else {
-            decayAll(anchorFactor = STEP_DECAY, positiveGenreFactor = GENRE_STEP_DECAY)
+            // Prevent incompatible macro-families (e.g. Eurodance + Hard Rock) from splitting LOCKED anchors.
+            if (prevPhase == WaveMoodPhase.LOCKED && familyId > 0 && weightedAnchors.isNotEmpty()) {
+                val conflictingKeys = weightedAnchors.entries
+                    .filter { (_, anc) -> anc.familyId > 0 && !areCompatibleSessionFamilies(familyId, anc.familyId) }
+                    .map { it.key }
+                if (conflictingKeys.isNotEmpty()) {
+                    for (k in conflictingKeys) {
+                        weightedAnchors.remove(k)
+                    }
+                    val survivingArtists = weightedAnchors.values
+                        .mapNotNull { it.track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
+                        .filterTo(HashSet()) { it.isNotEmpty() }
+                    sessionArtistScores.keys.removeAll { it !in survivingArtists }
+                    if (weightedAnchors.isEmpty()) {
+                        weightedYears.clear()
+                        activeAnchorOriginKeys.clear()
+                        genreWeights.entries.removeAll { it.value > 0f }
+                        pivotedByFamilyConflict = true
+                    }
+                }
+            }
+            if (!pivotedByFamilyConflict) {
+                decayAll(anchorFactor = STEP_DECAY, positiveGenreFactor = GENRE_STEP_DECAY)
+            }
         }
         _shiftRatio = 0f
         _consecutiveMoodSkips = 0
@@ -596,12 +630,14 @@ internal class OurWaveSessionMood {
             targetWeight = if (liked) 1.2f else 1.0f,
             genreDelta = if (liked) 1.2f else 1.0f,
             yearWeight = 1.0f,
+            familyId = familyId,
         )
         val newlyLocked = prevPhase == WaveMoodPhase.EXPLORING && currentPhaseLocked() == WaveMoodPhase.LOCKED
         return SessionMoodAction(
-            shouldRebuildTail = newlyLocked || pivotedFromShift || recoveredFromShift,
+            shouldRebuildTail = newlyLocked || pivotedFromShift || recoveredFromShift || pivotedByFamilyConflict,
             reason = when {
                 pivotedFromShift -> "переход на новый вайб ($reason)"
+                pivotedByFamilyConflict -> "смена направления ($reason)"
                 recoveredFromShift -> "возврат в текущий вайб ($reason)"
                 newlyLocked -> "вайб пойман ($reason)"
                 else -> null
@@ -614,14 +650,16 @@ internal class OurWaveSessionMood {
         targetWeight: Float,
         genreDelta: Float,
         yearWeight: Float,
+        familyId: Int = 0,
     ) {
         val normId = normalizeCanonicalTrackId(track.id)
         if (normId.isNotEmpty()) {
             val existing = weightedAnchors[normId]
             if (existing != null) {
                 existing.weight = maxOf(existing.weight, targetWeight)
+                if (familyId > 0) existing.familyId = familyId
             } else {
-                weightedAnchors[normId] = WeightedAnchor(track, targetWeight)
+                weightedAnchors[normId] = WeightedAnchor(track, targetWeight, familyId)
             }
             rejectedSeedIds.remove(normId)
             trimAnchors()
@@ -758,5 +796,28 @@ internal class OurWaveSessionMood {
         const val MAX_REJECTED_SEEDS = 40
         const val MAX_TRACKED_ORIGINS = 300
         const val MAX_TRIED_CLUSTERS = 64
+
+        private val COMPATIBLE_FAMILY_PAIRS: Set<Int> = setOf(
+            familyPairKey(1, 2), // electronic <-> pop
+            familyPairKey(1, 7), // electronic <-> ambient/newage
+            familyPairKey(2, 4), // pop <-> rock
+            familyPairKey(2, 8), // pop <-> jazz/blues
+            familyPairKey(4, 5), // rock <-> metal
+            familyPairKey(4, 10), // rock <-> country
+            familyPairKey(6, 7), // folk/classical <-> ambient/newage
+            familyPairKey(6, 13), // folk/classical <-> world
+            familyPairKey(7, 8), // ambient/newage <-> jazz/blues
+        )
+
+        private fun familyPairKey(a: Int, b: Int): Int {
+            val lo = minOf(a, b)
+            val hi = maxOf(a, b)
+            return (lo shl 8) or hi
+        }
+
+        internal fun areCompatibleSessionFamilies(famA: Int, famB: Int): Boolean {
+            if (famA <= 0 || famB <= 0 || famA == famB) return true
+            return familyPairKey(famA, famB) in COMPATIBLE_FAMILY_PAIRS
+        }
     }
 }

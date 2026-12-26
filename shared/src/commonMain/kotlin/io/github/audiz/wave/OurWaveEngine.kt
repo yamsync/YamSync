@@ -6,6 +6,7 @@ import io.github.audiz.api.MusicRepository
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.generateRandomSessionToken
 import io.github.audiz.localTimezoneOffsetMs
+import io.github.audiz.synchronized
 import io.github.audiz.external.extractSoundCloudTrackId
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
@@ -1250,7 +1251,7 @@ internal object OurWaveRanker {
             val merged = ArrayList<DiversifiedPick>(limit)
             var aIdx = 0
             var hIdx = 0
-            var acc = if (sessionMood.shiftRatio >= 0.60f) 1.0f else 0.5f
+            var acc = if (sessionMood.shiftRatio >= 0.60f) 1.0f else 0.65f
             while (merged.size < limit && (aIdx < anchorPicks.size || hIdx < hookPicks.size)) {
                 val wantHook = acc >= 1.0f
                 if ((wantHook && hIdx < hookPicks.size) || aIdx >= anchorPicks.size) {
@@ -1729,7 +1730,7 @@ internal object OurWaveRanker {
     }
 
     private val LOW_QUALITY_TITLE_REGEX = Regex(
-        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|sound[- ]?a[- ]?like|remix\s+this\s+short|youtube\s+shorts?)\b|\b(?:128|192|256|320)kbit|[\(\[]\s*(?:lyrics?|outro|intro|interlude|skit|beats\s+intro)\s*[\)\]]|(?:-\s*|\[\s*|\(\s*)(?:official\s+)?(?:music|lyric)s?\s+video\b|\blyrics?\s+video\b|\b(?:outro|interlude|skit)\s*$|\|\s*(?:female\s+|male\s+|acoustic\s+)?cover\b|#(?:shorts?|findamelody)\b""",
+        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|sound[- ]?a[- ]?like|remix\s+this\s+short|youtube\s+shorts?)\b|\b(?:128|192|256|320)kbit|\b(?:asot|abgt|fyh|fsoe|tatw|gdjb)\s*\d+\b|[\(\[]\s*(?:lyrics?|outro|intro|interlude|skit|beats\s+intro|service\s+for\s+dreamers|classic\s+selection|mix\s+cut|mixed)\s*[\)\]]|[\(\[][^\)\]]*\bdub(?:\s+mix)?\s*[\)\]]|^\s*intro(?:\s*\d+)?\s*$|(?:-\s*|\[\s*|\(\s*)(?:official\s+)?(?:music|lyric)s?\s+video\b|\blyrics?\s+video\b|\b(?:outro|interlude|skit)\s*$|\|\s*(?:female\s+|male\s+|acoustic\s+)?cover\b|#(?:shorts?|findamelody)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val LOW_QUALITY_ARTIST_REGEX = Regex(
@@ -1875,6 +1876,8 @@ class OurWaveEngine internal constructor(
     private val soundCloudRadioCache = LinkedHashMap<String, CachedRadioEntry>()
     private val soundCloudSeedCache = LinkedHashMap<String, CachedSeedResolution>()
     private val seedSearchCache = LinkedHashMap<String, CachedSeedResolution>()
+    private val hookHistoryLock = Any()
+    private val recentShownHookIds = LinkedHashSet<String>()
     private var rateLimitedUntilMs: Long = 0L
     private var lastRateLimitReason: String? = null
 
@@ -2546,10 +2549,21 @@ class OurWaveEngine internal constructor(
                 val anchorArtistSet = sessionMood.positiveAnchors
                     .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
                     .filterTo(HashSet()) { it.isNotEmpty() }
-                val hookCooledArtists = if (isVectorShifting) {
-                    sessionMood.cooledArtists + anchorArtistSet
-                } else {
-                    sessionMood.cooledArtists
+                val chronicallySkippedArtists = HashSet<String>().apply {
+                    addAll(profile.highSkipArtists)
+                    val aggregatedTaste = tasteModelStore?.snapshotAggregated()?.artistTaste.orEmpty()
+                    for ((artistKey, stat) in aggregatedTaste) {
+                        if (stat.negW >= 2.0f && stat.negW > stat.posW * 2.0f) {
+                            val norm = normalizeTrackTastePart(artistKey)
+                            if (norm.isNotEmpty()) add(norm)
+                        }
+                    }
+                    removeAll(anchorArtistSet)
+                }
+                val hookCooledArtists = HashSet<String>(sessionMood.cooledArtists.size + anchorArtistSet.size + chronicallySkippedArtists.size).apply {
+                    addAll(sessionMood.cooledArtists)
+                    addAll(chronicallySkippedArtists)
+                    if (isVectorShifting) addAll(anchorArtistSet)
                 }
                 val hookCooledFamilies = HashSet<Int>(sessionMood.cooledFamilies)
                 if (isVectorShifting) {
@@ -2575,6 +2589,7 @@ class OurWaveEngine internal constructor(
                 val softLikesTier = softLikedEntries
                     .filter { it.key !in profile.likedKeys && it.trackId.isNotBlank() && !it.trackId.startsWith("liked:") }
                     .mapNotNull { sanitizeForOnlineSources(it.toFullTrackInfo()) }
+                    .filter { track -> OurWaveRanker.trackTasteKeys(track).none { it in profile.likedKeys } }
                 val playlistsSnapshot = withContext(DispatcherIO) {
                     try {
                         getLocalPlaylists()
@@ -2639,25 +2654,66 @@ class OurWaveEngine internal constructor(
                 } else {
                     familiarLimit
                 }
-                val selectedHooks = ExploreHookQuotaSelector.selectHooks(
+                val recentHookSnapshot = synchronized(hookHistoryLock) { recentShownHookIds.toSet() }
+                val hookFamilyResolver: (FullTrackInfo) -> Int = { t ->
+                    val sl = vectorMap.resolveTrackSlots(t.artists, t.artists.firstOrNull()?.name.orEmpty())?.primarySlot ?: -1
+                    if (sl >= 0) vectorMap.familyId(sl) else 0
+                }
+                val hookBlockCheck: (FullTrackInfo) -> Boolean = { t ->
+                    isTrackDisliked(t) || shouldSkipTrack(t) || isRecentRepeat(t)
+                }
+                val freshHooks = ExploreHookQuotaSelector.selectHooks(
                     likes = likesTier,
                     softLikes = softLikesTier,
                     playlistTracks = playlistTier,
                     popularFlagshipTracks = popularFlagshipTier,
                     limit = hookLimit,
-                    familyResolver = { t ->
-                        val sl = vectorMap.resolveTrackSlots(t.artists, t.artists.firstOrNull()?.name.orEmpty())?.primarySlot ?: -1
-                        if (sl >= 0) vectorMap.familyId(sl) else 0
-                    },
+                    familyResolver = hookFamilyResolver,
                     cooledArtists = hookCooledArtists,
                     cooledFamilies = hookCooledFamilies,
-                    excludedNormalizedIds = excludedNormalized,
+                    excludedNormalizedIds = excludedNormalized + recentHookSnapshot,
                     excludedTasteKeys = excludedTasteKeys,
                     allowYandex = allowYm,
                     allowYouTube = youtubeAvailable,
                     allowFallbackSources = allowSc || allowDz,
-                    isBlocked = { t -> isTrackDisliked(t) || shouldSkipTrack(t) || isRecentRepeat(t) },
+                    isBlocked = hookBlockCheck,
                 )
+                val selectedHooks = if (freshHooks.size < hookLimit && recentHookSnapshot.isNotEmpty()) {
+                    val alreadyPickedIds = freshHooks.mapTo(HashSet()) { normalizeCanonicalTrackId(it.track.id) }
+                    val alreadyPickedArtists = freshHooks.mapNotNullTo(HashSet()) { it.artistKey.takeIf(String::isNotEmpty) }
+                    val topUp = ExploreHookQuotaSelector.selectHooks(
+                        likes = likesTier,
+                        softLikes = softLikesTier,
+                        playlistTracks = playlistTier,
+                        popularFlagshipTracks = popularFlagshipTier,
+                        limit = hookLimit - freshHooks.size,
+                        familyResolver = hookFamilyResolver,
+                        cooledArtists = hookCooledArtists + alreadyPickedArtists,
+                        cooledFamilies = hookCooledFamilies,
+                        excludedNormalizedIds = excludedNormalized + alreadyPickedIds,
+                        excludedTasteKeys = excludedTasteKeys,
+                        allowYandex = allowYm,
+                        allowYouTube = youtubeAvailable,
+                        allowFallbackSources = allowSc || allowDz,
+                        isBlocked = hookBlockCheck,
+                    )
+                    freshHooks + topUp
+                } else {
+                    freshHooks
+                }
+                synchronized(hookHistoryLock) {
+                    for (hc in selectedHooks) {
+                        val normId = normalizeCanonicalTrackId(hc.track.id)
+                        if (normId.isNotEmpty()) {
+                            recentShownHookIds.remove(normId)
+                            recentShownHookIds.add(normId)
+                        }
+                    }
+                    while (recentShownHookIds.size > 24) {
+                        val first = recentShownHookIds.firstOrNull() ?: break
+                        recentShownHookIds.remove(first)
+                    }
+                }
                 for (hc in selectedHooks) {
                     val normId = normalizeCanonicalTrackId(hc.track.id)
                     hookSourcesByTrackId[normId] = hc.source.traceKey

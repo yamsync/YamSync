@@ -51,6 +51,8 @@ internal class TasteModelStore(
     private var clusterCache: TasteClusterSnapshot = TasteClusterSnapshot.EMPTY
     private var clusterCacheKey: ClusterCacheKey? = null
     private var autoplayStreak: Int = 0
+    private var lastSkipEventAtMs: Long = 0L
+    private var rapidSkipBurstCount: Int = 0
     private var loadedFromPath: String? = null
     private var writerStarted = false
 
@@ -80,16 +82,37 @@ internal class TasteModelStore(
     ): MicroAiLearnResult {
         startWriterIfNeeded()
         var shouldSave = false
+        val now = nowMs()
         val result = synchronized(lock) {
             val localRep = currentMutableLocalReplicaLocked()
+            val candidateBurstCount = if (
+                lastSkipEventAtMs > 0L &&
+                now >= lastSkipEventAtMs &&
+                now - lastSkipEventAtMs <= RAPID_SKIP_BURST_WINDOW_MS
+            ) {
+                rapidSkipBurstCount + 1
+            } else {
+                0
+            }
             val res = MicroAiLearner.processOutcome(
                 localReplica = localRep,
                 aggregated = aggregatedCache,
                 event = event,
                 repulsionRing = repulsionRing,
                 autoplayStreakBefore = autoplayStreak,
+                rapidSkipBurstCount = candidateBurstCount,
             )
             autoplayStreak = res.autoplayStreakAfter
+            when {
+                res.target?.isSkip == true -> {
+                    rapidSkipBurstCount = candidateBurstCount
+                    lastSkipEventAtMs = now
+                }
+                res.target != null -> {
+                    rapidSkipBurstCount = 0
+                    lastSkipEventAtMs = 0L
+                }
+            }
             if (res.updatedReplica !== localRep) {
                 commitLocalReplicaUpdateLocked(res.updatedReplica)
                 shouldSave = true
@@ -457,6 +480,7 @@ internal class TasteModelStore(
     companion object {
         private const val TAG = "TasteModelStore"
         private const val DEFAULT_DEBOUNCE_MS = 2_500L
+        private const val RAPID_SKIP_BURST_WINDOW_MS = 15_000L
         private const val PENDING_LOCAL_KEY = "__pending_local__"
         private val json = Json {
             ignoreUnknownKeys = true

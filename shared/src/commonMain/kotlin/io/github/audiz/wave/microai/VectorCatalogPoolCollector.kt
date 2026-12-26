@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.tanh
 import kotlin.random.Random
 
 internal interface ArtistCatalogGateway {
@@ -840,9 +841,17 @@ internal class VectorCatalogPoolCollector(
                             }
                             val ymBonus = if (preferYandexIds && map.ymArtistId(agg.slot) > 0L) 0.04f else 0f
                             val graphBonus = agg.bestGraphWeight * GRAPH_NEIGHBOR_BONUS_SCALE
-                            val matchKey = ArtistNameNormalizer.normalizeArtistMatchKey(map.displayName(agg.slot))
+                            val displayName = map.displayName(agg.slot)
+                            val matchKey = ArtistNameNormalizer.normalizeArtistMatchKey(displayName)
+                            val tasteKey = normalizeTrackTastePart(displayName)
+                            val affinityBonus = if (mode == OurWaveMode.DISCOVER) {
+                                0f
+                            } else {
+                                val rawW = profile.artistWeights[tasteKey] ?: 0f
+                                (tanh((rawW / 3.0).toDouble()).toFloat() * 0.14f).coerceIn(-0.18f, 0.14f)
+                            }
                             val subRep = repulsionRing.evaluate(map, TrackSlotMatch(agg.slot), matchKey).subgenreRamp
-                            val score = agg.bestSim + graphBonus + famBonus + eraBonus + ymBonus - subRep * 0.35f + random.nextFloat() * 0.06f
+                            val score = agg.bestSim + graphBonus + famBonus + eraBonus + ymBonus + affinityBonus - subRep * 0.35f + random.nextFloat() * 0.06f
                             agg to score
                         }
                         .sortedWith(

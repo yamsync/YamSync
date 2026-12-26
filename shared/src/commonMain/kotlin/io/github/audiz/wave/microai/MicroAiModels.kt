@@ -106,6 +106,8 @@ internal object MicroAiWeightSpec {
     const val FEATURE_COUNT: Int = 16
     const val MAX_DELTA_WEIGHT: Float = 1.50f
     const val MAX_BIAS: Float = 2.50f
+    // Centers base log-odds near empirical listen rates so online updates do not over-penalize positive features on skips.
+    const val PRIOR_BIAS: Float = -1.80f
 
     const val IDX_COS_ACTIVE = 0
     const val IDX_BEST_CLUSTER_SIM = 1
@@ -156,7 +158,7 @@ internal object MicroAiWeightSpec {
         IDX_REPULSION_SUBGENRE -> -2.30f
         IDX_DISLIKE_SIM -> -2.80f
         IDX_DIRECT_GRAPH_POS -> 1.40f
-        IDX_ANCHOR_ORIGIN -> if (phase != WaveMoodPhase.EXPLORING && mode != OurWaveMode.OFFLINE) 1.50f else 0f
+        IDX_ANCHOR_ORIGIN -> if (phase != WaveMoodPhase.EXPLORING && mode != OurWaveMode.OFFLINE) 0.65f else 0f
         IDX_FAMILY_MATCH -> if (mode == OurWaveMode.OFFLINE) 1.10f else 0.75f
         IDX_ERA_PROXIMITY -> 0.55f
         IDX_SCRIPT_COMFORT -> 0.85f

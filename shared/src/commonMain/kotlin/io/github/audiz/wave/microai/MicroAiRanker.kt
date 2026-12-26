@@ -303,7 +303,7 @@ internal object MicroAiRanker {
         }
 
         val contributions = FloatArray(MicroAiWeightSpec.FEATURE_COUNT)
-        var logit = context.aggregated.bias
+        var logit = MicroAiWeightSpec.PRIOR_BIAS + context.aggregated.bias
         for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
             val wEff = MicroAiWeightSpec.effectiveWeight(
                 index = k,

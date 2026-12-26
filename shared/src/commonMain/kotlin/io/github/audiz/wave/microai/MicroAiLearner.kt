@@ -119,6 +119,7 @@ internal object MicroAiLearner {
         event: MicroAiTrainingEvent,
         repulsionRing: SessionRepulsionRing,
         autoplayStreakBefore: Int,
+        rapidSkipBurstCount: Int = 0,
     ): MicroAiLearnResult {
         val nextAutoplayStreak = when {
             event.endReason == PlaybackEndReason.NATURAL_END &&
@@ -238,7 +239,7 @@ internal object MicroAiLearner {
         val activeMask = BooleanArray(MicroAiWeightSpec.FEATURE_COUNT) { k ->
             MicroAiWeightSpec.isFeatureActive(k, event.mode, event.phaseAtStart, event.isFocusedArtist)
         }
-        var z = aggregated.bias
+        var z = MicroAiWeightSpec.PRIOR_BIAS + aggregated.bias
         for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
             if (!activeMask[k]) continue
             val wEff = MicroAiWeightSpec.effectiveWeight(
@@ -254,9 +255,17 @@ internal object MicroAiLearner {
         val predP = sigmoid(z)
         val err = predP - soft.targetP
         val eta = learningRate(aggregated.totalSteps)
+        // Dampen rapid consecutive skip bursts (e.g. skipping 5 tracks in 10s while changing mood)
+        // so transient channel-surfing does not collapse global feature weights.
+        val burstDampen = if (soft.isSkip && rapidSkipBurstCount > 0) {
+            1.0f / (1.0f + 0.75f * rapidSkipBurstCount)
+        } else {
+            1.0f
+        }
+        val effectiveWeight = soft.sampleWeight * burstDampen
 
         val biasSkipScale = if (event.phaseAtStart == WaveMoodPhase.EXPLORING && soft.isSkip) 0.25f else 1.0f
-        val stepBias = -eta * soft.sampleWeight * err * biasSkipScale - eta * L2_LAMBDA * aggregated.bias
+        val stepBias = -eta * effectiveWeight * err * biasSkipScale - eta * L2_LAMBDA * aggregated.bias
         val stepW = FloatArray(MicroAiWeightSpec.FEATURE_COUNT)
         for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
             if (!activeMask[k]) continue
@@ -264,7 +273,7 @@ internal object MicroAiLearner {
             if (k == MicroAiWeightSpec.IDX_SCRIPT_COMFORT && x[k] >= 0f) continue
             // Project loss gradient at invariant clamp boundaries so dead-zone windup cannot accumulate,
             // while keeping the L2 spring gently pulling deltaW back toward prior.
-            val rawLossStep = -eta * soft.sampleWeight * err * x[k]
+            val rawLossStep = -eta * effectiveWeight * err * x[k]
             val projectedLossStep = MicroAiWeightSpec.projectLossStep(
                 index = k,
                 mode = event.mode,

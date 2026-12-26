@@ -1510,7 +1510,8 @@ class WaveManager(
         val current = currentWaveTrack ?: return
         if (!PlaybackQueueManager.isSameTrack(current, trackId)) return
         if (preLockedTrackId == current.id) return
-        if (ourWaveSessionMood.phase != WaveMoodPhase.EXPLORING) return
+        val currentPhase = ourWaveSessionMood.phase
+        if (currentPhase != WaveMoodPhase.EXPLORING && currentPhase != WaveMoodPhase.SHIFTING) return
         preLockedTrackId = current.id
         val interaction = playbackManager?.currentTrackInteractionSnapshot()
         val moodAction = evaluateOurWaveOutcome(
@@ -1528,13 +1529,16 @@ class WaveManager(
             trainMicroAiAndLogMl = false,
             recordOutcomeTrace = false,
         )
-        preLockedMoodAction = moodAction
         if (moodAction.shouldRebuildTail) {
+            // Tail rebuild runs now while the track is still playing; prevent a duplicate rebuild at 100% completion.
+            preLockedMoodAction = moodAction.copy(shouldRebuildTail = false)
             rebuildOurWaveTail(
                 triggerTrack = current,
                 currentPlayingTrack = current,
                 reason = moodAction.reason ?: "вайб пойман заранее",
             )
+        } else {
+            preLockedMoodAction = moodAction
         }
     }
 
@@ -2785,6 +2789,29 @@ class WaveManager(
             }
             waveFutureTracks.clear()
 
+            val shouldTriggerAiRecovery = moodAction.triggeredSkipStreak >= 3 && isAiRecoveryReadyByCooldown()
+            val aiRecoveryInFlight = activeTailRebuildHasAiRecovery && replenishmentJob?.isActive == true
+            val exploringRebuildInFlight = activeTailRebuildPhase == WaveMoodPhase.EXPLORING &&
+                replenishmentJob?.isActive == true &&
+                ourWaveSessionMood.phase == WaveMoodPhase.EXPLORING &&
+                !shouldTriggerAiRecovery
+            val shouldReplaceQueueImmediately = moodAction.shouldRebuildTail &&
+                moodAction.triggeredSkipStreak > 0 &&
+                ourWaveEngine != null &&
+                !shouldTriggerAiRecovery &&
+                !aiRecoveryInFlight &&
+                !exploringRebuildInFlight
+            if (shouldReplaceQueueImmediately) {
+                // Drop stale tracks from the rejected phase so the next track starts directly from the new batch.
+                val keepCount = (waveCurrentIndex + 1).coerceIn(0, waveTracks.size)
+                while (waveTracks.size > keepCount) {
+                    waveTracks.removeAt(waveTracks.lastIndex)
+                }
+                playbackManager?.onQueueUpdated()
+                loadNextOurWaveBatch(oldTrack, crossfadeMs = crossfadeMs, source = source)
+                return
+            }
+
             val nextIndex = recommendedIndex(waveCurrentIndex + 1, oldTrack?.id)
             if (nextIndex != null) {
                 playWaveTrackInternal(nextIndex, source, crossfadeMs, triggerReplenish = false)
@@ -2795,12 +2822,6 @@ class WaveManager(
                 if (shouldRecoverYouTube) {
                     ourWaveEngine?.clearYouTubeFailureCaches()
                 }
-                val shouldTriggerAiRecovery = moodAction.triggeredSkipStreak >= 3 && isAiRecoveryReadyByCooldown()
-                val aiRecoveryInFlight = activeTailRebuildHasAiRecovery && replenishmentJob?.isActive == true
-                val exploringRebuildInFlight = activeTailRebuildPhase == WaveMoodPhase.EXPLORING &&
-                    replenishmentJob?.isActive == true &&
-                    ourWaveSessionMood.phase == WaveMoodPhase.EXPLORING &&
-                    !shouldTriggerAiRecovery
                 if (shouldRecoverYouTube || (!aiRecoveryInFlight && !exploringRebuildInFlight && (moodAction.shouldRebuildTail || shouldTriggerAiRecovery))) {
                     rebuildOurWaveTail(
                         triggerTrack = oldTrack,

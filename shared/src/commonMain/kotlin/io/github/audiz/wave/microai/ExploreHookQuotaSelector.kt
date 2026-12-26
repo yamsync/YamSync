@@ -23,6 +23,7 @@ internal data class HookCandidate(
 )
 
 internal object ExploreHookQuotaSelector {
+    private const val UNKNOWN_FAMILY_BUCKET = 0
     private val TIER_ORDER = listOf(
         WaveHookSource.LIKE,
         WaveHookSource.SOFT_LIKE,
@@ -113,7 +114,9 @@ internal object ExploreHookQuotaSelector {
                 val dupTrack = normId in usedIds || keys.any { it in usedTasteKeys }
                 val dupArtist = cand.artistKey.isNotEmpty() && cand.artistKey in usedArtists
                 if (dupTrack || dupArtist) continue
-                if (requireDistinctFamily && cand.familyId > 0 && cand.familyId in usedFamilies) {
+                // Group unknown-family (0) candidates into a single bucket so OOV likes do not sweep every distinct-family slot.
+                val famBucket = if (cand.familyId > 0) cand.familyId else UNKNOWN_FAMILY_BUCKET
+                if (requireDistinctFamily && famBucket in usedFamilies) {
                     skipped.add(cand)
                     continue
                 }
@@ -121,7 +124,7 @@ internal object ExploreHookQuotaSelector {
                 usedIds.add(normId)
                 usedTasteKeys.addAll(keys)
                 if (cand.artistKey.isNotEmpty()) usedArtists.add(cand.artistKey)
-                if (cand.familyId > 0) usedFamilies.add(cand.familyId)
+                usedFamilies.add(famBucket)
                 break
             }
             for (i in skipped.lastIndex downTo 0) {

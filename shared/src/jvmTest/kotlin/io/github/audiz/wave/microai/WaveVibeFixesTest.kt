@@ -1056,4 +1056,134 @@ class WaveVibeFixesTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `exiting to exploring rejects active anchor origin keys and incompatible locked families do not split anchors`() {
+        val mood = OurWaveSessionMood()
+        val rockTrack = makeTrack("r1", "Blacktop Mojo", "Tail Lights")
+        val danceTrack = makeTrack("d1", "DJ Dado", "Dreaming")
+        val ambientTrack = makeTrack("a1", "Enigma", "Gravity Of Love")
+
+        val lockAct = mood.onTrackOutcome(rockTrack, listenedMs = 200_000L, durationMs = 210_000L, completed = true, familyId = 4)
+        assertTrue(lockAct.shouldRebuildTail)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        mood.recordActiveAnchorOrigins(listOf("anchor:10675"))
+
+        // Incompatible macro-family (electronic=1 vs rock=4) pivots cleanly instead of creating split anchors.
+        val pivotAct = mood.onTrackOutcome(danceTrack, listenedMs = 238_000L, durationMs = 244_000L, completed = true, familyId = 1)
+        assertTrue(pivotAct.shouldRebuildTail)
+        assertEquals(listOf("d1"), mood.snapshot().positiveAnchors.map { it.id })
+
+        // Compatible adjacent family (ambient=7 with electronic=1) coexists without clearing the electronic anchor.
+        val compatAct = mood.onTrackOutcome(ambientTrack, listenedMs = 230_000L, durationMs = 240_000L, completed = true, familyId = 7)
+        assertFalse(compatAct.shouldRebuildTail)
+        assertEquals(setOf("d1", "a1"), mood.snapshot().positiveAnchors.map { it.id }.toSet())
+
+        mood.recordActiveAnchorOrigins(listOf("anchor:142", "anchor:181"))
+        repeat(9) { idx ->
+            mood.onTrackOutcome(
+                makeTrack("s$idx", "SkipArtist$idx", "Track $idx"),
+                listenedMs = 2_000L,
+                durationMs = 200_000L,
+                completed = false,
+            )
+        }
+        assertEquals(WaveMoodPhase.EXPLORING, mood.phase)
+        val snap = mood.snapshot()
+        assertTrue("anchor:142" in snap.rejectedSeedIds)
+        assertTrue("anchor:181" in snap.rejectedSeedIds)
+    }
+
+    @Test
+    fun `hook selector caps unknown-family tracks during distinct-family pass`() {
+        val likes = listOf(
+            makeTrack("oov1", "Unknown One", "Song 1"),
+            makeTrack("oov2", "Unknown Two", "Song 2"),
+            makeTrack("oov3", "Unknown Three", "Song 3"),
+            makeTrack("rock1", "Garbage", "Milk"),
+            makeTrack("elec1", "Chicane", "Offshore"),
+            makeTrack("met1", "Nightwish", "Nemo"),
+        )
+        val famMap = mapOf("Garbage" to 4, "Chicane" to 1, "Nightwish" to 5)
+        val hooks = ExploreHookQuotaSelector.selectHooks(
+            likes = likes,
+            softLikes = emptyList(),
+            playlistTracks = emptyList(),
+            popularFlagshipTracks = emptyList(),
+            limit = 4,
+            familyResolver = { famMap[it.artists.firstOrNull()?.name] ?: 0 },
+            random = Random(7),
+        )
+        assertEquals(4, hooks.size)
+        val oovCount = hooks.count { it.familyId == 0 }
+        assertEquals(1, oovCount, "Only 1 unknown-family track should be selected before known families are covered: ${hooks.map { it.track.id }}")
+        assertEquals(setOf(0, 1, 4, 5), hooks.map { it.familyId }.toSet())
+    }
+
+    @Test
+    fun `low quality filter rejects radio show cuts dub mixes and standalone intros without blocking clean tracks`() {
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q1", "4 Clubbers", "Intro")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q2", "Andain", "Beautiful Things (Asot 1170)")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q3", "Luminary", "Amsterdam [ABGT221]")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q4", "Robert Miles", "Children (Fyh269) [Classic Selection]")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q5", "Matt Darey", "See the Sun (Asot 1064) [Service for Dreamers]")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q6", "Three Drives", "Feel The Rhythm (Ton TB Dub)")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("q7", "Bassjackers", "Derp (Mix Cut)")))
+
+        assertFalse(OurWaveRanker.isLowQualityUpload(makeTrack("ok1", "Andain", "Beautiful Things")))
+        assertFalse(OurWaveRanker.isLowQualityUpload(makeTrack("ok2", "Luminary", "Amsterdam")))
+        assertFalse(OurWaveRanker.isLowQualityUpload(makeTrack("ok3", "Keep Shelly in Athens", "Intro Peristeri")))
+    }
+
+    @Test
+    fun `rapid skip bursts dampen online weight drops relative to isolated skips`() {
+        val features = FloatArray(MicroAiWeightSpec.FEATURE_COUNT).apply {
+            this[MicroAiWeightSpec.IDX_COS_ACTIVE] = 0.6f
+            this[MicroAiWeightSpec.IDX_FAMILY_MATCH] = 1.0f
+            this[MicroAiWeightSpec.IDX_ANCHOR_ORIGIN] = 1.0f
+            this[MicroAiWeightSpec.IDX_ERA_PROXIMITY] = 0.8f
+        }
+        val baseAgg = MicroAiCrdt.aggregate(emptyMap())
+        val tc = LocalTimeContext(month = 12, dayOfMonth = 26, isWeekend = true, dayBucket = 1)
+        val skipEvent = MicroAiTrainingEvent(
+            artistKey = "test",
+            artistSlot = 1,
+            artistAffinityBeforePlay = 0f,
+            featuresBeforePlay = features,
+            mode = OurWaveMode.PERSONAL,
+            phaseAtStart = WaveMoodPhase.LOCKED,
+            isFocusedArtist = false,
+            endReason = PlaybackEndReason.USER_SKIP,
+            listenedMs = 1_500L,
+            durationMs = 240_000L,
+            completed = false,
+            liked = false,
+            isForeground = true,
+            seekBackCount = 0,
+            seekForwardCount = 0,
+            replayCount = 0,
+            timeContext = tc,
+        )
+        val isolated = MicroAiLearner.processOutcome(
+            localReplica = MicroAiDeviceReplica(),
+            aggregated = baseAgg,
+            event = skipEvent,
+            repulsionRing = SessionRepulsionRing(),
+            autoplayStreakBefore = 0,
+            rapidSkipBurstCount = 0,
+        )
+        val burst = MicroAiLearner.processOutcome(
+            localReplica = MicroAiDeviceReplica(),
+            aggregated = baseAgg,
+            event = skipEvent,
+            repulsionRing = SessionRepulsionRing(),
+            autoplayStreakBefore = 0,
+            rapidSkipBurstCount = 3,
+        )
+        assertTrue(
+            kotlin.math.abs(burst.updatedReplica.deltaWeights[MicroAiWeightSpec.IDX_COS_ACTIVE]) <
+                kotlin.math.abs(isolated.updatedReplica.deltaWeights[MicroAiWeightSpec.IDX_COS_ACTIVE]) * 0.4f,
+            "Burst skip step should be dampened strongly compared to isolated skip",
+        )
+    }
 }
