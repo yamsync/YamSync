@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Checklist
@@ -89,7 +90,10 @@ fun ArtistTracksList(
     onRefresh: (() -> Unit)? = null,
     onAddToPlaylist: ((FullTrackInfo) -> Unit)? = null,
     onArtistClick: ((artistId: String, artistName: String) -> Unit)? = null,
+    onOpenArtistAlbums: ((artistId: String, artistName: String) -> Unit)? = null,
     onStartArtistWave: ((artistId: String, artistName: String) -> Unit)? = null,
+    currentArtistId: String? = null,
+    currentArtistName: String? = null,
     scrollToTrackRequest: TrackListScrollRequest? = null,
     onScrollToTrackHandled: (TrackListScrollRequest) -> Unit = {},
     highlightedTrackId: String? = null,
@@ -224,6 +228,17 @@ fun ArtistTracksList(
             tracks.firstOrNull()?.artists?.firstOrNull { it.id > 0L && it.name.isNotBlank() }
         } else null
     }
+    val albumsArtist = remember(currentArtistId, currentArtistName, commonArtist, waveArtist) {
+        when {
+            !currentArtistId.isNullOrBlank() ->
+                currentArtistId to (currentArtistName?.takeIf { it.isNotBlank() } ?: commonArtist?.name ?: waveArtist?.name.orEmpty())
+            commonArtist != null && commonArtist.id > 0L ->
+                commonArtist.id.toString() to commonArtist.name
+            waveArtist != null && waveArtist.id > 0L ->
+                waveArtist.id.toString() to waveArtist.name
+            else -> null
+        }
+    }
 
     Column(modifier = modifier) {
         Row(
@@ -295,12 +310,13 @@ fun ArtistTracksList(
             val hasSortAction = onSelectSortField != null && tracks.size > 1
             val hasDownloadAction = onDownloadAllTracks != null || onDownloadSelectedTracks != null
             val hasArtistAction = commonArtist != null && onArtistClick != null
+            val hasAlbumsAction = albumsArtist != null && onOpenArtistAlbums != null
             val hasWaveAction = waveArtist != null && waveArtist.id > 0L && onStartArtistWave != null
             val hasRefreshAction = onRefresh != null
             val hasLoadAllAction = canLoadMore && total > tracks.size
             val hasDeleteAction = onDeleteLocalPlaylist != null
-            val hasMenuActions = hasSortAction || hasDownloadAction || hasArtistAction || hasWaveAction ||
-                hasRefreshAction || hasLoadAllAction || hasDeleteAction
+            val hasMenuActions = hasSortAction || hasDownloadAction || hasArtistAction || hasAlbumsAction ||
+                hasWaveAction || hasRefreshAction || hasLoadAllAction || hasDeleteAction
 
             if (hasMenuActions) {
                 var menuExpanded by remember { mutableStateOf(false) }
@@ -390,6 +406,29 @@ fun ArtistTracksList(
                                     } else {
                                         isSelectionMode = true
                                     }
+                                }
+                            )
+                        }
+
+                        if (albumsArtist != null && onOpenArtistAlbums != null) {
+                            val label = if (!currentArtistId.isNullOrBlank() || albumsArtist.second.isBlank()) {
+                                "Альбомы"
+                            } else {
+                                "Альбомы: ${albumsArtist.second}"
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Filled.Album, contentDescription = null) },
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenArtistAlbums(albumsArtist.first, albumsArtist.second)
                                 }
                             )
                         }

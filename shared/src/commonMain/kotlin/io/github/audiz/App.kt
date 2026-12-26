@@ -57,7 +57,10 @@ import io.github.audiz.ui.classifyNotificationKind
 import io.github.audiz.ui.rememberAppNavigationState
 import io.github.audiz.ui.SearchInputField
 import io.github.audiz.ui.SearchResultsList
+import io.github.audiz.ui.ArtistAlbumsScreen
 import io.github.audiz.ui.ArtistTracksList
+import io.github.audiz.tracklist.ArtistAlbumFilter
+import io.github.audiz.tracklist.ArtistAlbumSort
 import io.github.audiz.ui.HomeHub
 import io.github.audiz.ui.HomeHubActions
 import io.github.audiz.ui.HomeHubUiState
@@ -218,6 +221,10 @@ fun App() {
             var miniPlayerTopInRoot by remember { mutableStateOf<Float?>(null) }
             val homeScrollState = rememberScrollState()
             val collectionsGridState = rememberLazyGridState()
+            val artistAlbumsGridState = rememberLazyGridState()
+            var lastArtistAlbumsScrollKey by remember {
+                mutableStateOf<Triple<String?, ArtistAlbumSort, ArtistAlbumFilter>?>(null)
+            }
 
             var dialog by remember { mutableStateOf<AppDialog?>(null) }
             // Не входит в [dialog]: открывается и по входящей ссылке поверх любого открытого окна.
@@ -404,7 +411,8 @@ fun App() {
                         displayedHeroCover = null
                     }
                 }
-                val isHomeHeroVisible = !showTracksScreen && !isSearchVisible && !nav.showCollections
+                val isArtistAlbumsVisible = searchViewModel.artistAlbumsCoordinator.isVisible
+                val isHomeHeroVisible = !showTracksScreen && !isSearchVisible && !nav.showCollections && !isArtistAlbumsVisible
                 val showHeroCoverBackdrop = isHomeHeroVisible && displayedHeroCover != null &&
                     searchViewModel.isHomeHeroBackdropEnabled
                 var mainContentTopInRoot by remember { mutableStateOf(0f) }
@@ -444,8 +452,12 @@ fun App() {
                             .padding(top = if (showTracksScreen) 6.dp else 16.dp)
                     ) {
                         if (!showTracksScreen) {
-                            BackHandler(enabled = isSearchVisible || nav.showCollections) {
-                                if (isSearchVisible) searchViewModel.clearSearch() else nav.showCollections = false
+                            BackHandler(enabled = isSearchVisible || isArtistAlbumsVisible || nav.showCollections) {
+                                when {
+                                    isSearchVisible -> searchViewModel.clearSearch()
+                                    isArtistAlbumsVisible -> searchViewModel.closeArtistAlbums()
+                                    else -> nav.showCollections = false
+                                }
                             }
                             Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
 
@@ -485,8 +497,48 @@ fun App() {
                                 enter = expandVertically() + fadeIn(),
                                 exit = shrinkVertically() + fadeOut()
                             ) {
-                                Column(Modifier.padding(top = if (nav.showCollections) 4.dp else 12.dp)) {
-                                    if (nav.showCollections) {
+                                Column(Modifier.padding(top = if (nav.showCollections || isArtistAlbumsVisible) 4.dp else 12.dp)) {
+                                    if (isArtistAlbumsVisible) {
+                                        val albumsCoordinator = searchViewModel.artistAlbumsCoordinator
+                                        val scrollKey = Triple(
+                                            albumsCoordinator.artistId,
+                                            albumsCoordinator.sortBy,
+                                            albumsCoordinator.selectedFilter,
+                                        )
+                                        LaunchedEffect(scrollKey) {
+                                            if (lastArtistAlbumsScrollKey != null && lastArtistAlbumsScrollKey != scrollKey) {
+                                                artistAlbumsGridState.scrollToItem(0)
+                                            }
+                                            lastArtistAlbumsScrollKey = scrollKey
+                                        }
+                                        ArtistAlbumsScreen(
+                                            artistName = albumsCoordinator.artistName,
+                                            albums = albumsCoordinator.filteredAlbums,
+                                            totalLoadedCount = albumsCoordinator.albums.size,
+                                            totalCount = albumsCoordinator.totalCount,
+                                            selectedFilter = albumsCoordinator.selectedFilter,
+                                            sortBy = albumsCoordinator.sortBy,
+                                            canChangeSort = albumsCoordinator.canChangeSort,
+                                            isLoading = albumsCoordinator.isLoading,
+                                            isLoadingMore = albumsCoordinator.isLoadingMore,
+                                            canLoadMore = albumsCoordinator.canLoadMore,
+                                            errorMessage = albumsCoordinator.errorMessage,
+                                            gridState = artistAlbumsGridState,
+                                            onBack = { searchViewModel.closeArtistAlbums() },
+                                            onRefresh = { albumsCoordinator.refresh() },
+                                            onSelectFilter = { albumsCoordinator.selectFilter(it) },
+                                            onToggleSort = {
+                                                val nextSort = if (albumsCoordinator.sortBy == ArtistAlbumSort.YEAR) {
+                                                    ArtistAlbumSort.RATING
+                                                } else {
+                                                    ArtistAlbumSort.YEAR
+                                                }
+                                                albumsCoordinator.selectSort(nextSort)
+                                            },
+                                            onLoadMore = { albumsCoordinator.loadNextPage() },
+                                            onSelectAlbum = { album -> searchViewModel.openArtistAlbum(album) },
+                                        )
+                                    } else if (nav.showCollections) {
                                         CollectionsShowcaseScreen(
                                             personalPlaylists = searchViewModel.personalPlaylists,
                                             charts = searchViewModel.editorialCharts,
@@ -759,9 +811,14 @@ fun App() {
                             onArtistClick = { artistId, artistName ->
                                 searchViewModel.loadArtistTracks(artistId, artistName)
                             },
+                            onOpenArtistAlbums = if (!isWaveQueue) { artistId, artistName ->
+                                searchViewModel.openArtistAlbums(artistId, artistName)
+                            } else null,
                             onStartArtistWave = { artistId, artistName ->
                                 searchViewModel.startArtistWave(artistId, artistName)
                             },
+                            currentArtistId = if (!isWaveQueue) searchViewModel.currentListArtistId else null,
+                            currentArtistName = if (!isWaveQueue) searchViewModel.currentListArtistName else null,
                             onDownloadAllTracks = if (!isWaveQueue && !searchViewModel.isDownloadedTracksScreen) {
                                 { searchViewModel.downloadCurrentTrackListToLocal() }
                             } else null,

@@ -29,6 +29,7 @@ import io.github.audiz.wave.telemetry.WaveTelemetryUploader
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
 import io.github.audiz.models.toTrackInfo
+import io.github.audiz.models.ArtistAlbumInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullAlbumInfo
@@ -70,6 +71,7 @@ import io.github.audiz.models.LocalSourceType
 import io.github.audiz.models.LastPlaybackSession
 import io.github.audiz.models.LastPlaybackType
 import io.github.audiz.player.PlaybackSessionManager
+import io.github.audiz.tracklist.ArtistAlbumsCoordinator
 import io.github.audiz.tracklist.TrackListCoordinator
 import io.github.audiz.tracklist.TrackListNavigation
 import io.github.audiz.tracklist.TrackListScrollRequest
@@ -113,6 +115,7 @@ enum class TracksListOrigin {
     HOME,
     SEARCH,
     COLLECTIONS,
+    ARTIST_ALBUMS,
     FOLDER_BROWSER,
     MEDIA_LIBRARY,
     MOBILE_PLAYER
@@ -224,6 +227,17 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     var currentScreenTitle: String
         get() = trackListCoordinator.currentScreenTitle
         set(value) { trackListCoordinator.currentScreenTitle = value }
+
+    val currentListArtistId: String?
+        get() = trackListCoordinator.currentArtistId
+
+    val currentListArtistName: String?
+        get() = trackListCoordinator.currentArtistName
+
+    val artistAlbumsCoordinator = ArtistAlbumsCoordinator(
+        scope = viewModelScope,
+        repository = repository,
+    )
 
     val isShuffleEnabled: Boolean
         get() = playbackManager.isShuffleEnabled
@@ -2529,6 +2543,29 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         LastPlaybackSession(type = LastPlaybackType.ALBUM, albumId = albumId, title = albumTitle), restoreTrackId
     ) { it.loadAlbumTracks(albumId, albumTitle, restoreTrackId, origin) }
 
+    fun openArtistAlbums(artistId: String, artistName: String) {
+        closeArtistTracks()
+        artistAlbumsCoordinator.open(artistId, artistName)
+    }
+
+    fun closeArtistAlbums(returnToArtistTracks: Boolean = true) {
+        val targetId = artistAlbumsCoordinator.artistId
+        val targetName = artistAlbumsCoordinator.artistName
+        artistAlbumsCoordinator.close()
+        if (returnToArtistTracks && !targetId.isNullOrBlank()) {
+            loadArtistTracks(targetId, targetName.takeIf { it.isNotBlank() })
+        }
+    }
+
+    fun openArtistAlbum(album: ArtistAlbumInfo) {
+        val browseId = album.externalBrowseId
+        if (!browseId.isNullOrBlank()) {
+            loadPlaylistByUuid(browseId, album.displayTitle, origin = TracksListOrigin.ARTIST_ALBUMS)
+        } else {
+            loadAlbumTracks(album.id, album.displayTitle, origin = TracksListOrigin.ARTIST_ALBUMS)
+        }
+    }
+
     fun loadChart(
         chart: io.github.audiz.models.ChartCollection,
         origin: TracksListOrigin? = null,
@@ -3321,6 +3358,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     override fun onCleared() {
         super.onCleared()
+        artistAlbumsCoordinator.dispose()
         artistSimilarityStore.close()
         tasteModelStore.close()
         deadTrackIdsStore.close()

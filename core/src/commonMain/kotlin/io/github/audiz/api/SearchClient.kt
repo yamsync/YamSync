@@ -179,6 +179,66 @@ class SearchClient(
         return response.body()
     }
 
+    suspend fun getArtistAlbums(
+        artistId: String,
+        page: Int = 0,
+        pageSize: Int = 50,
+        sortBy: String = "year",
+    ): ArtistAlbumsPage {
+        val response = client.get {
+            url {
+                protocol = URLProtocol.HTTPS
+                host = "api.music.yandex.ru"
+                path("artists", artistId, "direct-albums")
+                parameters.append("page", page.coerceAtLeast(0).toString())
+                parameters.append("page-size", pageSize.coerceIn(1, 100).toString())
+                parameters.append("sort-by", sortBy)
+            }
+            applyAuthHeaders()
+        }
+        if (response.status == HttpStatusCode.Unauthorized) {
+            throw IllegalStateException("Требуется авторизация. Пожалуйста, укажите OAuth токен в настройках приложения.")
+        }
+        if (response.status.value !in 200..299) {
+            throw IllegalStateException("Ошибка получения альбомов артиста (HTTP ${response.status.value})")
+        }
+        val rawText = response.bodyAsText()
+        val root = json.parseToJsonElement(rawText).jsonObject
+        val resultObj = root["result"]?.jsonObject ?: return ArtistAlbumsPage()
+        val albumsArray = resultObj["albums"]?.jsonArray ?: JsonArray(emptyList())
+        val albums = albumsArray.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val id = obj["id"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (title.isBlank()) return@mapNotNull null
+            val artists = obj["artists"]?.jsonArray?.mapNotNull { artistElem ->
+                (artistElem as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+            }.orEmpty()
+            ArtistAlbumInfo(
+                id = id,
+                title = title,
+                version = obj["version"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() },
+                year = obj["year"]?.jsonPrimitive?.intOrNull,
+                releaseDate = obj["releaseDate"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() },
+                trackCount = obj["trackCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                coverUri = obj["coverUri"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() },
+                type = obj["type"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() },
+                metaType = obj["metaType"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() },
+                artists = artists,
+            )
+        }
+        val pagerObj = resultObj["pager"]?.jsonObject
+        val total = pagerObj?.get("total")?.jsonPrimitive?.intOrNull ?: albums.size
+        val responsePage = pagerObj?.get("page")?.jsonPrimitive?.intOrNull ?: page
+        val perPage = pagerObj?.get("perPage")?.jsonPrimitive?.intOrNull ?: pageSize
+        return ArtistAlbumsPage(
+            albums = albums,
+            total = total,
+            page = responsePage,
+            perPage = perPage,
+        )
+    }
+
     suspend fun getTracksDetails(trackIds: List<String>): YandexTracksDetailsResponse {
         val yandexIds = trackIds.filterNot { io.github.audiz.external.isExternalTrackId(it) }
         if (yandexIds.isEmpty()) return YandexTracksDetailsResponse(result = emptyList())

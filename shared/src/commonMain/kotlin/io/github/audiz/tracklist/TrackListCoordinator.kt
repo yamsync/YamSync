@@ -117,6 +117,12 @@ class TrackListCoordinator(
 
     var currentScreenTitle by mutableStateOf("Загружено треков")
 
+    var currentArtistId by mutableStateOf<String?>(null)
+        private set
+
+    var currentArtistName by mutableStateOf<String?>(null)
+        private set
+
     var tracksListOrigin by mutableStateOf(TracksListOrigin.HOME)
 
     var activeBrowsedFolderSource by mutableStateOf<CustomMediaSource?>(null)
@@ -233,6 +239,8 @@ class TrackListCoordinator(
     fun startPagination(
         title: String = "Загружено треков",
         userPlaylist: PlaylistInfo? = null,
+        artistId: String? = null,
+        artistName: String? = null,
         restoreTrackId: String? = null,
         origin: TracksListOrigin? = null,
         cacheKey: String? = null,
@@ -250,6 +258,8 @@ class TrackListCoordinator(
         viewedUserPlaylist = userPlaylist
         if (updatePlaylistContext && !isBrowsingPreview) playlistManager.currentOpenUserPlaylist = userPlaylist
         currentScreenTitle = title
+        currentArtistId = artistId
+        currentArtistName = artistName
         val cleanTitle = title.removeSuffix(" [Офлайн-кеш]").trim()
         val resolvedCacheKey = cacheKey ?: cleanTitle
         currentCacheKey = resolvedCacheKey
@@ -497,6 +507,8 @@ class TrackListCoordinator(
         if (isYouTubeArtistId(artistId)) {
             startPagination(
                 title = title,
+                artistId = artistId,
+                artistName = artistName,
                 cacheKey = cacheKey,
                 restoreTrackId = restoreTrackId,
                 updatePlaylistContext = recordPlaybackSession,
@@ -509,6 +521,8 @@ class TrackListCoordinator(
         } else {
             startPagination(
                 title = title,
+                artistId = artistId,
+                artistName = artistName,
                 cacheKey = cacheKey,
                 restoreTrackId = restoreTrackId,
                 updatePlaylistContext = recordPlaybackSession,

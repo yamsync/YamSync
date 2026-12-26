@@ -1,6 +1,7 @@
 package io.github.audiz.api
 
 import io.github.audiz.external.deezer.DeezerRecommendationClient
+import io.github.audiz.external.isYouTubeArtistId
 import io.github.audiz.external.isYouTubeBrowseId
 import io.github.audiz.external.soundcloud.SoundCloudClient
 import io.github.audiz.external.youtube.YouTubeMusicClient
@@ -115,6 +116,39 @@ class MusicRepository(
 
     suspend fun getTrackIds(artistId: String): YandexArtistTrackIdsResponse =
         searchClient.getTrackIds(artistId)
+
+    suspend fun getArtistAlbums(
+        artistId: String,
+        page: Int = 0,
+        pageSize: Int = 50,
+        sortBy: String = "year",
+    ): ArtistAlbumsPage = if (isYouTubeArtistId(artistId)) {
+        val result = youTubeMusicClient.getArtistReleases(
+            artistBrowseId = artistId,
+            artistName = "",
+            minYear = 0,
+        )
+        val mapped = result.releases.map { r ->
+            ArtistAlbumInfo(
+                id = r.id,
+                externalBrowseId = r.externalBrowseId,
+                title = r.title,
+                year = r.year,
+                trackCount = r.trackCount,
+                coverUri = r.coverUri,
+                type = r.type,
+                artists = r.artists,
+            )
+        }
+        ArtistAlbumsPage(
+            albums = mapped,
+            total = mapped.size,
+            page = 0,
+            perPage = mapped.size,
+        )
+    } else {
+        searchClient.getArtistAlbums(artistId, page = page, pageSize = pageSize, sortBy = sortBy)
+    }
 
     suspend fun getTracksDetails(trackIds: List<String>): YandexTracksDetailsResponse =
         searchClient.getTracksDetails(trackIds)

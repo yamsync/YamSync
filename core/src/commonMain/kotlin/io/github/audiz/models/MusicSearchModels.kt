@@ -109,6 +109,49 @@ data class AlbumInfo(
 )
 
 @Serializable
+data class ArtistAlbumInfo(
+    val id: Long = 0L,
+    val externalBrowseId: String? = null,
+    val title: String = "",
+    val version: String? = null,
+    val year: Int? = null,
+    val releaseDate: String? = null,
+    val trackCount: Int = 0,
+    val coverUri: String? = null,
+    val type: String? = null,
+    val metaType: String? = null,
+    val artists: List<String> = emptyList(),
+) {
+    val stableKey: String
+        get() = externalBrowseId?.takeIf { it.isNotBlank() } ?: "album:$id"
+
+    val displayTitle: String
+        get() = if (!version.isNullOrBlank() && !title.contains(version, ignoreCase = true)) {
+            "$title ($version)"
+        } else {
+            title
+        }
+
+    val isSingleOrEp: Boolean
+        get() {
+            val normalizedType = type?.lowercase()?.trim()
+            val normalizedMeta = metaType?.lowercase()?.trim()
+            return normalizedType == "single" || normalizedType == "ep" ||
+                normalizedMeta == "single" || normalizedMeta == "ep"
+        }
+}
+
+data class ArtistAlbumsPage(
+    val albums: List<ArtistAlbumInfo> = emptyList(),
+    val total: Int = albums.size,
+    val page: Int = 0,
+    val perPage: Int = albums.size,
+) {
+    val hasMore: Boolean
+        get() = perPage > 0 && ((page + 1) * perPage) < total && albums.isNotEmpty()
+}
+
+@Serializable
 data class TrackInfo(
     val id: String,
     val title: String,
