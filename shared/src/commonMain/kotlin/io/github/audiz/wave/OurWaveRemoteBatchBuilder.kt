@@ -323,6 +323,18 @@ internal class OurWaveRemoteBatchBuilder(
         }
         if (filtered.isEmpty()) return null
 
+        val remoteDtoByTrackId = HashMap<String, io.github.audiz.wave.remote.RemoteTrackDto>(
+            responsePair.second.tracks.size * 4,
+        ).apply {
+            for (dto in responsePair.second.tracks) {
+                dto.yandexTrackId?.takeIf { it > 0L }?.let { put(normalizeCanonicalTrackId(it.toString()), dto) }
+                dto.ytVideoId?.trim()?.takeIf { it.isNotEmpty() }?.let { put(normalizeCanonicalTrackId("yt:$it"), dto) }
+            }
+        }
+        fun findRemoteDto(track: FullTrackInfo): io.github.audiz.wave.remote.RemoteTrackDto? =
+            remoteDtoByTrackId[normalizeCanonicalTrackId(track.id)]
+                ?: track.realId?.let { remoteDtoByTrackId[normalizeCanonicalTrackId(it)] }
+
         val orderedTracks: List<FullTrackInfo>
         val traceItems: List<WaveScoreTraceItem>
         if (vectorMap != null) {
@@ -356,6 +368,17 @@ internal class OurWaveRemoteBatchBuilder(
             }
             val audioFeatures = getAudioFeaturesByTaste()
             val acousticTarget = OurWaveRanker.buildAcousticTarget(sessionMood, audioFeatures)
+            data class ScoredRemoteTrack(
+                val track: FullTrackInfo,
+                val clientScore: Float,
+                val isLiked: Boolean,
+                val frozenFeatures: List<Float>,
+                val priorScore: Float,
+                val personalOffset: Float,
+                val acousticOffset: Float?,
+                val reasonCode: String?,
+                val itemVerifyToken: ULong?,
+            )
             val scored = filtered.mapIndexed { idx, track ->
                 val rawArt = track.artists.firstOrNull()?.name.orEmpty()
                 val normArt = normalizeTrackTastePart(rawArt)
@@ -377,11 +400,12 @@ internal class OurWaveRemoteBatchBuilder(
                 for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
                     deltaDot += aggTaste.deltaWeights[k] * bd.features[k]
                 }
-                val acousticAdj = if (acousticTarget != null) {
-                    OurWaveRanker.scoreAcousticAlignment(keys, acousticTarget, audioFeatures)
+                val acousticOffset = if (acousticTarget != null) {
+                    OurWaveRanker.scoreAcousticAlignmentOrNull(keys, acousticTarget, audioFeatures)
                 } else {
-                    0f
+                    null
                 }
+                val acousticAdj = acousticOffset ?: 0f
                 val zRank = (meanRank - idx) / stdRank
                 val negArtistPen = if (rawArtW <= -0.5f) -1.5f else 0f
                 val clientScore = zRank +
@@ -390,25 +414,46 @@ internal class OurWaveRemoteBatchBuilder(
                     0.25f * freshAdj.coerceIn(-2f, 2f) +
                     acousticAdj +
                     negArtistPen
-                Triple(track, clientScore, isLiked)
-            }.sortedByDescending { it.second }.take(batchSize)
-
-            orderedTracks = scored.map { it.first }
-            traceItems = scored.map { (track, sc, isLiked) ->
-                WaveScoreTraceItem(
-                    id = track.id,
-                    artist = track.artists.joinToString(", ") { it.name },
-                    title = track.title,
-                    genre = track.albums.firstOrNull()?.genre,
-                    year = track.albums.firstOrNull()?.year,
-                    originSeed = "remote_server",
+                val dto = findRemoteDto(track)
+                ScoredRemoteTrack(
+                    track = track,
+                    clientScore = clientScore,
                     isLiked = isLiked,
-                    score = sc,
+                    frozenFeatures = bd.features.map { v ->
+                        val clean = if (v.isFinite()) v.coerceIn(-10f, 10f) else 0f
+                        round4(clean)
+                    },
+                    priorScore = round4(bd.priorScore.coerceIn(-25f, 25f)),
+                    personalOffset = round4(bd.personalOffset.coerceIn(-25f, 25f)),
+                    acousticOffset = acousticOffset?.let { round4(it.coerceIn(-0.5f, 0.5f)) },
+                    reasonCode = dto?.reasonCode?.takeIf { it.isNotBlank() },
+                    itemVerifyToken = dto?.itemVerifyToken,
+                )
+            }.sortedByDescending { it.clientScore }.take(batchSize)
+
+            orderedTracks = scored.map { it.track }
+            traceItems = scored.map { item ->
+                WaveScoreTraceItem(
+                    id = item.track.id,
+                    artist = item.track.artists.joinToString(", ") { it.name },
+                    title = item.track.title,
+                    genre = item.track.albums.firstOrNull()?.genre,
+                    year = item.track.albums.firstOrNull()?.year,
+                    originSeed = "remote_server",
+                    isLiked = item.isLiked,
+                    score = item.clientScore,
+                    frozenFeatures = item.frozenFeatures,
+                    priorScore = item.priorScore,
+                    personalOffset = item.personalOffset,
+                    acousticOffset = item.acousticOffset,
+                    reasonCode = item.reasonCode,
+                    itemVerifyToken = item.itemVerifyToken,
                 )
             }
         } else {
             orderedTracks = filtered.take(batchSize)
             traceItems = orderedTracks.mapIndexed { idx, track ->
+                val dto = findRemoteDto(track)
                 WaveScoreTraceItem(
                     id = track.id,
                     artist = track.artists.joinToString(", ") { it.name },
@@ -418,6 +463,8 @@ internal class OurWaveRemoteBatchBuilder(
                     originSeed = "remote_server",
                     isLiked = OurWaveRanker.trackTasteKeys(track).any { it in profile.likedKeys },
                     score = (orderedTracks.size - idx).toFloat(),
+                    reasonCode = dto?.reasonCode?.takeIf { it.isNotBlank() },
+                    itemVerifyToken = dto?.itemVerifyToken,
                 )
             }
         }
@@ -485,8 +532,13 @@ internal class OurWaveRemoteBatchBuilder(
             switchbackExp = sbAssignment?.experimentName,
             switchbackArm = sbAssignment?.arm?.id,
             switchbackBlockId = sbAssignment?.blockId,
+            batchPhase = sessionMood.phase,
+            batchShiftRatio = sessionMood.shiftRatio,
+            remoteModelVersion = responsePair.second.modelVersion,
         )
     }
+
+    private fun round4(value: Float): Float = kotlin.math.round(value * 10_000f) / 10_000f
 
     private fun buildRemoteTasteArtists(
         profile: OurWaveTasteProfile,

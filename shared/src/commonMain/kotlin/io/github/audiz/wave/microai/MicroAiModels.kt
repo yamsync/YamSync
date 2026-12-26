@@ -256,4 +256,6 @@ internal data class MicroAiScoreBreakdown(
     val bestClusterIndex: Int,
     val isOov: Boolean,
     val tasteDirAdj: Float = 0f,
+    val priorScore: Float = logit,
+    val personalOffset: Float = 0f,
 )

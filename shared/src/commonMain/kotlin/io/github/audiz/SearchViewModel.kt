@@ -22,6 +22,10 @@ import io.github.audiz.wave.remote.RemoteActivationResult
 import io.github.audiz.wave.remote.RemoteTasteArtist
 import io.github.audiz.wave.remote.RemoteWaveConnectionUiState
 import io.github.audiz.wave.remote.RemoteWaveCoordinator
+import io.github.audiz.wave.telemetry.WaveTelemetryModelDeltaInput
+import io.github.audiz.wave.telemetry.WaveTelemetryPreview
+import io.github.audiz.wave.telemetry.WaveTelemetryQueueStore
+import io.github.audiz.wave.telemetry.WaveTelemetryUploader
 import io.github.audiz.models.SearchResults
 import io.github.audiz.models.TypedResult
 import io.github.audiz.models.toTrackInfo
@@ -80,6 +84,7 @@ import io.github.audiz.search.buildSearchSuggestions
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -662,6 +667,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
         val albumId = playerAlbumId ?: currentWaveTrack?.albums?.firstOrNull()?.id
         playlistManager.dislikeTrack(trackId, albumId) {
+            waveManager.markActiveTrackDisliked(trackId)
             playNextTrack(source = TrackPlaySource.PLAY)
         }
         playbackManager.systemMediaControls.updateLikedState(false)
@@ -672,6 +678,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         val trackId = playerTrackId ?: currentWaveTrack?.id ?: return
         val albumId = playerAlbumId ?: currentWaveTrack?.albums?.firstOrNull()?.id
         playlistManager.toggleDislike(trackId, albumId) {
+            waveManager.markActiveTrackDisliked(trackId)
             playNextTrack(source = TrackPlaySource.PLAY)
         }
         val isLikedNow = playlistManager.isTrackLiked(trackId)
@@ -1076,6 +1083,65 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val remoteWaveConnectionState: RemoteWaveConnectionUiState
         get() = remoteWaveCoordinator.uiState
 
+    internal val waveTelemetryQueueStore: WaveTelemetryQueueStore = WaveTelemetryQueueStore(
+        scope = viewModelScope,
+        getMusicStoragePath = { settingsManager.musicStoragePath },
+        isOptInEnabled = { settingsManager.isWaveTelemetryOptIn },
+        getArtistVectorMap = { artistVectorMap },
+        onEventRecorded = { queuedCount ->
+            waveTelemetryUploader.onEventRecorded(queuedCount)
+        },
+    )
+
+    internal val waveTelemetryUploader: WaveTelemetryUploader = WaveTelemetryUploader(
+        scope = viewModelScope,
+        queueStore = waveTelemetryQueueStore,
+        isOptInEnabled = { settingsManager.isWaveTelemetryOptIn },
+        recSysClient = recSysWaveClient,
+        modelDeltaProvider = ::buildTelemetryModelDelta,
+        proxyHttpClientProvider = {
+            if (settingsManager.proxySettings.appliesToExternal()) {
+                repository.externalHttpClientHolder.client
+            } else {
+                null
+            }
+        },
+    )
+
+    val isWaveTelemetryOptIn: Boolean
+        get() = settingsManager.isWaveTelemetryOptIn
+
+    val waveTelemetryQueuedCount: Int
+        get() = waveTelemetryQueueStore.queuedEventsCount
+
+    private fun buildTelemetryModelDelta(): WaveTelemetryModelDeltaInput? {
+        val agg = tasteModelStore.snapshotAggregated()
+        if (agg.totalSteps < 50L) return null
+        return WaveTelemetryModelDeltaInput(
+            weightsEpoch = agg.weightsEpoch,
+            deltaWeights = agg.deltaWeights.toList(),
+            deltaBias = agg.bias,
+            totalSteps = agg.totalSteps,
+        )
+    }
+
+    suspend fun loadWaveTelemetryPreview(): WaveTelemetryPreview = withContext(DispatcherIO) {
+        if (settingsManager.isWaveTelemetryOptIn) {
+            waveTelemetryQueueStore.awaitLoaded()
+        }
+        val map = artistVectorMap
+        val agg = tasteModelStore.snapshotAggregated()
+        val modelVer = remoteWaveCoordinator.lastServerModelVersion
+            .takeIf { it > 0 }
+            ?: (map?.version ?: 1)
+        waveTelemetryQueueStore.buildPreview(
+            basisEpoch = map?.basisEpoch ?: 1,
+            weightsEpoch = agg.weightsEpoch,
+            modelVer = modelVer,
+            modelDelta = buildTelemetryModelDelta(),
+        )
+    }
+
     fun activateRemoteWaveTicket(
         rawTicketOrUri: String,
         onComplete: ((Boolean, String) -> Unit)? = null,
@@ -1104,8 +1170,15 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         waveManager.onRemoteWaveModeChanged(if (enabled) "A/B-тест включён" else "режим только ИИ+")
     }
 
-    fun toggleRemoteWaveFeedbackOptIn(optIn: Boolean) {
-        remoteWaveCoordinator.toggleFeedbackOptIn(optIn)
+    fun toggleWaveTelemetryOptIn(enabled: Boolean) {
+        settingsManager.toggleWaveTelemetryOptIn(enabled)
+        remoteWaveCoordinator.toggleFeedbackOptIn(enabled)
+        waveTelemetryUploader.onOptInChanged(enabled)
+        if (!enabled) {
+            waveTelemetryQueueStore.clearImmediately()
+        } else {
+            waveTelemetryQueueStore.preload()
+        }
     }
 
     fun disconnectRemoteWave() {
@@ -1907,7 +1980,36 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         tasteModelStore.preload()
         deadTrackIdsStore.preload()
         remoteWaveCoordinator.preloadPersonalPack()
+        if (remoteWaveCoordinator.uiState.feedbackOptIn != settingsManager.isWaveTelemetryOptIn) {
+            remoteWaveCoordinator.toggleFeedbackOptIn(settingsManager.isWaveTelemetryOptIn)
+        }
         waveManager.attachRemoteWaveCoordinator(remoteWaveCoordinator)
+        waveManager.attachTelemetryQueue(
+            queueStore = waveTelemetryQueueStore,
+            getAudioFeatures = { track ->
+                trackLoudnessStore.findAudioFeatures(
+                    filePath = track.id.takeIf { it.startsWith("local:") }?.removePrefix("local:"),
+                    artist = track.artists.joinToString(", ") { it.name },
+                    title = track.title,
+                )
+            },
+        )
+        if (settingsManager.isWaveTelemetryOptIn) {
+            waveTelemetryQueueStore.preload()
+            waveTelemetryUploader.scheduleStartupFlush()
+        }
+        viewModelScope.launch {
+            snapshotFlow {
+                waveManager.isWaveMode &&
+                    waveManager.isOurWaveActive &&
+                    playbackManager.isPlaying &&
+                    !playbackManager.isPaused
+            }
+                .distinctUntilChanged()
+                .collect { active ->
+                    waveTelemetryUploader.onWavePlaybackActiveChanged(active)
+                }
+        }
         waveManager.attachMicroAi(
             tasteModelStore = tasteModelStore,
             getArtistVectorMap = { artistVectorMap },
@@ -3223,6 +3325,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         tasteModelStore.close()
         deadTrackIdsStore.close()
         ourWaveTraceLogger.close()
+        waveTelemetryUploader.close()
+        waveTelemetryQueueStore.close()
         trackPlayStatsStore.close()
         listeningDailyStore.close()
         trackLoudnessStore.close()

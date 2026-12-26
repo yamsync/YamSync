@@ -306,8 +306,17 @@ internal object MicroAiRanker {
         }
 
         val contributions = FloatArray(MicroAiWeightSpec.FEATURE_COUNT)
+        var priorScore = MicroAiWeightSpec.PRIOR_BIAS
         var logit = MicroAiWeightSpec.PRIOR_BIAS + context.aggregated.bias
         for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
+            if (MicroAiWeightSpec.isFeatureActive(k, context.mode, phase, isFocused)) {
+                priorScore += MicroAiWeightSpec.priorWeight(
+                    index = k,
+                    mode = context.mode,
+                    phase = phase,
+                    featureValue = x[k],
+                ) * x[k]
+            }
             val wEff = MicroAiWeightSpec.effectiveWeight(
                 index = k,
                 mode = context.mode,
@@ -341,6 +350,8 @@ internal object MicroAiRanker {
             bestClusterIndex = bestClusterIdx,
             isOov = candSlots == null,
             tasteDirAdj = tasteDirAdj,
+            priorScore = priorScore,
+            personalOffset = logit - priorScore,
         )
     }
 

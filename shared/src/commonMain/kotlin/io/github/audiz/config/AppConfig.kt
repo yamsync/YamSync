@@ -49,6 +49,7 @@ object AppConfigKeys {
     const val WAVE_FALLBACKS_ENABLED = "wave_fallbacks_enabled"
     const val WAVE_SOUNDCLOUD_ENABLED = "wave_soundcloud_enabled"
     const val WAVE_SERVER_CREDENTIALS = "wave_server_credentials"
+    const val WAVE_TELEMETRY_OPT_IN = "wave_telemetry_opt_in"
     const val AI_WAVE_SETTINGS = "ai_wave_settings"
     const val CUSTOM_LOCAL_SOURCES = "custom_local_sources"
     const val LAST_PLAYBACK_SESSION = "last_playback_session"

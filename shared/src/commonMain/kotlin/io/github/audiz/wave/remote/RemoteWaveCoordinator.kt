@@ -66,6 +66,10 @@ internal class RemoteWaveCoordinator(
     @Volatile
     private var loadedPersonalPack: PersonalPack? = null
 
+    @Volatile
+    var lastServerModelVersion: Int = 0
+        private set
+
     private val recentRemoteTracks = LinkedHashMap<String, FullTrackInfo>()
     private val trackVectorsById = LinkedHashMap<String, FloatArray>()
     private val reasonByTrackId = LinkedHashMap<String, Pair<Int, String>>()
@@ -266,6 +270,9 @@ internal class RemoteWaveCoordinator(
         return when (val result = client.fetchNext(request, isBackgroundPrefetch)) {
             is RemoteNextCallResult.Success -> {
                 val resp = result.response
+                if (resp.modelVersion > 0) {
+                    lastServerModelVersion = resp.modelVersion
+                }
                 val tracks = ArrayList<FullTrackInfo>(resp.tracks.size)
                 val sameEpoch = clientBasisEpoch != null && clientBasisEpoch == resp.serverBasisEpoch
                 for (dto in resp.tracks) {

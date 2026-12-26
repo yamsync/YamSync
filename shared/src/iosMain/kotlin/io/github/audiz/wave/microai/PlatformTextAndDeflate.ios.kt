@@ -7,6 +7,8 @@ import kotlinx.cinterop.usePinned
 import platform.Foundation.NSData
 import platform.Foundation.NSDataCompressionAlgorithmZlib
 import platform.Foundation.NSString
+import platform.Foundation.NSUUID
+import platform.Foundation.compressedDataUsingAlgorithm
 import platform.Foundation.create
 import platform.Foundation.decompressedDataUsingAlgorithm
 import platform.Foundation.precomposedStringWithCanonicalMapping
@@ -39,3 +41,23 @@ internal actual fun inflateRawDeflate(compressed: ByteArray, expectedUncompresse
     }
     return out
 }
+
+internal actual fun deflateRaw(input: ByteArray): ByteArray {
+    if (input.isEmpty()) return byteArrayOf(0x03, 0x00)
+    // NSDataCompressionAlgorithmZlib encodes raw DEFLATE (RFC 1951, wbits=-15) without zlib headers.
+    val nsData = input.usePinned { pinned ->
+        NSData.create(bytes = pinned.addressOf(0), length = input.size.toULong())
+    }
+    val compressed = nsData.compressedDataUsingAlgorithm(NSDataCompressionAlgorithmZlib, error = null)
+        ?: error("Failed to deflate raw DEFLATE payload")
+    val outLen = compressed.length.toInt()
+    if (outLen <= 0) return byteArrayOf(0x03, 0x00)
+    val out = ByteArray(outLen)
+    out.usePinned { pinned ->
+        memcpy(pinned.addressOf(0), compressed.bytes, outLen.toULong())
+    }
+    return out
+}
+
+internal actual fun generateRandomHex128(): String =
+    NSUUID.UUID().UUIDString.replace("-", "").lowercase()

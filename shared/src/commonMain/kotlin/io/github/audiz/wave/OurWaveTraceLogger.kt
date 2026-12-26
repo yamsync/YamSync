@@ -13,6 +13,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 
 @Serializable
@@ -44,6 +45,12 @@ internal data class WaveScoreTraceItem(
     val tdiRankA: Int = -1,
     val tdiRankB: Int = -1,
     val hookSource: String? = null,
+    @Transient val frozenFeatures: List<Float>? = null,
+    @Transient val priorScore: Float? = null,
+    @Transient val personalOffset: Float? = null,
+    @Transient val acousticOffset: Float? = null,
+    @Transient val reasonCode: String? = null,
+    @Transient val itemVerifyToken: ULong? = null,
 )
 
 @Serializable

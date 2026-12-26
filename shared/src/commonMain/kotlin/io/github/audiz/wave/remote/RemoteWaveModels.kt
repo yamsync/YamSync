@@ -171,6 +171,7 @@ internal data class RemoteTrackDto(
     @SerialName("popularity_bucket") val popularityBucket: Int = 0,
     @SerialName("reason_code") val reasonCode: String = "session_vibe",
     @SerialName("v32_b64") val trackVecB64: String? = null,
+    @SerialName("item_verify_token") val itemVerifyToken: ULong? = null,
 )
 
 @Serializable
@@ -180,6 +181,7 @@ internal data class RemoteNextResponse(
     @SerialName("ota_update_available") val updateAvailable: Boolean = false,
     @SerialName("cold_start") val coldStart: Boolean = false,
     val tracks: List<RemoteTrackDto> = emptyList(),
+    @SerialName("batch_nonce") val batchNonce: ULong? = null,
 )
 
 @Serializable

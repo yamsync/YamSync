@@ -54,6 +54,7 @@ internal data class AggregatedTasteModel(
     val artistTaste: Map<String, AggregatedArtistTaste>,
     val tasteVectorEpoch: Int = 0,
     val tasteVector: FloatArray = FloatArray(0),
+    val weightsEpoch: Int = 0,
 ) {
     val userSkipRate: Float
         get() = ((totalSkips.toFloat() + 10f * 0.35f) / (totalPlays.toFloat() + 10f)).coerceIn(0.05f, 0.90f)
@@ -264,6 +265,7 @@ internal object MicroAiCrdt {
             artistTaste = artistAcc,
             tasteVectorEpoch = latestVecEpoch,
             tasteVector = aggTasteVec,
+            weightsEpoch = CURRENT_WEIGHTS_EPOCH,
         )
     }
 

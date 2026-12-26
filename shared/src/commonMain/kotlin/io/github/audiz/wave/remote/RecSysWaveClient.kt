@@ -590,8 +590,8 @@ internal class RecSysWaveClient(
         }
     }
 
-    private fun maybeApplyRedirectHeader(response: HttpResponse, currentBaseUrl: String) {
-        val nextUrl = extractRedirectBaseUrl(response, currentBaseUrl)
+    internal fun applyRedirectBaseUrl(rawRedirect: String?, currentBaseUrl: String) {
+        val nextUrl = resolveRedirectBaseUrl(rawRedirect, currentBaseUrl)
         if (nextUrl != currentBaseUrl) {
             synchronized(credLock) {
                 if (credentials.apiBaseUrl == currentBaseUrl) {
@@ -601,8 +601,15 @@ internal class RecSysWaveClient(
         }
     }
 
-    private fun extractRedirectBaseUrl(response: HttpResponse, currentBaseUrl: String): String {
-        val raw = response.headers[HEADER_REDIRECT]?.trim()?.trimEnd('/').orEmpty()
+    private fun maybeApplyRedirectHeader(response: HttpResponse, currentBaseUrl: String) {
+        applyRedirectBaseUrl(response.headers[HEADER_REDIRECT], currentBaseUrl)
+    }
+
+    private fun extractRedirectBaseUrl(response: HttpResponse, currentBaseUrl: String): String =
+        resolveRedirectBaseUrl(response.headers[HEADER_REDIRECT], currentBaseUrl)
+
+    private fun resolveRedirectBaseUrl(rawRedirect: String?, currentBaseUrl: String): String {
+        val raw = rawRedirect?.trim()?.trimEnd('/').orEmpty()
         if (raw.isEmpty()) return currentBaseUrl
         val isHttps = raw.startsWith("https://", ignoreCase = true)
         val allowHttp = currentBaseUrl.startsWith("http://", ignoreCase = true) && raw.startsWith("http://", ignoreCase = true)

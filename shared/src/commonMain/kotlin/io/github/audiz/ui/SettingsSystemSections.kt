@@ -6,14 +6,17 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.OpenInNew
@@ -42,11 +45,14 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.audiz.YandexCookieService
 import io.github.audiz.api.PlusStatus
 import io.github.audiz.player.RecentPlaybackHistory
+import io.github.audiz.wave.telemetry.WaveTelemetryPreview
 import kotlin.math.roundToInt
 
 
@@ -307,9 +313,19 @@ internal fun WaveConnectionSettings(state: SettingsState, actions: SettingsActio
         onActivate = actions.onActivateRemoteWaveTicket,
         onToggleEnabled = actions.onToggleRemoteWaveEnabled,
         onToggleAbTestEnabled = actions.onToggleRemoteWaveAbTestEnabled,
-        onToggleFeedbackOptIn = actions.onToggleRemoteWaveFeedbackOptIn,
         onRefreshPack = actions.onRefreshRemoteWavePack,
         onDisconnect = actions.onDisconnectRemoteWave,
+    )
+
+    Spacer(modifier = Modifier.height(14.dp))
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+    Spacer(modifier = Modifier.height(14.dp))
+
+    WaveTelemetryOptInCard(
+        optInEnabled = state.waveTelemetryOptIn,
+        queuedEventsCount = state.waveTelemetryQueuedCount,
+        onToggleOptIn = actions.onToggleWaveTelemetryOptIn,
+        onLoadPreview = actions.onLoadWaveTelemetryPreview,
     )
 
     Spacer(modifier = Modifier.height(14.dp))
@@ -412,7 +428,6 @@ private fun RemoteWaveServerSettingsCard(
     onActivate: (String) -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleAbTestEnabled: (Boolean) -> Unit,
-    onToggleFeedbackOptIn: (Boolean) -> Unit,
     onRefreshPack: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -551,31 +566,6 @@ private fun RemoteWaveServerSettingsCard(
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "Обезличенная статистика качества",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "Раз в сутки отправлять суммарные счётчики дослушиваний без названий треков и артистов.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = remote.feedbackOptIn,
-                    onCheckedChange = onToggleFeedbackOptIn,
-                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                )
-            }
         }
 
         remote.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
@@ -593,6 +583,234 @@ private fun RemoteWaveServerSettingsCard(
             )
         }
     }
+}
+
+@Composable
+private fun WaveTelemetryOptInCard(
+    optInEnabled: Boolean,
+    queuedEventsCount: Int,
+    onToggleOptIn: (Boolean) -> Unit,
+    onLoadPreview: (suspend () -> WaveTelemetryPreview)?,
+) {
+    val colors = MaterialTheme.colorScheme
+    var showPreviewDialog by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isCompact = maxWidth < 400.dp
+        val cardPadding = if (isCompact) 10.dp else 12.dp
+
+        Card(
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = colors.surfaceVariant.copy(alpha = 0.25f),
+            ),
+            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(cardPadding),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Анонимная статистика подбора",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Помогает улучшать качество «Нашей Волны». Передаются только числовые оценки, длительность прослушивания и каталожные хеши — без названий треков, артистов, аккаунта и ID устройства.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = optInEnabled,
+                        onCheckedChange = onToggleOptIn,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    )
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { showPreviewDialog = true },
+                        enabled = onLoadPreview != null,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Description,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Посмотреть пример данных",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (optInEnabled && queuedEventsCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.primary.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.3f)),
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        ) {
+                            Text(
+                                text = "В очереди: $queuedEventsCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = if (optInEnabled) {
+                        "Локальная очередь хранится ограниченно на устройстве и немедленно удаляется при выключении переключателя."
+                    } else {
+                        "Выключено по умолчанию: данные не собираются и не отправляются."
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
+    if (showPreviewDialog && onLoadPreview != null) {
+        WaveTelemetryPreviewDialog(
+            onLoadPreview = onLoadPreview,
+            onDismiss = { showPreviewDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun WaveTelemetryPreviewDialog(
+    onLoadPreview: suspend () -> WaveTelemetryPreview,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val clipboardManager = LocalClipboardManager.current
+    var preview by remember { mutableStateOf<WaveTelemetryPreview?>(null) }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        preview = onLoadPreview()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Пример отправляемых данных",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        text = {
+            val current = preview
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = when {
+                        current == null -> "Подготовка предпросмотра..."
+                        current.isLiveQueueData ->
+                            "Реальный следующий пакет из локальной очереди (всего событий в очереди: ${current.queuedEventsCount})."
+                        else ->
+                            "Локальная очередь пуста — показан пример структуры пакета. Названия треков, артисты и личные идентификаторы никогда не передаются."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 320.dp),
+                ) {
+                    val vScroll = rememberScrollState()
+                    val hScroll = rememberScrollState()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(vScroll)
+                            .horizontalScroll(hScroll)
+                            .padding(10.dp),
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = current?.json ?: "{}",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                ),
+                                color = colors.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+            ) {
+                Text("Закрыть", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = {
+                    val jsonText = preview?.json ?: return@OutlinedButton
+                    clipboardManager.setText(AnnotatedString(jsonText))
+                    copied = true
+                },
+                enabled = preview != null,
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (copied) "Скопировано" else "Копировать JSON",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+    )
 }
 
 @Composable

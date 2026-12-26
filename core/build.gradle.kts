@@ -65,10 +65,25 @@ val generateSecurityConfig = tasks.register("generateSecurityConfig") {
     }
 }
 
+val telemetryBaseUrl: String = (
+    providers.environmentVariable("YAMSYNC_TELEMETRY_URL").orNull?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: localProps.getProperty("yamsync.telemetryUrl")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: ""
+).trimEnd('/')
+
 val generateBuildInfo = tasks.register("generateBuildInfo") {
     val outputDir = layout.buildDirectory.dir("generated/source/buildinfo/commonMain/kotlin")
     val version = appVersion
+    val escapedTelemetryUrl = telemetryBaseUrl
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("$", "\\$")
+    if (localPropsFile.exists()) {
+        inputs.file(localPropsFile)
+    }
     inputs.property("appVersion", version)
+    inputs.property("telemetryBaseUrl", telemetryBaseUrl)
     outputs.dir(outputDir)
     doLast {
         val targetFile = File(outputDir.get().asFile, "io/github/audiz/core/BuildInfo.kt")
@@ -79,6 +94,7 @@ val generateBuildInfo = tasks.register("generateBuildInfo") {
 
             object BuildInfo {
                 const val APP_VERSION: String = "$version"
+                const val TELEMETRY_BASE_URL: String = "$escapedTelemetryUrl"
             }
             """.trimIndent()
         )

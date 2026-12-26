@@ -108,6 +108,8 @@ data class SettingsState(
     val aiProviderTestResults: Map<String, AiProviderTestResult> = emptyMap(),
     val remoteWaveState: io.github.audiz.wave.remote.RemoteWaveConnectionUiState =
         io.github.audiz.wave.remote.RemoteWaveConnectionUiState(),
+    val waveTelemetryOptIn: Boolean = false,
+    val waveTelemetryQueuedCount: Int = 0,
 )
 
 data class SettingsActions(
@@ -169,7 +171,8 @@ data class SettingsActions(
     val onActivateRemoteWaveTicket: (String) -> Unit = {},
     val onToggleRemoteWaveEnabled: (Boolean) -> Unit = {},
     val onToggleRemoteWaveAbTestEnabled: (Boolean) -> Unit = {},
-    val onToggleRemoteWaveFeedbackOptIn: (Boolean) -> Unit = {},
+    val onToggleWaveTelemetryOptIn: (Boolean) -> Unit = {},
+    val onLoadWaveTelemetryPreview: (suspend () -> io.github.audiz.wave.telemetry.WaveTelemetryPreview)? = null,
     val onRefreshRemoteWavePack: () -> Unit = {},
     val onDisconnectRemoteWave: () -> Unit = {},
 )

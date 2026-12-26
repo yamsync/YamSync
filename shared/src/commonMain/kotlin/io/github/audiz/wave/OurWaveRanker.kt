@@ -863,11 +863,12 @@ internal object OurWaveRanker {
             } else {
                 0f
             }
-            val acousticAdjustment = if (acousticTarget != null) {
-                scoreAcousticAlignment(tasteKeys, acousticTarget, audioFeaturesByTaste)
+            val acousticOffset = if (acousticTarget != null) {
+                scoreAcousticAlignmentOrNull(tasteKeys, acousticTarget, audioFeaturesByTaste)
             } else {
-                0f
+                null
             }
+            val acousticAdjustment = acousticOffset ?: 0f
             val jitter = random.nextFloat() * 0.65f
             val baseScore = artistContribution + genreContribution + moodBreakdown.total + modeAdjustment +
                 freshnessAdjustment + sessionCooldown + acousticAdjustment + jitter
@@ -898,6 +899,7 @@ internal object OurWaveRanker {
                 vecRep = vecBreakdown.repulsion,
                 vecMeta = vecBreakdown.metaAdj,
                 jitter = jitter,
+                acousticOffset = acousticOffset?.let { round4(it.coerceIn(-0.5f, 0.5f)) },
             )
         }
 
@@ -1151,11 +1153,12 @@ internal object OurWaveRanker {
                 isLiked = isLiked,
                 isSoftLiked = isSoftLiked,
             )
-            val acousticAdjustment = if (acousticTarget != null) {
-                scoreAcousticAlignment(tasteKeys, acousticTarget, audioFeaturesByTaste)
+            val acousticOffset = if (acousticTarget != null) {
+                scoreAcousticAlignmentOrNull(tasteKeys, acousticTarget, audioFeaturesByTaste)
             } else {
-                0f
+                null
             }
+            val acousticAdjustment = acousticOffset ?: 0f
             val jitter = random.nextFloat() * 0.45f
             val c = breakdown.contributions
             val vecPos = c[MicroAiWeightSpec.IDX_COS_ACTIVE] + c[MicroAiWeightSpec.IDX_BEST_CLUSTER_SIM]
@@ -1166,6 +1169,11 @@ internal object OurWaveRanker {
                 breakdown.seasonalAdj +
                 acousticAdjustment
             val adjustedLogit = breakdown.logit + acousticAdjustment
+            val frozenFeatures = breakdown.features.map { v ->
+                val clean = if (v.isFinite()) v.coerceIn(-10f, 10f) else 0f
+                round4(clean)
+            }
+            val reasonCode = mapHookSourceToReasonCode(resolvedHookSource)
             RankedCandidate(
                 track = track,
                 primaryArtist = primaryArtist,
@@ -1188,6 +1196,11 @@ internal object OurWaveRanker {
                 jitter = jitter,
                 isHook = isLiked || explicitHookSource != null,
                 hookSource = resolvedHookSource,
+                frozenFeatures = frozenFeatures,
+                priorScore = round4(breakdown.priorScore.coerceIn(-25f, 25f)),
+                personalOffset = round4(breakdown.personalOffset.coerceIn(-25f, 25f)),
+                acousticOffset = acousticOffset?.let { round4(it.coerceIn(-0.5f, 0.5f)) },
+                reasonCode = reasonCode,
             )
         }
 
@@ -1600,6 +1613,11 @@ internal object OurWaveRanker {
         val jitter: Float,
         val isHook: Boolean = isFamiliar,
         val hookSource: String? = null,
+        val frozenFeatures: List<Float>? = null,
+        val priorScore: Float? = null,
+        val personalOffset: Float? = null,
+        val acousticOffset: Float? = null,
+        val reasonCode: String? = null,
     ) {
         fun toTraceItem(
             scoreOverride: Float = baseScore,
@@ -1636,6 +1654,11 @@ internal object OurWaveRanker {
             tdiRankA = tdiRankA,
             tdiRankB = tdiRankB,
             hookSource = hookSource,
+            frozenFeatures = frozenFeatures,
+            priorScore = priorScore,
+            personalOffset = personalOffset,
+            acousticOffset = acousticOffset,
+            reasonCode = reasonCode,
         )
 
         fun toMlPoolItem(
@@ -1869,13 +1892,29 @@ internal object OurWaveRanker {
         tasteKeys: List<String>,
         target: AcousticAnchorTarget,
         audioFeaturesByTaste: Map<String, TrackAudioFeatures>,
-    ): Float {
-        val feat = findAudioFeatures(tasteKeys, audioFeaturesByTaste) ?: return 0f
+    ): Float = scoreAcousticAlignmentOrNull(tasteKeys, target, audioFeaturesByTaste) ?: 0f
+
+    internal fun scoreAcousticAlignmentOrNull(
+        tasteKeys: List<String>,
+        target: AcousticAnchorTarget,
+        audioFeaturesByTaste: Map<String, TrackAudioFeatures>,
+    ): Float? {
+        val feat = findAudioFeatures(tasteKeys, audioFeaturesByTaste) ?: return null
         val energyDiff = abs(feat.energy - target.energy)
         val crestDiff = (abs(feat.crestDb - target.crestDb) / 14f).coerceIn(0f, 1f)
         val bassDiff = abs(feat.bassRatio - target.bassRatio)
         val mismatch = 0.55f * energyDiff + 0.30f * crestDiff + 0.15f * bassDiff
         return (((0.35f - mismatch) * 0.90f).coerceIn(-0.25f, 0.25f)) * target.phaseScale
+    }
+
+    internal fun mapHookSourceToReasonCode(hookSource: String?): String? = when (hookSource) {
+        WaveHookSource.LIKE.traceKey -> "hook_like"
+        WaveHookSource.SOFT_LIKE.traceKey -> "hook_soft_like"
+        WaveHookSource.PLAYLIST.traceKey -> "hook_playlist"
+        WaveHookSource.POPULAR_FLAGSHIP.traceKey -> "hook_flagship"
+        WaveHookSource.ANCHOR.traceKey -> "direct_anchor"
+        WaveHookSource.NEIGHBOR.traceKey -> "anchor_neighbor"
+        else -> null
     }
 
     private fun findAudioFeatures(

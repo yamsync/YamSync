@@ -339,6 +339,11 @@ class SettingsManager(
     )
         private set
 
+    var isWaveTelemetryOptIn by mutableStateOf(
+        loadAppConfig(AppConfigKeys.WAVE_TELEMETRY_OPT_IN) == "true"
+    )
+        private set
+
     var isTestingProxy by mutableStateOf(false)
         private set
 
@@ -378,6 +383,12 @@ class SettingsManager(
         isSoundCloudEnabled = enabled
         saveAppConfig(AppConfigKeys.SOUNDCLOUD_ENABLED, enabled.toString())
         repository.updateExternalSources(isYouTubeEnabled, isSoundCloudEnabled)
+    }
+
+    fun toggleWaveTelemetryOptIn(enabled: Boolean) {
+        if (isWaveTelemetryOptIn == enabled) return
+        isWaveTelemetryOptIn = enabled
+        saveAppConfig(AppConfigKeys.WAVE_TELEMETRY_OPT_IN, enabled.toString())
     }
 
     suspend fun testProxyConnection(settings: ProxySettings) {

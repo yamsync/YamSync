@@ -81,6 +81,9 @@ data class OurWaveBatchResult internal constructor(
     val switchbackArm: String? = null,
     val switchbackBlockId: String? = null,
     val anchorOriginSeedKeys: Set<String> = emptySet(),
+    val batchPhase: WaveMoodPhase? = null,
+    val batchShiftRatio: Float? = null,
+    val remoteModelVersion: Int? = null,
 )
 
 class OurWaveEngine internal constructor(
@@ -1521,6 +1524,8 @@ class OurWaveEngine internal constructor(
             switchbackArm = effectiveSwitchbackArm,
             switchbackBlockId = effectiveSwitchbackBlockId,
             anchorOriginSeedKeys = anchorOriginSeedKeys,
+            batchPhase = effectiveSessionMood.phase,
+            batchShiftRatio = effectiveSessionMood.shiftRatio,
         )
     }
 
@@ -1682,6 +1687,8 @@ class OurWaveEngine internal constructor(
             batchId = batchId,
             traceItemsByTrackId = traceItemsByTrackId,
             anchorOriginSeedKeys = offlineAnchorOriginKeys,
+            batchPhase = sessionMood.phase,
+            batchShiftRatio = sessionMood.shiftRatio,
         )
     }
 
