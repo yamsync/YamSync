@@ -86,6 +86,7 @@ internal class WaveSwitchbackController(
         mode: OurWaveMode,
         mapAvailable: Boolean,
         remoteServerAvailable: Boolean = false,
+        remoteAbTestEnabled: Boolean = true,
     ): SwitchbackAssignment {
         if (mode == OurWaveMode.OFFLINE || mode == OurWaveMode.AI_PROMPT) {
             return SwitchbackAssignment(
@@ -98,6 +99,13 @@ internal class WaveSwitchbackController(
             return SwitchbackAssignment(
                 experimentName = null,
                 arm = if (remoteServerAvailable) WavePoolArm.REMOTE_SERVER else WavePoolArm.LEGACY_RADIO,
+                blockId = null,
+            )
+        }
+        if (experimentMode == WavePoolExperimentMode.SWITCHBACK && remoteServerAvailable && !remoteAbTestEnabled) {
+            return SwitchbackAssignment(
+                experimentName = null,
+                arm = WavePoolArm.REMOTE_SERVER,
                 blockId = null,
             )
         }

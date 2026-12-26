@@ -79,6 +79,7 @@ internal class OurWaveRemoteBatchBuilder(
         youtubeAvailable: Boolean,
         isBackgroundPrefetch: Boolean,
         sbAssignment: io.github.audiz.wave.microai.SwitchbackAssignment?,
+        abTestEnabled: Boolean? = null,
     ): OurWaveBatchResult? {
         val allowedSources = buildList {
             if (allowYm) add("yandex")
@@ -430,6 +431,7 @@ internal class OurWaveRemoteBatchBuilder(
                 lockedGenres = sessionMood.lockedGenres.toList(),
                 cooledGenres = sessionMood.cooledGenres.toList(),
                 poolSize = rawTracks.size,
+                abTest = abTestEnabled,
                 switchbackExp = sbAssignment?.experimentName,
                 switchbackArm = sbAssignment?.arm?.id,
                 switchbackBlockId = sbAssignment?.blockId,
@@ -457,6 +459,7 @@ internal class OurWaveRemoteBatchBuilder(
             fallbackReason = null,
             batchId = batchId,
             traceItemsByTrackId = traceItemsByTrackId,
+            abTestEnabled = abTestEnabled,
             switchbackExp = sbAssignment?.experimentName,
             switchbackArm = sbAssignment?.arm?.id,
             switchbackBlockId = sbAssignment?.blockId,

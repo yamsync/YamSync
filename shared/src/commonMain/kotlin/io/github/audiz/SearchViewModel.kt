@@ -1096,6 +1096,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     fun toggleRemoteWaveEnabled(enabled: Boolean) {
         remoteWaveCoordinator.toggleEnabled(enabled)
+        waveManager.onRemoteWaveModeChanged(if (enabled) "сервер рекомендаций включён" else "сервер рекомендаций выключен")
+    }
+
+    fun toggleRemoteWaveAbTestEnabled(enabled: Boolean) {
+        remoteWaveCoordinator.toggleAbTestEnabled(enabled)
+        waveManager.onRemoteWaveModeChanged(if (enabled) "A/B-тест включён" else "режим только ИИ+")
     }
 
     fun toggleRemoteWaveFeedbackOptIn(optIn: Boolean) {

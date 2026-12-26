@@ -117,6 +117,8 @@ class WaveManager(
         val batchId: String?,
         val batchPos: Int,
         val traceItem: WaveScoreTraceItem?,
+        val source: String? = null,
+        val abTest: Boolean? = null,
         val switchbackExp: String? = null,
         val switchbackArm: String? = null,
         val switchbackBlockId: String? = null,
@@ -136,6 +138,8 @@ class WaveManager(
         val isSoftLikedBeforePlay: Boolean,
         val sessionArtistCooldownBeforePlay: Boolean,
         val scoreBreakdown: WaveScoreTraceItem?,
+        val source: String? = null,
+        val abTest: Boolean? = null,
         val switchbackExp: String? = null,
         val switchbackArm: String? = null,
         val switchbackBlockId: String? = null,
@@ -656,6 +660,19 @@ class WaveManager(
         )
     }
 
+    fun onRemoteWaveModeChanged(reason: String) {
+        if (!isWaveMode || !isOurWaveActive) return
+        val mode = OurWaveSeeds.modeForSeeds(currentWaveSeeds)
+        if (mode != OurWaveMode.PERSONAL && mode != OurWaveMode.DISCOVER && mode != OurWaveMode.TRACK) return
+        val current = currentWaveTrack ?: return
+        AppLogger.i("WaveManager", "🌊 Настройки источника волны изменены ($reason) — обновляем хвост очереди")
+        rebuildOurWaveTail(
+            triggerTrack = current,
+            currentPlayingTrack = current,
+            reason = reason,
+        )
+    }
+
     val isOurWaveActive: Boolean
         get() = OurWaveSeeds.isOurWaveSeeds(currentWaveSeeds)
 
@@ -709,7 +726,9 @@ class WaveManager(
             remoteWaveCoordinator?.resetSessionEvents()
             likedDuringCurrentPlayTrackId = null
             lastEvaluatedOurWavePlayId = null
-            if (OurWaveSeeds.isOurWaveSeeds(seeds)) {
+            if (OurWaveSeeds.isOurWaveSeeds(seeds) &&
+                !(remoteWaveCoordinator?.isConnectedAndEnabled == true && remoteWaveCoordinator?.isAbTestEnabled == false)
+            ) {
                 switchbackController?.onNewSessionStarted()
             }
         }
@@ -1308,6 +1327,15 @@ class WaveManager(
         val wasFallback = isWaveFallback
         effectiveWaveSource = result.effectiveSource
         isWaveFallback = result.isFallback
+        val modeTag = when (result.abTestEnabled) {
+            true -> "A/B"
+            false -> "только ИИ+"
+            null -> "локально"
+        }
+        AppLogger.i(
+            "WaveManager",
+            "🌊 Источник волны: ${result.effectiveSource.compactBadgeLabel} (${result.effectiveSource.name}, режим=$modeTag, треков=${result.tracks.size})"
+        )
         if (result.isFallback && (!wasFallback || prevSource != result.effectiveSource || notifyOnInitialFallback)) {
             val targetLabel = when (result.effectiveSource) {
                 WaveEngineSource.OUR_DEEZER -> "Deezer"
@@ -1401,6 +1429,8 @@ class WaveManager(
                     batchId = result.batchId,
                     batchPos = idx,
                     traceItem = result.traceItemsByTrackId[normId],
+                    source = result.effectiveSource.name,
+                    abTest = result.abTestEnabled,
                     switchbackExp = result.switchbackExp,
                     switchbackArm = result.switchbackArm,
                     switchbackBlockId = result.switchbackBlockId,
@@ -1524,6 +1554,8 @@ class WaveManager(
             isSoftLikedBeforePlay = isSoftLikedBeforePlay,
             sessionArtistCooldownBeforePlay = cooledByRecentWindow,
             scoreBreakdown = meta?.traceItem,
+            source = meta?.source ?: effectiveWaveSource?.name,
+            abTest = meta?.abTest,
             switchbackExp = meta?.switchbackExp,
             switchbackArm = meta?.switchbackArm,
             switchbackBlockId = meta?.switchbackBlockId,
@@ -2294,8 +2326,12 @@ class WaveManager(
                 liked = likedFlag,
                 phase = ourWaveSessionMood.phase.name,
             )
-            val sbArm = startSnap?.switchbackArm ?: batchMetaByTrackId[normalizeCanonicalTrackId(track.id)]?.switchbackArm
-            switchbackController?.onEvaluatedOutcome(sbArm)
+            val fallbackTrackMeta = batchMetaByTrackId[normalizeCanonicalTrackId(track.id)]
+            val sbExp = startSnap?.switchbackExp ?: fallbackTrackMeta?.switchbackExp
+            val sbArm = startSnap?.switchbackArm ?: fallbackTrackMeta?.switchbackArm
+            if (!sbExp.isNullOrBlank()) {
+                switchbackController?.onEvaluatedOutcome(sbArm)
+            }
         }
         if (recordOutcomeTrace) {
             recordOurWaveOutcomeTrace(
@@ -2350,6 +2386,8 @@ class WaveManager(
         val effectivePropensity = startSnap?.propensity ?: fallbackMeta?.traceItem?.propensity ?: 1f
         val effectiveExplored = startSnap?.explored ?: fallbackMeta?.traceItem?.explored ?: false
         val effectiveBreakdown = startSnap?.scoreBreakdown ?: fallbackMeta?.traceItem
+        val effectiveSourceName = startSnap?.source ?: fallbackMeta?.source ?: effectiveWaveSource?.name
+        val effectiveAbTest = startSnap?.abTest ?: fallbackMeta?.abTest
         val effectiveSbExp = startSnap?.switchbackExp ?: fallbackMeta?.switchbackExp
         val effectiveSbArm = startSnap?.switchbackArm ?: fallbackMeta?.switchbackArm
         val effectiveSbBlock = startSnap?.switchbackBlockId ?: fallbackMeta?.switchbackBlockId
@@ -2364,6 +2402,8 @@ class WaveManager(
             WaveOutcomeTrace(
                 ts = now,
                 batchId = effectiveBatchId,
+                source = effectiveSourceName,
+                abTest = effectiveAbTest,
                 trackId = track.id,
                 artist = track.artists.joinToString(", ") { it.name },
                 title = track.title,
@@ -2408,6 +2448,8 @@ class WaveManager(
             WaveMlOutcomeTrace(
                 ts = now,
                 batchId = effectiveBatchId,
+                source = effectiveSourceName,
+                abTest = effectiveAbTest,
                 trackId = track.id,
                 artist = track.artists.joinToString(", ") { it.name },
                 title = track.title,

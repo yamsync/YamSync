@@ -215,6 +215,39 @@ class RemoteWaveClientTest {
     }
 
     @Test
+    fun `disabling A-B test pins active remote server without experiment metadata and persists setting`() {
+        val ctrl = WaveSwitchbackController(blockSize = 2, random = Random(42))
+        repeat(6) {
+            val a = ctrl.currentAssignment(
+                mode = OurWaveMode.PERSONAL,
+                mapAvailable = true,
+                remoteServerAvailable = true,
+                remoteAbTestEnabled = false,
+            )
+            assertEquals(WavePoolArm.REMOTE_SERVER, a.arm)
+            assertNull(a.experimentName)
+            assertNull(a.blockId)
+        }
+
+        val store = HashMap<String, String>()
+        val client1 = RecSysWaveClient(
+            loadConfig = { store[it] },
+            saveConfig = { k, v -> store[k] = v },
+        )
+        assertTrue(client1.isAbTestEnabled())
+        client1.setAbTestEnabled(false)
+        assertFalse(client1.isAbTestEnabled())
+        client1.disconnect()
+        assertFalse(client1.isAbTestEnabled())
+
+        val client2 = RecSysWaveClient(
+            loadConfig = { store[it] },
+            saveConfig = { k, v -> store[k] = v },
+        )
+        assertFalse(client2.isAbTestEnabled())
+    }
+
+    @Test
     fun `client and coordinator complete activate, auto-refresh, redirect, next, pack sync, feedback and soft fallback`() = runBlocking {
         val map = ArtistVectorMap.parse(resolveResourceFile("artist_vectors.bin").readBytes())
         val packBytes = buildSyntheticPersonalPack(basisEpoch = map.basisEpoch)

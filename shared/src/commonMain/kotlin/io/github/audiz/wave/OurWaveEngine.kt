@@ -76,6 +76,7 @@ data class OurWaveBatchResult internal constructor(
     val totalAvailableClusters: Int = 0,
     val batchId: String? = null,
     internal val traceItemsByTrackId: Map<String, WaveScoreTraceItem> = emptyMap(),
+    val abTestEnabled: Boolean? = null,
     val switchbackExp: String? = null,
     val switchbackArm: String? = null,
     val switchbackBlockId: String? = null,
@@ -454,11 +455,14 @@ class OurWaveEngine internal constructor(
         val allowYmNow = hasYandexAccessToken()
         val remoteCoordinator = remoteWaveCoordinator
         val remoteEligibleMode = mode == OurWaveMode.PERSONAL || mode == OurWaveMode.DISCOVER || mode == OurWaveMode.TRACK
-        val remoteAvailable = remoteCoordinator != null &&
-            remoteCoordinator.isAvailableForRequests &&
+        val remoteConfigured = remoteCoordinator != null &&
+            remoteCoordinator.isConnectedAndEnabled &&
             remoteEligibleMode &&
             aiRecoverySeeds.isEmpty() &&
             (allowYmNow || youtubeAvailable)
+        val remoteAbTestEnabled = remoteCoordinator?.isAbTestEnabled ?: true
+        val batchAbTestFlag: Boolean? = if (remoteConfigured) remoteAbTestEnabled else null
+        val remoteAvailable = remoteConfigured && remoteCoordinator.isAvailableForRequests
         val forceYandexLocalOnly = !youtubeAvailable && allowYmNow && !remoteAvailable && mode != OurWaveMode.AI_PROMPT
         val sbAssignment = if (forceYandexLocalOnly) {
             null
@@ -467,6 +471,7 @@ class OurWaveEngine internal constructor(
                 mode = mode,
                 mapAvailable = vectorMap != null,
                 remoteServerAvailable = remoteAvailable,
+                remoteAbTestEnabled = remoteAbTestEnabled,
             )
         }
         val wantRemoteServer = remoteAvailable && (sbAssignment == null || sbAssignment.arm == WavePoolArm.REMOTE_SERVER)
@@ -492,16 +497,18 @@ class OurWaveEngine internal constructor(
                 youtubeAvailable = youtubeAvailable,
                 isBackgroundPrefetch = isBackgroundPrefetch,
                 sbAssignment = sbAssignment,
+                abTestEnabled = batchAbTestFlag,
             )
             if (remoteResult != null) {
                 return remoteResult
             }
             remoteServerFailedFallback = true
         }
+        val remoteUnavailableFallback = remoteServerFailedFallback || (remoteConfigured && !remoteAvailable)
 
         val wantVectorCatalog = vectorMap != null &&
             aiRecoverySeeds.isEmpty() &&
-            (forceYandexLocalOnly || remoteServerFailedFallback || sbAssignment?.arm == WavePoolArm.VECTOR_CATALOG)
+            (forceYandexLocalOnly || remoteUnavailableFallback || sbAssignment?.arm == WavePoolArm.VECTOR_CATALOG)
 
         var usingVectorCatalogPool = false
         var vectorAnchorOriginKeys: Set<String> = emptySet()
@@ -586,9 +593,9 @@ class OurWaveEngine internal constructor(
             }
         }
 
-        val effectiveSwitchbackExp = if (remoteServerFailedFallback || (wantVectorCatalog && !usingVectorCatalogPool)) null else sbAssignment?.experimentName
-        val effectiveSwitchbackArm = if (remoteServerFailedFallback || (wantVectorCatalog && !usingVectorCatalogPool)) null else sbAssignment?.arm?.id
-        val effectiveSwitchbackBlockId = if (remoteServerFailedFallback || (wantVectorCatalog && !usingVectorCatalogPool)) null else sbAssignment?.blockId
+        val effectiveSwitchbackExp = if (remoteUnavailableFallback || (wantVectorCatalog && !usingVectorCatalogPool)) null else sbAssignment?.experimentName
+        val effectiveSwitchbackArm = if (remoteUnavailableFallback || (wantVectorCatalog && !usingVectorCatalogPool)) null else sbAssignment?.arm?.id
+        val effectiveSwitchbackBlockId = if (remoteUnavailableFallback || (wantVectorCatalog && !usingVectorCatalogPool)) null else sbAssignment?.blockId
 
         val radioResult: RadioCollectionResult = if (preCollectedResult != null) {
             preCollectedResult
@@ -1407,6 +1414,8 @@ class OurWaveEngine internal constructor(
                 put(normalizeCanonicalTrackId(item.id), item)
             }
         }
+        val traceIsFallback = isOnlineFallback || remoteUnavailableFallback
+        val traceFallbackReason = effectiveFallbackReason ?: if (remoteUnavailableFallback) "remote_server_unavailable" else null
         val roundedMoodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f
         traceLogger?.recordBatch(
             WaveBatchTrace(
@@ -1414,8 +1423,8 @@ class OurWaveEngine internal constructor(
                 batchId = batchId,
                 mode = mode.name,
                 source = effectiveSource.name,
-                isFallback = isOnlineFallback,
-                fallbackReason = effectiveFallbackReason,
+                isFallback = traceIsFallback,
+                fallbackReason = traceFallbackReason,
                 phase = sessionMood.phase.name,
                 moodConfidence = roundedMoodConfidence,
                 seedTracks = if (usingVectorCatalogPool && vectorSelectedArtistNames.isNotEmpty()) {
@@ -1428,6 +1437,7 @@ class OurWaveEngine internal constructor(
                 lockedGenres = sessionMood.lockedGenres.toList(),
                 cooledGenres = sessionMood.cooledGenres.toList(),
                 poolSize = filtered.size,
+                abTest = batchAbTestFlag,
                 switchbackExp = effectiveSwitchbackExp,
                 switchbackArm = effectiveSwitchbackArm,
                 switchbackBlockId = effectiveSwitchbackBlockId,
@@ -1447,6 +1457,7 @@ class OurWaveEngine internal constructor(
                     poolSize = filtered.size,
                     epsilon = tailResult.explorationEpsilon,
                     experiment = tailResult.experimentName,
+                    abTest = batchAbTestFlag,
                     switchbackExp = effectiveSwitchbackExp,
                     switchbackArm = effectiveSwitchbackArm,
                     switchbackBlockId = effectiveSwitchbackBlockId,
@@ -1505,6 +1516,7 @@ class OurWaveEngine internal constructor(
             totalAvailableClusters = totalAvailableClusters,
             batchId = batchId,
             traceItemsByTrackId = traceItemsByTrackId,
+            abTestEnabled = batchAbTestFlag,
             switchbackExp = effectiveSwitchbackExp,
             switchbackArm = effectiveSwitchbackArm,
             switchbackBlockId = effectiveSwitchbackBlockId,

@@ -216,6 +216,7 @@ internal fun AppDialogsHost(
             onTestAiProvider = searchViewModel::testAiProviderConnection,
             onActivateRemoteWaveTicket = { ticket -> searchViewModel.activateRemoteWaveTicket(ticket) },
             onToggleRemoteWaveEnabled = searchViewModel::toggleRemoteWaveEnabled,
+            onToggleRemoteWaveAbTestEnabled = searchViewModel::toggleRemoteWaveAbTestEnabled,
             onToggleRemoteWaveFeedbackOptIn = searchViewModel::toggleRemoteWaveFeedbackOptIn,
             onRefreshRemoteWavePack = { searchViewModel.refreshRemoteWavePersonalPack(force = true) },
             onDisconnectRemoteWave = searchViewModel::disconnectRemoteWave,

@@ -100,6 +100,10 @@ internal class RecSysWaveClient(
         credentials.isConnected && credentials.enabled && !credentials.authInvalidated
     }
 
+    fun isAbTestEnabled(): Boolean = synchronized(credLock) {
+        credentials.abTestEnabled
+    }
+
     fun resetCircuitBreaker() = synchronized(credLock) {
         consecutiveFailures = 0
         circuitOpenUntilMs = 0L
@@ -112,6 +116,12 @@ internal class RecSysWaveClient(
             consecutiveFailures = 0
             circuitOpenUntilMs = 0L
         }
+        updated
+    }
+
+    fun setAbTestEnabled(enabled: Boolean): RemoteWaveCredentials = synchronized(credLock) {
+        val updated = credentials.copy(abTestEnabled = enabled)
+        persistCredentialsLocked(updated)
         updated
     }
 
@@ -138,6 +148,7 @@ internal class RecSysWaveClient(
         val cleared = RemoteWaveCredentials(
             deviceId = preservedDeviceId,
             enabled = true,
+            abTestEnabled = credentials.abTestEnabled,
             feedbackOptIn = credentials.feedbackOptIn,
         )
         persistCredentialsLocked(cleared)

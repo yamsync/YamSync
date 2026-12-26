@@ -85,6 +85,12 @@ internal class RemoteWaveCoordinator(
     val isAvailableForRequests: Boolean
         get() = client.isReadyForRequests()
 
+    val isConnectedAndEnabled: Boolean
+        get() = client.isConnectedAndEnabled()
+
+    val isAbTestEnabled: Boolean
+        get() = client.isAbTestEnabled()
+
     fun currentPersonalPack(): PersonalPack? = loadedPersonalPack
 
     fun recentTracksSnapshot(): List<FullTrackInfo> = synchronized(lock) {
@@ -226,6 +232,13 @@ internal class RemoteWaveCoordinator(
 
     fun toggleEnabled(enabled: Boolean) {
         client.setEnabled(enabled)
+        AppLogger.i(TAG, "Сервер рекомендаций: ${if (enabled) "включён" else "выключен"}")
+        refreshUiState()
+    }
+
+    fun toggleAbTestEnabled(enabled: Boolean) {
+        client.setAbTestEnabled(enabled)
+        AppLogger.i(TAG, "A/B-тест волны: ${if (enabled) "включён (ИИ+ / ИИ)" else "выключен (только ИИ+)"}")
         refreshUiState()
     }
 
@@ -477,6 +490,7 @@ internal class RemoteWaveCoordinator(
         return RemoteWaveConnectionUiState(
             isConnected = creds.isConnected,
             isEnabled = creds.enabled,
+            abTestEnabled = creds.abTestEnabled,
             isActivating = false,
             isSyncingPack = false,
             authNeedsReconnect = creds.isConnected && creds.authInvalidated,

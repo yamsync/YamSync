@@ -306,6 +306,7 @@ internal fun WaveConnectionSettings(state: SettingsState, actions: SettingsActio
         remote = state.remoteWaveState,
         onActivate = actions.onActivateRemoteWaveTicket,
         onToggleEnabled = actions.onToggleRemoteWaveEnabled,
+        onToggleAbTestEnabled = actions.onToggleRemoteWaveAbTestEnabled,
         onToggleFeedbackOptIn = actions.onToggleRemoteWaveFeedbackOptIn,
         onRefreshPack = actions.onRefreshRemoteWavePack,
         onDisconnect = actions.onDisconnectRemoteWave,
@@ -410,6 +411,7 @@ private fun RemoteWaveServerSettingsCard(
     remote: io.github.audiz.wave.remote.RemoteWaveConnectionUiState,
     onActivate: (String) -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
+    onToggleAbTestEnabled: (Boolean) -> Unit,
     onToggleFeedbackOptIn: (Boolean) -> Unit,
     onRefreshPack: () -> Unit,
     onDisconnect: () -> Unit,
@@ -519,6 +521,35 @@ private fun RemoteWaveServerSettingsCard(
                 ) {
                     Text("Отключить", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "A/B-тест волны (ИИ+ / ИИ)",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (remote.abTestEnabled) {
+                            "Включён: волна чередует серверную (ИИ+) и локальную (ИИ) модели для сравнения."
+                        } else {
+                            "Выключен: играет только ИИ+ (локальная модель включается лишь при сбое связи)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = remote.abTestEnabled,
+                    onCheckedChange = onToggleAbTestEnabled,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                )
             }
 
             Row(

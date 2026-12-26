@@ -168,6 +168,7 @@ data class SettingsActions(
     val onTestAiProvider: (AiProviderConfig) -> Unit = {},
     val onActivateRemoteWaveTicket: (String) -> Unit = {},
     val onToggleRemoteWaveEnabled: (Boolean) -> Unit = {},
+    val onToggleRemoteWaveAbTestEnabled: (Boolean) -> Unit = {},
     val onToggleRemoteWaveFeedbackOptIn: (Boolean) -> Unit = {},
     val onRefreshRemoteWavePack: () -> Unit = {},
     val onDisconnectRemoteWave: () -> Unit = {},
@@ -388,7 +389,9 @@ private enum class SettingsSection(
             if (state.proxySettings.isConfigured) "$sourcesLabel · Прокси" else sourcesLabel
         }
         MyWave -> buildList {
-            if (state.remoteWaveState.isConnected && state.remoteWaveState.isEnabled) add("Сервер")
+            if (state.remoteWaveState.isConnected && state.remoteWaveState.isEnabled) {
+                add(if (state.remoteWaveState.abTestEnabled) "ИИ+ (A/B)" else "Только ИИ+")
+            }
             if (state.waveLoopProtectionEnabled) add("Анти-повтор")
             if (state.waveFallbacksEnabled) add("Резерв")
             if (state.waveFallbacksEnabled && state.isSoundCloudEnabled && state.waveSoundCloudEnabled) add("SoundCloud")
