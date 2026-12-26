@@ -7,6 +7,8 @@ import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.PlaybackEndReason
+import io.github.audiz.player.TrackPlayStatEntry
+import io.github.audiz.player.TrackPlayStatsView
 import io.github.audiz.wave.ArtistSimilarityGraph
 import io.github.audiz.wave.OurWaveMode
 import io.github.audiz.wave.OurWaveRanker
@@ -47,9 +49,11 @@ class WaveVibeFixesTest {
         genre: String? = null,
         year: Int? = null,
         extraArtists: List<String> = emptyList(),
+        version: String? = null,
     ): FullTrackInfo = FullTrackInfo(
         id = id,
         title = title,
+        version = version,
         artists = (listOf(artist) + extraArtists).map { FullArtistInfo(id = 0L, name = it) },
         albums = if (genre != null || year != null) {
             listOf(FullAlbumInfo(id = 1L, title = "Album", genre = genre, year = year))
@@ -1280,5 +1284,153 @@ class WaveVibeFixesTest {
                 kotlin.math.abs(isolated.updatedReplica.deltaWeights[MicroAiWeightSpec.IDX_COS_ACTIVE]) * 0.4f,
             "Burst skip step should be dampened strongly compared to isolated skip",
         )
+    }
+
+    @Test
+    fun `canonical song key and alternate edition detection preserve parts remasters and ordinary titles`() {
+        assertEquals("ameno", VectorCatalogPoolCollector.canonicalSongBaseKey("Ameno"))
+        assertEquals("ameno", VectorCatalogPoolCollector.canonicalSongBaseKey("Ameno (2010 Remix)"))
+        assertEquals("ameno", VectorCatalogPoolCollector.canonicalSongBaseKey("Ameno - Radio Edit"))
+        assertEquals("ameno", VectorCatalogPoolCollector.canonicalSongBaseKey("Ameno [2019 Remastered Version]"))
+        assertEquals("ameno", VectorCatalogPoolCollector.canonicalSongBaseKey("Ameno - 2010 Remaster - Live"))
+
+        val part1 = VectorCatalogPoolCollector.canonicalSongBaseKey("Sadeness - Part I")
+        val part1Edit = VectorCatalogPoolCollector.canonicalSongBaseKey("Sadeness - Part I (Radio Edit)")
+        val part2 = VectorCatalogPoolCollector.canonicalSongBaseKey("Sadeness - Part II")
+        assertEquals(part1, part1Edit)
+        assertFalse(part1 == part2, "Distinct multi-part songs must keep distinct base keys")
+
+        assertFalse(VectorCatalogPoolCollector.isAlternateEdition(makeTrack("t1", "Oasis", "Live Forever")))
+        assertFalse(VectorCatalogPoolCollector.isAlternateEdition(makeTrack("t2", "Ayla", "Ayla (Original Mix)")))
+        assertFalse(VectorCatalogPoolCollector.isAlternateEdition(makeTrack("t3", "Pink Floyd", "Time (2011 Remastered)")))
+        assertFalse(VectorCatalogPoolCollector.isAlternateEdition(makeTrack("t4", "Chicane", "Saltwater", version = "Original Mix")))
+
+        assertTrue(VectorCatalogPoolCollector.isAlternateEdition(makeTrack("t5", "Era", "Ameno (2010 Remix)")))
+        assertTrue(VectorCatalogPoolCollector.isAlternateEdition(makeTrack("t6", "Era", "Ameno - Radio Edit")))
+        assertTrue(VectorCatalogPoolCollector.isAlternateEdition(makeTrack("t7", "Era", "Ameno", version = "Live")))
+        assertTrue(VectorCatalogPoolCollector.isAlternateEdition(makeTrack("t8", "Era", "Ameno", version = "Acoustic Version")))
+    }
+
+    @Test
+    fun `intra-artist track selector avoids skipped and duplicate versions and aligns with session mood`() {
+        val now = 1_750_000_000_000L
+        val skippedHit = makeTrack("1", "Era", "Divano", genre = "newage", year = 2000)
+        val studioMatch = makeTrack("2", "Era", "Ameno", genre = "newage", year = 1996)
+        val remixDup = makeTrack("3", "Era", "Ameno (2010 Remix)", genre = "newage", year = 2010)
+        val liveDup = makeTrack("4", "Era", "Ameno", genre = "newage", year = 2005, version = "Live")
+        val cooledGenreTrack = makeTrack("5", "Era", "Club Cut", genre = "pop", year = 2022)
+        val softLikedMatch = makeTrack("6", "Era", "Enae Volare Mezzo", genre = "newage", year = 1996)
+
+        val statsEntries = LinkedHashMap<String, TrackPlayStatEntry>()
+        for (k in OurWaveRanker.trackTasteKeys(skippedHit)) {
+            statsEntries[k] = TrackPlayStatEntry(
+                key = k,
+                trackId = skippedHit.id,
+                artist = "Era",
+                title = skippedHit.title,
+                playCount = 1,
+                completedCount = 0,
+                skipCount = 1,
+                recentSkips = 1,
+                lastPlayedAt = now - 5 * 86_400_000L,
+                lastSkippedAt = now - 5 * 86_400_000L,
+            )
+        }
+        for (k in OurWaveRanker.trackTasteKeys(softLikedMatch)) {
+            statsEntries[k] = TrackPlayStatEntry(
+                key = k,
+                trackId = softLikedMatch.id,
+                artist = "Era",
+                title = softLikedMatch.title,
+                playCount = 3,
+                completedCount = 3,
+                skipCount = 0,
+                recentSkips = 0,
+                lastPlayedAt = now - 10 * 86_400_000L,
+                lastCompletedAt = now - 10 * 86_400_000L,
+            )
+        }
+        val statsView = TrackPlayStatsView(statsEntries)
+        val emptyProfile = OurWaveTasteProfile(emptyMap(), emptyMap(), emptySet())
+        val usable = listOf(skippedHit, remixDup, liveDup, cooledGenreTrack, studioMatch, softLikedMatch)
+
+        val personalCtx = ArtistTrackSelectionContext(
+            anchorGenres = setOf("newage"),
+            cooledGenres = setOf("pop"),
+            anchorYears = listOf(1996),
+            preferFamiliarTracks = true,
+        )
+        val personalPicked = VectorCatalogPoolCollector.selectTracksForArtist(
+            usable = usable,
+            perArtistLimit = 2,
+            context = personalCtx,
+            profile = emptyProfile,
+            trackStats = statsView,
+            nowMs = now,
+            random = Random(7),
+        )
+        assertEquals(
+            setOf("2", "6"),
+            personalPicked.map { it.id }.toSet(),
+            "PERSONAL should pick aligned studio track + non-fatigued soft-liked track, skipping bad history & dup editions: ${personalPicked.map { it.id to it.title }}",
+        )
+
+        // When only two editions of the same song are available, dedup must emit at most one version (the studio cut).
+        val dedupOnly = VectorCatalogPoolCollector.selectTracksForArtist(
+            usable = listOf(remixDup, studioMatch, liveDup),
+            perArtistLimit = 2,
+            context = personalCtx,
+            profile = emptyProfile,
+            trackStats = statsView,
+            nowMs = now,
+            random = Random(3),
+        )
+        assertEquals(listOf("2"), dedupOnly.map { it.id })
+
+        // In DISCOVER mode, unheard aligned studio track must outrank already-completed soft-liked track.
+        val unheardAlt = makeTrack("7", "Era", "Mother", genre = "newage", year = 1996)
+        val discoverCtx = personalCtx.copy(preferFamiliarTracks = false)
+        val discoverPicked = VectorCatalogPoolCollector.selectTracksForArtist(
+            usable = listOf(softLikedMatch, studioMatch, unheardAlt, skippedHit),
+            perArtistLimit = 2,
+            context = discoverCtx,
+            profile = emptyProfile,
+            trackStats = statsView,
+            nowMs = now,
+            random = Random(11),
+        )
+        assertEquals(
+            setOf("2", "7"),
+            discoverPicked.map { it.id }.toSet(),
+            "DISCOVER should favor unheard aligned studio tracks over already-completed or skipped tracks: ${discoverPicked.map { it.id to it.title }}",
+        )
+    }
+
+    @Test
+    fun `bundled artist catalog has denoised genre families while preserving homonym conflict guards`() {
+        val map = loadBundledMap()
+        val expectedFamilies = mapOf(
+            "Epica" to 5,
+            "Paradise Lost" to 5,
+            "Within Temptation" to 5,
+            "ARCH ENEMY" to 5,
+            "Katatonia" to 5,
+            "Antaeus" to 5,
+            "Oasis" to 4,
+            "Poe" to 4,
+            "Muse" to 4,
+            "U2" to 4,
+            "Земфира" to 4,
+            "Keep Shelly in Athens" to 1,
+            "Röyksopp" to 1,
+            "Eminem" to 3,
+            "Ludovico Einaudi" to 6,
+            "Enigma" to 7,
+        )
+        for ((name, expectedFamily) in expectedFamilies) {
+            val slot = map.findSlotByName(name)
+            assertTrue(slot >= 0, "Artist '$name' must exist in bundled catalog")
+            assertEquals(expectedFamily, map.familyId(slot), "Unexpected familyId for '$name'")
+        }
     }
 }

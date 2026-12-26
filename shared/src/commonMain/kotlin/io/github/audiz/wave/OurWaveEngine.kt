@@ -2289,6 +2289,7 @@ class OurWaveEngine internal constructor(
                 similarityGraph = onlineSimilarityGraph,
                 localCatalog = localCatalog,
                 deadTrackIds = deadTrackIdsStore,
+                trackStats = statsView,
             )
             if (vecResult.candidates.size >= MIN_VECTOR_CATALOG_CANDIDATES) {
                 usingVectorCatalogPool = true
