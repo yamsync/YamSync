@@ -28,11 +28,7 @@ import io.github.audiz.player.PlaybackInteractionSnapshot
 import io.github.audiz.player.PlaybackManager
 import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.player.WavePlaybackBridge
-import io.github.audiz.player.isValidTrackCompletion
-import io.github.audiz.AppConfigKeys
-import io.github.audiz.loadAppConfig
 import io.github.audiz.releasePlaybackWakeLock
-import io.github.audiz.saveAppConfig
 import io.github.audiz.saveWaveCatalogCache
 import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.currentTimeMillis
@@ -46,26 +42,19 @@ import io.github.audiz.wave.ai.AiTimelineEntry
 import io.github.audiz.wave.ai.AiTimelineVerdict
 import io.github.audiz.wave.ai.AiWaveCoordinator
 import io.github.audiz.wave.ai.AiWaveSessionContext
-import io.github.audiz.wave.ai.PersistedAiWaveContext
 import io.github.audiz.wave.microai.ArtistNameNormalizer
 import io.github.audiz.wave.microai.ArtistVectorMap
 import io.github.audiz.wave.microai.LocalTimeContext
-import io.github.audiz.wave.microai.MicroAiRanker
-import io.github.audiz.wave.microai.MicroAiRankingContext
 import io.github.audiz.wave.microai.MicroAiTrainingEvent
 import io.github.audiz.wave.microai.SessionRepulsionRing
 import io.github.audiz.wave.microai.TasteModelStore
 import io.github.audiz.dsp.TrackAudioFeatures
-import io.github.audiz.wave.telemetry.WaveTelemetryOutcomeInput
 import io.github.audiz.wave.telemetry.WaveTelemetryQueueStore
-import kotlin.math.tanh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 
 class WaveManager(
     private val scope: CoroutineScope,
@@ -118,61 +107,13 @@ class WaveManager(
     private var preLockedTrackId: String? = null
     private var preLockedMoodAction: SessionMoodAction? = null
     private val sessionReinforcedTrackKeys = LinkedHashSet<String>()
-    private data class WaveQueuedTrackMeta(
-        val batchId: String?,
-        val batchPos: Int,
-        val traceItem: WaveScoreTraceItem?,
-        val source: String? = null,
-        val abTest: Boolean? = null,
-        val switchbackExp: String? = null,
-        val switchbackArm: String? = null,
-        val switchbackBlockId: String? = null,
-        val batchPhase: WaveMoodPhase? = null,
-        val batchShiftRatio: Float? = null,
-        val remoteModelVersion: Int? = null,
-    )
-
-    private data class ActiveWaveTrackStartSnapshot(
-        val trackId: String,
-        val batchId: String?,
-        val queuePos: Int,
-        val phaseAtStart: WaveMoodPhase,
-        val confidenceAtStart: Float,
-        val propensity: Float,
-        val explored: Boolean,
-        val freshBeforePlay: Float?,
-        val artistWeightBeforePlay: Float?,
-        val isLikedBeforePlay: Boolean,
-        val isSoftLikedBeforePlay: Boolean,
-        val sessionArtistCooldownBeforePlay: Boolean,
-        val scoreBreakdown: WaveScoreTraceItem?,
-        val source: String? = null,
-        val abTest: Boolean? = null,
-        val switchbackExp: String? = null,
-        val switchbackArm: String? = null,
-        val switchbackBlockId: String? = null,
-        val microAiLogit: Float? = null,
-        val microAiFeatures: FloatArray? = null,
-        val microAiMode: OurWaveMode = OurWaveMode.PERSONAL,
-        val microAiArtistKey: String = "",
-        val microAiArtistSlot: Int = -1,
-        val microAiArtistAffinity: Float = 0f,
-        val microAiFocusedArtist: Boolean = false,
-        val priorScore: Float? = null,
-        val personalOffset: Float? = null,
-        val acousticOffset: Float? = null,
-        val reasonCode: String? = null,
-        val itemVerifyToken: ULong? = null,
-        val frozenPhase: WaveMoodPhase? = null,
-        val frozenShiftRatio: Float? = null,
-        val remoteModelVersion: Int? = null,
-    )
+    private val presetHistoryStore = WavePresetHistoryStore()
 
     private var activeTailRebuildHasAiRecovery: Boolean = false
     private var activeTailRebuildPhase: WaveMoodPhase? = null
     private var tailRebuildToken: Long = 0L
     private val batchMetaByTrackId = LinkedHashMap<String, WaveQueuedTrackMeta>()
-    private var activeWaveStartSnapshot: ActiveWaveTrackStartSnapshot? = null
+    private var activeWaveStartSnapshot: WaveTrackStartSnapshot? = null
     private var likedDuringCurrentPlayTrackId: String? = null
     private var dislikedDuringCurrentPlayTrackId: String? = null
     private var lastEvaluatedOurWavePlayId: String? = null
@@ -262,72 +203,8 @@ class WaveManager(
         private const val AI_RECOVERY_MIN_GAP = 4
         private const val AI_RECOVERY_COOLDOWN_MS = 50_000L
         private const val PROXY_RECOVERY_DEBOUNCE_MS = 12_000L
-        val ALL_STYLE_PRESETS: List<ThematicWavePreset> = listOf(
-            ThematicWavePreset("Рок", listOf("genre:rock")),
-            ThematicWavePreset("Поп", listOf("genre:pop")),
-            ThematicWavePreset("Поп-рок", listOf("genre:pop-rock")),
-            ThematicWavePreset("Хип-хоп", listOf("genre:rap")),
-            ThematicWavePreset("Электроника", listOf("genre:electronic")),
-            ThematicWavePreset("Метал", listOf("genre:metal")),
-            ThematicWavePreset("Джаз", listOf("genre:jazz")),
-            ThematicWavePreset("Инди", listOf("genre:indie")),
-            ThematicWavePreset("Панк", listOf("genre:punk")),
-            ThematicWavePreset("Lo-Fi", listOf("genre:lofi")),
-            ThematicWavePreset("Классика", listOf("genre:classical")),
-            ThematicWavePreset("R&B", listOf("genre:rnb")),
-            ThematicWavePreset("Фолк", listOf("genre:folk")),
-            ThematicWavePreset("Саундтреки", listOf("genre:soundtrack")),
-            ThematicWavePreset("Диско", listOf("genre:disco")),
-            ThematicWavePreset("Блюз", listOf("genre:blues")),
-            ThematicWavePreset("Альтернатива", listOf("genre:alternative")),
-            ThematicWavePreset("Эмбиент", listOf("genre:ambient")),
-            ThematicWavePreset("Регги", listOf("genre:reggae")),
-            ThematicWavePreset("Синти-поп", listOf("genre:synthpop")),
-            ThematicWavePreset("Фанк", listOf("genre:funk"))
-        )
-
-        val LOCAL_FALLBACK_CATEGORIES: List<WaveThemeCategory> = listOf(
-            WaveThemeCategory(
-                id = "diversity",
-                title = "Характер",
-                items = listOf(
-                    WaveThemeOption("diversity:discover", "Незнакомое", listOf("diversity:discover"), "diversity"),
-                    WaveThemeOption("diversity:favorite", "Любимое", listOf("diversity:favorite"), "diversity"),
-                    WaveThemeOption("diversity:popular", "Популярное", listOf("diversity:popular"), "diversity")
-                )
-            ),
-            WaveThemeCategory(
-                id = "mood",
-                title = "Настроение",
-                items = listOf(
-                    WaveThemeOption("mood:active", "Бодрое", listOf("mood:active"), "mood"),
-                    WaveThemeOption("mood:calm", "Спокойное", listOf("mood:calm"), "mood"),
-                    WaveThemeOption("mood:fun", "Весёлое", listOf("mood:fun"), "mood"),
-                    WaveThemeOption("mood:sad", "Грустное", listOf("mood:sad"), "mood")
-                )
-            ),
-            WaveThemeCategory(
-                id = "language",
-                title = "Язык",
-                items = listOf(
-                    WaveThemeOption("language:russian", "На русском", listOf("language:russian"), "language"),
-                    WaveThemeOption("language:not-russian", "Иностранное", listOf("language:not-russian"), "language")
-                )
-            ),
-            WaveThemeCategory(
-                id = "genre",
-                title = "Жанры",
-                items = ALL_STYLE_PRESETS.map { preset ->
-                    WaveThemeOption(
-                        id = preset.seeds.joinToString(","),
-                        title = preset.title,
-                        seeds = preset.seeds,
-                        categoryId = "genre",
-                        subtitle = preset.subTitle
-                    )
-                }
-            )
-        )
+        val ALL_STYLE_PRESETS: List<ThematicWavePreset> = WavePresetHistoryStore.ALL_STYLE_PRESETS
+        val LOCAL_FALLBACK_CATEGORIES: List<WaveThemeCategory> = WavePresetHistoryStore.LOCAL_FALLBACK_CATEGORIES
     }
 
     val personalWaveStations: SnapshotStateList<WaveThemeOption> = mutableStateListOf()
@@ -399,90 +276,34 @@ class WaveManager(
         artistWaves: List<WaveThemeOption> = emptyList(),
         limit: Int = 4,
         includeOnlineOurWave: Boolean = true,
-    ): List<ThematicWavePreset> {
-        val result = mutableListOf<ThematicWavePreset>()
-        val seenSeeds = mutableSetOf<List<String>>()
-        fun addUnique(preset: ThematicWavePreset): Boolean {
-            if (preset.seeds.isEmpty() || !seenSeeds.add(preset.seeds)) return false
-            if (!includeOnlineOurWave && resolveWaveEngineSource(preset.seeds) == WaveEngineSource.OUR_YOUTUBE) return false
-            result.add(preset)
-            return result.size >= limit
-        }
-
-        for (recent in recentThematicWaves.take(2)) {
-            if (addUnique(recent)) return result
-        }
-        personalWaveStations.firstOrNull()?.let { station ->
-            if (addUnique(ThematicWavePreset(station.title, station.seeds, station.subtitle))) return result
-        }
-        waveCategories.firstOrNull { it.id == "diversity" || it.id == "mood" }?.items?.firstOrNull()?.let { option ->
-            if (addUnique(ThematicWavePreset(option.title, option.seeds, option.subtitle))) return result
-        }
-        artistWaves.firstOrNull()?.let { artist ->
-            if (addUnique(ThematicWavePreset(artist.title, artist.seeds, artist.subtitle))) return result
-        }
-        for (station in personalWaveStations.drop(1)) {
-            if (addUnique(ThematicWavePreset(station.title, station.seeds, station.subtitle))) return result
-        }
-        for (cat in waveCategories.filter { it.id != "genre" }) {
-            for (opt in cat.items) {
-                if (addUnique(ThematicWavePreset(opt.title, opt.seeds, opt.subtitle))) return result
-            }
-        }
-        for (preset in defaultThematicWaves) {
-            if (addUnique(preset)) return result
-        }
-        return result
-    }
+    ): List<ThematicWavePreset> = presetHistoryStore.buildQuickWaveChips(
+        recentThematicWaves = recentThematicWaves,
+        personalWaveStations = personalWaveStations,
+        waveCategories = waveCategories,
+        defaultThematicWaves = defaultThematicWaves,
+        artistWaves = artistWaves,
+        limit = limit,
+        includeOnlineOurWave = includeOnlineOurWave,
+    )
 
     val defaultThematicWaves: SnapshotStateList<ThematicWavePreset> = mutableStateListOf()
 
     fun refreshDefaultThematicWaves() {
-        val available = ALL_STYLE_PRESETS.filterNot { preset ->
-            recentThematicWaves.any { it.title.equals(preset.title, ignoreCase = true) || it.seeds == preset.seeds }
-        }
-        val selected = available.shuffled().take(3)
+        val selected = presetHistoryStore.selectDefaultThematicWaves(recentThematicWaves)
         defaultThematicWaves.clear()
         defaultThematicWaves.addAll(selected)
     }
 
     val recentThematicWaves: SnapshotStateList<ThematicWavePreset> = mutableStateListOf()
-    private val waveJson = Json { ignoreUnknownKeys = true }
 
     internal fun persistAiWaveContext(seed: String, ctx: AiWaveSessionContext) {
-        if (seed.isBlank()) return
-        try {
-            saveAppConfig(
-                AppConfigKeys.LAST_AI_WAVE_CONTEXT,
-                waveJson.encodeToString(PersistedAiWaveContext.from(seed, ctx)),
-            )
-        } catch (e: Throwable) {
-            AppLogger.w("WaveManager", "Не удалось сохранить контекст ИИ-волны: ${e.message}")
-        }
+        presetHistoryStore.persistAiWaveContext(seed, ctx)
     }
 
-    internal fun restorePersistedAiWaveContext(seed: String): AiWaveSessionContext? {
-        if (seed.isBlank()) return null
-        val raw = loadAppConfig(AppConfigKeys.LAST_AI_WAVE_CONTEXT)?.takeIf { it.isNotBlank() } ?: return null
-        return try {
-            waveJson.decodeFromString<PersistedAiWaveContext>(raw)
-                .takeIf { it.seed == seed }
-                ?.toSessionContext()
-        } catch (_: Throwable) {
-            null
-        }
-    }
+    internal fun restorePersistedAiWaveContext(seed: String): AiWaveSessionContext? =
+        presetHistoryStore.restorePersistedAiWaveContext(seed)
 
-    fun loadSavedWaveStyle(): ThematicWavePreset? {
-        return try {
-            val jsonStr = loadAppConfig(AppConfigKeys.LAST_WAVE_STYLE)
-            if (!jsonStr.isNullOrBlank()) {
-                waveJson.decodeFromString<ThematicWavePreset>(jsonStr)
-            } else null
-        } catch (e: Throwable) {
-            null
-        }
-    }
+    fun loadSavedWaveStyle(): ThematicWavePreset? = presetHistoryStore.loadSavedWaveStyle()
 
     fun restoreWaveStyleFromConfig(): ThematicWavePreset? {
         val saved = loadSavedWaveStyle()
@@ -503,37 +324,19 @@ class WaveManager(
     }
 
     private fun loadRecentThematicWaves() {
-        try {
-            val jsonStr = loadAppConfig(AppConfigKeys.RECENT_THEMATIC_WAVES)
-            if (!jsonStr.isNullOrBlank()) {
-                val list = waveJson.decodeFromString<List<ThematicWavePreset>>(jsonStr)
-                recentThematicWaves.clear()
-                recentThematicWaves.addAll(list.take(3))
-            }
-        } catch (e: Throwable) {
-            AppLogger.e("WaveManager", "Ошибка загрузки недавних волн: ${e.message}", e)
+        val list = presetHistoryStore.loadRecentThematicWaves()
+        if (list.isNotEmpty()) {
+            recentThematicWaves.clear()
+            recentThematicWaves.addAll(list)
         }
     }
 
     private fun recordThematicWave(title: String?, seeds: List<String>) {
         if (seeds.isEmpty()) return
         val displayTitle = title?.takeIf { it.isNotBlank() } ?: "Моя Волна"
-        val entry = ThematicWavePreset(displayTitle, seeds)
-
-        val filtered = recentThematicWaves.filterNot { it.seeds == seeds || it.title == displayTitle }
-        val updated = (listOf(entry) + filtered).take(3)
-
+        val updated = presetHistoryStore.recordThematicWave(displayTitle, seeds, recentThematicWaves)
         recentThematicWaves.clear()
         recentThematicWaves.addAll(updated)
-
-        try {
-            val jsonStr = waveJson.encodeToString(updated)
-            saveAppConfig(AppConfigKeys.RECENT_THEMATIC_WAVES, jsonStr)
-        } catch (e: Throwable) {
-            AppLogger.e("WaveManager", "Ошибка сохранения недавних волн: ${e.message}", e)
-        }
-
-        // Если запущенная волна была среди пресетов, заменяем её новым стилем
         if (defaultThematicWaves.any { it.title.equals(displayTitle, ignoreCase = true) || it.seeds == seeds }) {
             refreshDefaultThematicWaves()
         }
@@ -547,19 +350,14 @@ class WaveManager(
 
     override fun isRecentWaveRepeat(track: FullTrackInfo): Boolean = isRecentRepeat(track)
 
-    private fun recommendedIndex(start: Int, currentId: String? = null): Int? {
-        val firstEligible = (start until waveTracks.size).firstOrNull {
-            val track = waveTracks[it]
-            track.id != currentId && !isRecentRepeat(track)
-        } ?: return null
-
-        val shouldSkip = shouldSkipRecommendedTrack ?: return firstEligible
-        if (!shouldSkip(waveTracks[firstEligible])) return firstEligible
-        return (firstEligible + 1 until minOf(firstEligible + 5, waveTracks.size)).firstOrNull {
-            val track = waveTracks[it]
-            track.id != currentId && !isRecentRepeat(track) && !shouldSkip(track)
-        } ?: firstEligible
-    }
+    private fun recommendedIndex(start: Int, currentId: String? = null): Int? =
+        WaveQueueTailMaintenance.findRecommendedNextIndex(
+            tracks = waveTracks,
+            start = start,
+            currentId = currentId,
+            isRecentRepeat = isRecentRepeat,
+            shouldSkipTrack = shouldSkipRecommendedTrack,
+        )
 
     /** Try a few fresh batches when every recommendation in the response was already played. */
     private suspend fun findUnplayedBatch(initial: RotorSessionResponse, sessionId: String?): RotorSessionResponse {
@@ -784,11 +582,7 @@ class WaveManager(
         currentWaveSeeds = emptyList()
         effectiveWaveSource = null
         isWaveFallback = false
-        try {
-            saveAppConfig(AppConfigKeys.LAST_WAVE_STYLE, "")
-        } catch (e: Throwable) {
-            AppLogger.e("WaveManager", "Ошибка сброса стиля волны: ${e.message}", e)
-        }
+        presetHistoryStore.clearSavedWaveStyle()
         val token = getAccessToken()
         if (token.isBlank()) {
             if (ourWaveEngine != null) {
@@ -920,13 +714,7 @@ class WaveManager(
         effectiveWaveSource = null
         isWaveFallback = false
         recordThematicWave(title, seeds)
-
-        try {
-            val jsonStr = waveJson.encodeToString(ThematicWavePreset(title?.takeIf { it.isNotBlank() } ?: "Моя Волна", seeds))
-            saveAppConfig(AppConfigKeys.LAST_WAVE_STYLE, jsonStr)
-        } catch (e: Throwable) {
-            AppLogger.e("WaveManager", "Ошибка сохранения последнего стиля волны: ${e.message}", e)
-        }
+        presetHistoryStore.saveWaveStyle(title, seeds, logError = true)
 
         val token = getAccessToken()
         if (token.isBlank()) {
@@ -1175,10 +963,7 @@ class WaveManager(
             recordThematicWave(cleanTitle, seeds)
         } else {
             recordThematicWave(cleanTitle, seeds)
-            try {
-                val jsonStr = waveJson.encodeToString(ThematicWavePreset(cleanTitle, seeds))
-                saveAppConfig(AppConfigKeys.LAST_WAVE_STYLE, jsonStr)
-            } catch (_: Throwable) {}
+            presetHistoryStore.saveWaveStyle(cleanTitle, seeds, logError = false)
         }
 
         if (autoPlay) {
@@ -1487,9 +1272,9 @@ class WaveManager(
                     traceItem = result.traceItemsByTrackId[normId],
                     source = result.effectiveSource.name,
                     abTest = result.abTestEnabled,
-                    switchbackExp = result.switchbackExp,
-                    switchbackArm = result.switchbackArm,
-                    switchbackBlockId = result.switchbackBlockId,
+                    experimentName = result.switchbackExp,
+                    experimentArm = result.switchbackArm,
+                    experimentBlockId = result.switchbackBlockId,
                     batchPhase = result.batchPhase,
                     batchShiftRatio = result.batchShiftRatio,
                     remoteModelVersion = result.remoteModelVersion,
@@ -1514,137 +1299,32 @@ class WaveManager(
         if (!isWaveMode || !isOurWaveActive) return
         val normId = normalizeCanonicalTrackId(trackId)
         val meta = if (normId.isNotEmpty()) batchMetaByTrackId[normId] else null
-        val snap = ourWaveSessionMood.snapshot()
         val current = currentWaveTrack?.takeIf { PlaybackQueueManager.isSameTrack(it, trackId) }
-        val primaryArtist = current?.artists?.firstOrNull()?.name
-            ?.let { io.github.audiz.likes.normalizeTrackTastePart(it) }
-            .orEmpty()
-        val cooledByRecentWindow = primaryArtist.isNotEmpty() && wavePastTracks.takeLast(6).any { past ->
-            io.github.audiz.likes.normalizeTrackTastePart(past.artists.firstOrNull()?.name.orEmpty()) == primaryArtist
-        }
-        val mode = OurWaveSeeds.modeForSeeds(currentWaveSeeds)
-        val rawArtistWeight = artistWeightBeforePlay ?: 0f
-        val artistAffinity = tanh((rawArtistWeight / 3.0f).toDouble()).toFloat()
-        val matchArtistKey = current?.artists?.firstOrNull()?.name
-            ?.let(ArtistNameNormalizer::normalizeArtistMatchKey)
-            .orEmpty()
-        val vectorMap = getArtistVectorMap()
-        val artistSlot = if (vectorMap != null && current != null) {
-            vectorMap.resolveTrackSlots(current.artists, current.artists.firstOrNull()?.name.orEmpty())?.primarySlot ?: -1
-        } else {
-            -1
-        }
-        val focusedArtistRaw = activeAiWaveContext?.takeIf {
-            mode == OurWaveMode.AI_PROMPT &&
-                io.github.audiz.wave.ai.AiWavePromptBuilder.isStrictSingleArtistPrompt(it.prompt)
-        }?.resolvedSeeds
-            ?.mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
-            ?.groupingBy { io.github.audiz.likes.normalizeTrackTastePart(it) }
-            ?.eachCount()
-            ?.maxByOrNull { it.value }
-            ?.key
-            ?.takeIf { it.isNotEmpty() }
-        val isFocused = focusedArtistRaw != null && primaryArtist == focusedArtistRaw
-
-        val frozenFromBatch = meta?.traceItem?.takeIf {
-            it.frozenFeatures?.size == 16 && it.priorScore != null && it.personalOffset != null
-        }
-        val computedBreakdown = if (frozenFromBatch == null && current != null && microAiTasteModelStore != null) {
-            val store = microAiTasteModelStore!!
-            val agg = store.snapshotAggregated()
-            val clusters = store.clustersFor(
-                map = vectorMap,
-                likesVersion = getLikedTracksVersion(),
-                getLikes = getLikedTracksSnapshot,
-                hiddenVersion = getHiddenArtistsVersion(),
-                getHiddenArtists = getHiddenArtistsSnapshot,
-            )
-            val timeCtx = LocalTimeContext.fromEpochMs(currentTimeMillis(), localTimezoneOffsetMs())
-            val recentNames = wavePastTracks.takeLast(6).mapNotNull { it.artists.firstOrNull()?.name }
-            val seedAnchorTracks = when (mode) {
-                OurWaveMode.TRACK -> listOfNotNull(ourWaveAnchorTrack)
-                OurWaveMode.AI_PROMPT -> activeAiWaveContext?.resolvedSeeds.orEmpty()
-                else -> emptyList()
-            }
-            val rankingCtx = MicroAiRankingContext.build(
-                map = vectorMap,
-                aggregated = agg,
-                clusters = clusters,
-                sessionMood = snap,
-                repulsionRing = sessionRepulsionRing,
-                similarityGraph = getSimilarityGraphSnapshot(),
-                mode = mode,
-                focusedArtist = focusedArtistRaw,
-                recentArtistNames = recentNames,
-                timeContext = timeCtx,
-                seedAnchorTracks = seedAnchorTracks,
-                resolveTrackVector = remoteWaveCoordinator?.let { rc -> { id -> rc.trackVectorFor(id) } },
-            )
-            val originSeed = ourWaveSessionMood.originSeedFor(current.id)
-            val isAnchorOrigin = snap.phase == WaveMoodPhase.LOCKED &&
-                originSeed != null &&
-                (snap.positiveAnchors.any { anchor ->
-                    val ancNorm = normalizeCanonicalTrackId(anchor.id)
-                    ancNorm.isNotEmpty() && ancNorm == originSeed
-                } || (originSeed.startsWith("anchor:") && vectorMap != null && snap.positiveAnchors.any { anchor ->
-                    val slot = vectorMap.resolveTrackSlots(anchor.artists, anchor.artists.firstOrNull()?.name.orEmpty())?.primarySlot
-                    slot != null && originSeed == "anchor:$slot"
-                }))
-            MicroAiRanker.scoreCandidate(
-                track = current,
-                context = rankingCtx,
-                rawArtistWeight = rawArtistWeight,
-                freshnessAdjustment = freshBeforePlay ?: 0f,
-                isAnchorOrigin = isAnchorOrigin,
-                isLiked = isLikedBeforePlay,
-                isSoftLiked = isSoftLikedBeforePlay,
-            )
-        } else {
-            null
-        }
-        val effectiveFeatures = frozenFromBatch?.frozenFeatures?.toFloatArray() ?: computedBreakdown?.features
-        val effectivePriorScore = frozenFromBatch?.priorScore ?: computedBreakdown?.priorScore
-        val effectivePersonalOffset = frozenFromBatch?.personalOffset ?: computedBreakdown?.personalOffset
-        val effectiveLogit = if (effectivePriorScore != null && effectivePersonalOffset != null) {
-            effectivePriorScore + effectivePersonalOffset
-        } else {
-            computedBreakdown?.logit
-        }
-        activeWaveStartSnapshot = ActiveWaveTrackStartSnapshot(
+        activeWaveStartSnapshot = WaveSessionOutcomeReporter.buildTrackStartSnapshot(
             trackId = trackId,
-            batchId = meta?.batchId,
-            queuePos = meta?.batchPos ?: waveCurrentIndex,
-            phaseAtStart = snap.phase,
-            confidenceAtStart = snap.moodConfidence,
-            propensity = meta?.traceItem?.propensity ?: 1f,
-            explored = meta?.traceItem?.explored ?: false,
+            currentTrack = current,
+            waveCurrentIndex = waveCurrentIndex,
+            meta = meta,
+            sessionSnapshot = ourWaveSessionMood.snapshot(),
+            originSeedFor = ourWaveSessionMood::originSeedFor,
+            wavePastTracks = wavePastTracks,
+            currentWaveSeeds = currentWaveSeeds,
+            effectiveWaveSource = effectiveWaveSource,
+            ourWaveAnchorTrack = ourWaveAnchorTrack,
+            activeAiWaveContext = activeAiWaveContext,
             freshBeforePlay = freshBeforePlay,
             artistWeightBeforePlay = artistWeightBeforePlay,
             isLikedBeforePlay = isLikedBeforePlay,
             isSoftLikedBeforePlay = isSoftLikedBeforePlay,
-            sessionArtistCooldownBeforePlay = cooledByRecentWindow,
-            scoreBreakdown = meta?.traceItem,
-            source = meta?.source ?: effectiveWaveSource?.name,
-            abTest = meta?.abTest,
-            switchbackExp = meta?.switchbackExp,
-            switchbackArm = meta?.switchbackArm,
-            switchbackBlockId = meta?.switchbackBlockId,
-            microAiLogit = effectiveLogit,
-            microAiFeatures = effectiveFeatures,
-            microAiMode = mode,
-            microAiArtistKey = matchArtistKey,
-            microAiArtistSlot = artistSlot,
-            microAiArtistAffinity = artistAffinity,
-            microAiFocusedArtist = isFocused,
-            priorScore = effectivePriorScore,
-            personalOffset = effectivePersonalOffset,
-            acousticOffset = meta?.traceItem?.acousticOffset,
-            reasonCode = meta?.traceItem?.reasonCode
-                ?: OurWaveRanker.mapHookSourceToReasonCode(meta?.traceItem?.hookSource),
-            itemVerifyToken = meta?.traceItem?.itemVerifyToken,
-            frozenPhase = if (frozenFromBatch != null) meta.batchPhase else null,
-            frozenShiftRatio = if (frozenFromBatch != null) meta.batchShiftRatio else null,
-            remoteModelVersion = meta?.remoteModelVersion,
+            artistMap = getArtistVectorMap(),
+            tasteStore = microAiTasteModelStore,
+            repulsionRing = sessionRepulsionRing,
+            similarityGraph = getSimilarityGraphSnapshot(),
+            likesVersion = getLikedTracksVersion(),
+            getLikes = getLikedTracksSnapshot,
+            hiddenVersion = getHiddenArtistsVersion(),
+            getHiddenArtists = getHiddenArtistsSnapshot,
+            resolveTrackVector = remoteWaveCoordinator?.let { rc -> { id -> rc.trackVectorFor(id) } },
         )
         likedDuringCurrentPlayTrackId = null
         dislikedDuringCurrentPlayTrackId = null
@@ -1840,15 +1520,12 @@ class WaveManager(
     }
 
     private fun dropOriginSeedFromTail(originSeedId: String) {
-        val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
-        if (start >= waveTracks.size) return
-        var removed = 0
-        for (i in waveTracks.lastIndex downTo start) {
-            if (ourWaveSessionMood.originSeedFor(waveTracks[i].id) == originSeedId) {
-                waveTracks.removeAt(i)
-                removed++
-            }
-        }
+        val removed = WaveQueueTailMaintenance.dropOriginSeedFromTail(
+            tracks = waveTracks,
+            currentIndex = waveCurrentIndex,
+            originSeedId = originSeedId,
+            originSeedFor = ourWaveSessionMood::originSeedFor,
+        )
         if (removed > 0) {
             playbackManager?.onQueueUpdated()
             AppLogger.d("WaveManager", "🌊 Наша Волна: из хвоста убрано $removed треков кластера $originSeedId")
@@ -1856,26 +1533,14 @@ class WaveManager(
     }
 
     private fun pruneRejectedTracksFromTail(dropRejectedSeeds: Boolean) {
-        val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
-        if (start >= waveTracks.size) return
         val snap = ourWaveSessionMood.snapshot()
-        val cooledArtists = snap.cooledArtists
-        val rejectedSeeds = if (dropRejectedSeeds) snap.rejectedSeedIds else emptySet()
-        if (cooledArtists.isEmpty() && rejectedSeeds.isEmpty()) return
-        var removed = 0
-        for (i in waveTracks.lastIndex downTo start) {
-            val candidate = waveTracks[i]
-            val primaryArtist = candidate.artists.firstOrNull()?.name
-                ?.let { io.github.audiz.likes.normalizeTrackTastePart(it) }
-                .orEmpty()
-            val isCooledArtist = primaryArtist.isNotEmpty() && primaryArtist in cooledArtists
-            val isRejectedSeed = rejectedSeeds.isNotEmpty() &&
-                ourWaveSessionMood.originSeedFor(candidate.id)?.let { it in rejectedSeeds } == true
-            if (isCooledArtist || isRejectedSeed) {
-                waveTracks.removeAt(i)
-                removed++
-            }
-        }
+        val removed = WaveQueueTailMaintenance.pruneRejectedTracksFromTail(
+            tracks = waveTracks,
+            currentIndex = waveCurrentIndex,
+            cooledArtists = snap.cooledArtists,
+            rejectedSeeds = if (dropRejectedSeeds) snap.rejectedSeedIds else emptySet(),
+            originSeedFor = ourWaveSessionMood::originSeedFor,
+        )
         if (removed > 0) {
             playbackManager?.onQueueUpdated()
             AppLogger.d("WaveManager", "🌊 Наша Волна: из хвоста убрано $removed отклонённых треков")
@@ -1887,55 +1552,18 @@ class WaveManager(
         skippedArtistKey: String,
         skippedTrackId: String? = null,
     ) {
-        val map = getArtistVectorMap()
-        val skippedVec = skippedTrackId?.let { remoteWaveCoordinator?.trackVectorFor(it) }
-        if (map == null && skippedArtistKey.isBlank() && skippedVec == null) return
-        val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
-        if (start >= waveTracks.size) return
-        val protectedSlots = HashSet<Int>()
-        val protectedKeys = HashSet<String>()
-        for (anc in ourWaveSessionMood.snapshot().positiveAnchors) {
-            val ancRaw = anc.artists.firstOrNull()?.name.orEmpty()
-            val ancKey = ArtistNameNormalizer.normalizeArtistMatchKey(ancRaw)
-            if (ancKey.isNotEmpty()) protectedKeys.add(ancKey)
-            map?.resolveTrackSlots(anc.artists, ancRaw)?.primarySlot?.takeIf { it >= 0 }?.let { protectedSlots.add(it) }
-        }
-        val trackTwinThreshold = map?.thresholds?.twin ?: 0.88f
-        var removed = 0
-        for (i in waveTracks.lastIndex downTo start) {
-            val cand = waveTracks[i]
-            val rawName = cand.artists.firstOrNull()?.name.orEmpty()
-            val allNames = if (cand.artists.size > 1) cand.artists.map { it.name } else emptyList()
-            val candSlots = map?.resolveTrackSlots(cand.artists, rawName)
-            val candKey = ArtistNameNormalizer.normalizeArtistMatchKey(rawName)
-            val isExactSkip = skippedArtistKey.isNotBlank() && (
-                candKey == ArtistNameNormalizer.normalizeArtistMatchKey(skippedArtistKey) ||
-                    allNames.any { ArtistNameNormalizer.normalizeArtistMatchKey(it) == ArtistNameNormalizer.normalizeArtistMatchKey(skippedArtistKey) }
-                )
-            if (!isExactSkip && isTrackCurrentlyLiked(cand)) continue
-            val isProtected = (candSlots != null && candSlots.primarySlot in protectedSlots) ||
-                (candKey.isNotEmpty() && candKey in protectedKeys)
-            val isTrackVectorTwin = if (!isProtected && skippedVec != null) {
-                val candVec = remoteWaveCoordinator?.trackVectorFor(cand.id)
-                candVec != null && dotProduct(skippedVec, candVec) >= trackTwinThreshold
-            } else {
-                false
-            }
-            if (isTrackVectorTwin || sessionRepulsionRing.isImmediateTwinOf(
-                    map = map,
-                    skippedSlot = skippedSlot,
-                    skippedArtistKey = skippedArtistKey,
-                    candidateSlots = candSlots,
-                    candidateArtistKey = rawName,
-                    candidateAllArtistKeys = allNames,
-                    protectedSlots = protectedSlots,
-                    protectedArtistKeys = protectedKeys,
-                )
-            ) {
-                waveTracks.removeAt(i)
-                removed++
-            }
-        }
+        val removed = WaveQueueTailMaintenance.pruneSimilarTracksFromTail(
+            tracks = waveTracks,
+            currentIndex = waveCurrentIndex,
+            skippedSlot = skippedSlot,
+            skippedArtistKey = skippedArtistKey,
+            skippedTrackId = skippedTrackId,
+            positiveAnchors = ourWaveSessionMood.snapshot().positiveAnchors,
+            artistMap = getArtistVectorMap(),
+            repulsionRing = sessionRepulsionRing,
+            resolveTrackVector = { id -> remoteWaveCoordinator?.trackVectorFor(id) },
+            isTrackCurrentlyLiked = isTrackCurrentlyLiked,
+        )
         if (removed > 0) {
             playbackManager?.onQueueUpdated()
             AppLogger.d("WaveManager", "🌊 Волна: из хвоста убрано $removed близких треков")
@@ -1943,38 +1571,16 @@ class WaveManager(
     }
 
     private fun boostSimilarTracksInTail(likedTrack: FullTrackInfo) {
-        val likedVec = remoteWaveCoordinator?.trackVectorFor(likedTrack.id) ?: return
-        val start = (waveCurrentIndex + 2).coerceAtMost(waveTracks.size)
-        if (start >= waveTracks.size) return
-        val subgenreThreshold = getArtistVectorMap()?.thresholds?.subgenre ?: 0.72f
-        val scored = ArrayList<Pair<Int, Float>>()
-        for (i in start until waveTracks.size) {
-            val candVec = remoteWaveCoordinator?.trackVectorFor(waveTracks[i].id) ?: continue
-            val sim = dotProduct(likedVec, candVec)
-            if (sim >= subgenreThreshold) {
-                scored.add(i to sim)
-            }
+        val promoted = WaveQueueTailMaintenance.boostSimilarTracksInTail(
+            tracks = waveTracks,
+            currentIndex = waveCurrentIndex,
+            likedTrack = likedTrack,
+            subgenreThreshold = getArtistVectorMap()?.thresholds?.subgenre ?: 0.72f,
+            resolveTrackVector = { id -> remoteWaveCoordinator?.trackVectorFor(id) },
+        )
+        if (promoted) {
+            playbackManager?.onQueueUpdated()
         }
-        if (scored.isEmpty()) return
-        val bestIndices = scored.sortedByDescending { it.second }.take(2).map { it.first }.sortedDescending()
-        val promoted = ArrayList<FullTrackInfo>(bestIndices.size)
-        for (idx in bestIndices) {
-            promoted.add(waveTracks.removeAt(idx))
-        }
-        val insertAt = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
-        for (track in promoted) {
-            waveTracks.add(insertAt, track)
-        }
-        playbackManager?.onQueueUpdated()
-    }
-
-    private fun dotProduct(a: FloatArray, b: FloatArray): Float {
-        val len = minOf(a.size, b.size)
-        var acc = 0f
-        for (i in 0 until len) {
-            acc += a[i] * b[i]
-        }
-        return acc
     }
 
     fun canMarkTrackNotInMoodNow(track: FullTrackInfo): Boolean {
@@ -2330,10 +1936,10 @@ class WaveManager(
         )
         val startSnap = activeWaveStartSnapshot?.takeIf { PlaybackQueueManager.isSameTrack(track, it.trackId) }
         val rawArtist = track.artists.firstOrNull()?.name.orEmpty()
-        val artistKey = startSnap?.microAiArtistKey?.takeIf { it.isNotEmpty() }
+        val artistKey = startSnap?.candidateArtistKey?.takeIf { it.isNotEmpty() }
             ?: ArtistNameNormalizer.normalizeArtistMatchKey(rawArtist)
         val vectorMapForOutcome = getArtistVectorMap()
-        val artistSlot = startSnap?.microAiArtistSlot?.takeIf { it >= 0 }
+        val artistSlot = startSnap?.candidateArtistSlot?.takeIf { it >= 0 }
             ?: vectorMapForOutcome?.resolveTrackSlots(track.artists, rawArtist)?.primarySlot
             ?: -1
         val outcomeFamilyId = if (artistSlot >= 0 && vectorMapForOutcome != null) {
@@ -2410,11 +2016,11 @@ class WaveManager(
                 event = MicroAiTrainingEvent(
                     artistKey = artistKey,
                     artistSlot = artistSlot,
-                    artistAffinityBeforePlay = startSnap?.microAiArtistAffinity ?: 0f,
-                    featuresBeforePlay = startSnap?.microAiFeatures,
-                    mode = startSnap?.microAiMode ?: OurWaveSeeds.modeForSeeds(currentWaveSeeds),
+                    artistAffinityBeforePlay = startSnap?.candidateArtistAffinity ?: 0f,
+                    featuresBeforePlay = startSnap?.candidateFeatures,
+                    mode = startSnap?.candidateMode ?: OurWaveSeeds.modeForSeeds(currentWaveSeeds),
                     phaseAtStart = startSnap?.frozenPhase ?: startSnap?.phaseAtStart ?: phaseBefore,
-                    isFocusedArtist = startSnap?.microAiFocusedArtist ?: false,
+                    isFocusedArtist = startSnap?.candidateFocusedArtist ?: false,
                     endReason = endReason,
                     listenedMs = listenedMs,
                     durationMs = durationMs,
@@ -2474,10 +2080,10 @@ class WaveManager(
                 replays = replayCount,
             )
             val fallbackTrackMeta = batchMetaByTrackId[normalizeCanonicalTrackId(track.id)]
-            val sbExp = startSnap?.switchbackExp ?: fallbackTrackMeta?.switchbackExp
-            val sbArm = startSnap?.switchbackArm ?: fallbackTrackMeta?.switchbackArm
-            if (!sbExp.isNullOrBlank()) {
-                switchbackController?.onEvaluatedOutcome(sbArm)
+            val expName = startSnap?.experimentName ?: fallbackTrackMeta?.experimentName
+            val expArm = startSnap?.experimentArm ?: fallbackTrackMeta?.experimentArm
+            if (!expName.isNullOrBlank()) {
+                switchbackController?.onEvaluatedOutcome(expArm)
             }
         }
         if (recordOutcomeTrace) {
@@ -2525,113 +2131,30 @@ class WaveManager(
         if (consumeStartSnapshot && startSnap != null) {
             activeWaveStartSnapshot = null
         }
-        val logger = ourWaveTraceLogger ?: return
         val normId = normalizeCanonicalTrackId(track.id)
         val fallbackMeta = if (normId.isNotEmpty()) batchMetaByTrackId[normId] else null
-        val effectiveBatchId = startSnap?.batchId ?: fallbackMeta?.batchId
-        val effectiveQueuePos = startSnap?.queuePos ?: fallbackMeta?.batchPos ?: -1
-        val effectivePropensity = startSnap?.propensity ?: fallbackMeta?.traceItem?.propensity ?: 1f
-        val effectiveExplored = startSnap?.explored ?: fallbackMeta?.traceItem?.explored ?: false
-        val effectiveBreakdown = startSnap?.scoreBreakdown ?: fallbackMeta?.traceItem
-        val effectiveSourceName = startSnap?.source ?: fallbackMeta?.source ?: effectiveWaveSource?.name
-        val effectiveAbTest = startSnap?.abTest ?: fallbackMeta?.abTest
-        val effectiveSbExp = startSnap?.switchbackExp ?: fallbackMeta?.switchbackExp
-        val effectiveSbArm = startSnap?.switchbackArm ?: fallbackMeta?.switchbackArm
-        val effectiveSbBlock = startSnap?.switchbackBlockId ?: fallbackMeta?.switchbackBlockId
-        val snap = ourWaveSessionMood.snapshot()
-        val now = currentTimeMillis()
-        val actionName = when {
-            action.shouldRebuildTail -> "rebuild_tail"
-            action.dropOriginSeedId != null -> "drop_cluster"
-            else -> "none"
-        }
-        logger.recordOutcome(
-            WaveOutcomeTrace(
-                ts = now,
-                batchId = effectiveBatchId,
-                source = effectiveSourceName,
-                abTest = effectiveAbTest,
-                trackId = track.id,
-                artist = track.artists.joinToString(", ") { it.name },
-                title = track.title,
-                queuePos = effectiveQueuePos,
-                originSeed = ourWaveSessionMood.originSeedFor(track.id),
-                listenedMs = listenedMs,
-                durationMs = durationMs,
-                completed = completed,
-                liked = liked,
-                verdict = verdict,
-                endReason = endReason,
-                isForeground = isForeground,
-                seekBack = seekBackCount,
-                seekForward = seekForwardCount,
-                replays = replayCount,
-                propensity = effectivePropensity,
-                explored = effectiveExplored,
-                freshBefore = startSnap?.freshBeforePlay,
-                artistWeightBefore = startSnap?.artistWeightBeforePlay,
-                phaseBefore = phaseBefore.name,
-                phaseAfter = snap.phase.name,
-                confidenceBefore = kotlin.math.round(confBefore * 100f) / 100f,
-                confidenceAfter = kotlin.math.round(snap.moodConfidence * 100f) / 100f,
-                action = actionName,
-                reason = action.reason,
-                tdiTeam = effectiveBreakdown?.tdiTeam,
-                switchbackExp = effectiveSbExp,
-                switchbackArm = effectiveSbArm,
-                switchbackBlockId = effectiveSbBlock,
-                shiftRatio = kotlin.math.round(snap.shiftRatio * 100f) / 100f,
-                cooledArtists = snap.cooledArtists.toList(),
-            )
-        )
-        if (!recordMlOutcome) return
-        val roundedFeatures = startSnap?.microAiFeatures?.map { v ->
-            kotlin.math.round(v * 10_000f) / 10_000f
-        }
-        val roundedLogit = startSnap?.microAiLogit?.let { v ->
-            kotlin.math.round(v * 10_000f) / 10_000f
-        }
-        logger.recordMlOutcome(
-            WaveMlOutcomeTrace(
-                ts = now,
-                batchId = effectiveBatchId,
-                source = effectiveSourceName,
-                abTest = effectiveAbTest,
-                trackId = track.id,
-                artist = track.artists.joinToString(", ") { it.name },
-                title = track.title,
-                queuePos = effectiveQueuePos,
-                listenedMs = listenedMs,
-                durationMs = durationMs,
-                completed = completed,
-                validCompletion = isValidTrackCompletion(listenedMs, durationMs, completed, seekForwardCount),
-                liked = liked,
-                endReason = endReason,
-                verdict = verdict,
-                isForeground = isForeground,
-                seekBack = seekBackCount,
-                seekForward = seekForwardCount,
-                replays = replayCount,
-                phaseAtStart = (startSnap?.phaseAtStart ?: phaseBefore).name,
-                confidenceAtStart = kotlin.math.round((startSnap?.confidenceAtStart ?: confBefore) * 100f) / 100f,
-                propensity = effectivePropensity,
-                explored = effectiveExplored,
-                scoreAtPick = effectiveBreakdown?.score,
-                freshBeforePlay = startSnap?.freshBeforePlay,
-                artistWeightBeforePlay = startSnap?.artistWeightBeforePlay,
-                isLikedBeforePlay = startSnap?.isLikedBeforePlay ?: false,
-                isSoftLikedBeforePlay = startSnap?.isSoftLikedBeforePlay ?: false,
-                sessionArtistCooldownBeforePlay = startSnap?.sessionArtistCooldownBeforePlay ?: false,
-                tdiTeam = effectiveBreakdown?.tdiTeam,
-                tdiRankA = effectiveBreakdown?.tdiRankA ?: -1,
-                tdiRankB = effectiveBreakdown?.tdiRankB ?: -1,
-                switchbackExp = effectiveSbExp,
-                switchbackArm = effectiveSbArm,
-                switchbackBlockId = effectiveSbBlock,
-                scoreBreakdown = effectiveBreakdown,
-                microAiLogit = roundedLogit,
-                microAiFeatures = roundedFeatures,
-            )
+        WaveSessionOutcomeReporter.recordOutcomeTrace(
+            logger = ourWaveTraceLogger,
+            track = track,
+            startSnap = startSnap,
+            fallbackMeta = fallbackMeta,
+            effectiveWaveSource = effectiveWaveSource,
+            sessionSnapshotAfter = ourWaveSessionMood.snapshot(),
+            originSeed = ourWaveSessionMood.originSeedFor(track.id),
+            listenedMs = listenedMs,
+            durationMs = durationMs,
+            completed = completed,
+            liked = liked,
+            verdict = verdict,
+            endReason = endReason,
+            isForeground = isForeground,
+            seekBackCount = seekBackCount,
+            seekForwardCount = seekForwardCount,
+            replayCount = replayCount,
+            phaseBefore = phaseBefore,
+            confBefore = confBefore,
+            action = action,
+            recordDetailedOutcome = recordMlOutcome,
         )
     }
 
@@ -2643,16 +2166,9 @@ class WaveManager(
         }
     }
 
-    private fun resolveTelemetryMode(): String =
-        if (OurWaveSeeds.extractSceneMedoidSlot(currentWaveSeeds) != null) {
-            "SCENE"
-        } else {
-            OurWaveSeeds.modeForSeeds(currentWaveSeeds).name
-        }
-
     private fun recordWaveTelemetryOutcome(
         track: FullTrackInfo,
-        startSnap: ActiveWaveTrackStartSnapshot?,
+        startSnap: WaveTrackStartSnapshot?,
         snapBefore: OurWaveSessionSnapshot,
         listenedMs: Long,
         durationMs: Long,
@@ -2666,72 +2182,32 @@ class WaveManager(
         seekForward: Int,
         replays: Int,
     ) {
-        val store = waveTelemetryQueueStore ?: return
         val normId = normalizeCanonicalTrackId(track.id)
         val fallbackMeta = if (normId.isNotEmpty()) batchMetaByTrackId[normId] else null
-        val effectiveSource = startSnap?.source ?: fallbackMeta?.source ?: effectiveWaveSource?.name ?: return
-        val effectivePhase = (startSnap?.frozenPhase ?: startSnap?.phaseAtStart ?: snapBefore.phase).name
-        val effectiveShift = startSnap?.frozenShiftRatio ?: fallbackMeta?.batchShiftRatio ?: snapBefore.shiftRatio
-        val effectiveFeatures = startSnap?.microAiFeatures?.toList()
-            ?: fallbackMeta?.traceItem?.frozenFeatures
-        val effectivePrior = startSnap?.priorScore ?: fallbackMeta?.traceItem?.priorScore
-        val effectivePersonal = startSnap?.personalOffset ?: fallbackMeta?.traceItem?.personalOffset
-        val effectiveAcoustic = startSnap?.acousticOffset ?: fallbackMeta?.traceItem?.acousticOffset
-        val effectiveReason = startSnap?.reasonCode
-            ?: fallbackMeta?.traceItem?.reasonCode
-            ?: OurWaveRanker.mapHookSourceToReasonCode(fallbackMeta?.traceItem?.hookSource)
-        val effectiveVerifyToken = startSnap?.itemVerifyToken ?: fallbackMeta?.traceItem?.itemVerifyToken
-        val primaryNorm = io.github.audiz.likes.normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
-        val isActiveAnchorArtist = primaryNorm.isNotEmpty() && snapBefore.positiveAnchors.any { anc ->
-            io.github.audiz.likes.normalizeTrackTastePart(anc.artists.firstOrNull()?.name.orEmpty()) == primaryNorm
-        }
-        val vectorMap = getArtistVectorMap()
-        val agg = microAiTasteModelStore?.snapshotAggregated()
-        val resolvedModelVer = if (effectiveSource == WaveEngineSource.OUR_SERVER.name) {
-            startSnap?.remoteModelVersion
-                ?: fallbackMeta?.remoteModelVersion
-                ?: remoteWaveCoordinator?.lastServerModelVersion?.takeIf { it > 0 }
-                ?: (vectorMap?.version ?: 0)
-        } else {
-            vectorMap?.version ?: 0
-        }
-        store.recordOutcome(
-            WaveTelemetryOutcomeInput(
-                track = track,
-                mode = resolveTelemetryMode(),
-                source = effectiveSource,
-                phase = effectivePhase,
-                shiftRatio = effectiveShift,
-                reasonCode = effectiveReason,
-                listenedMs = listenedMs,
-                durationMs = durationMs,
-                endReason = endReason,
-                verdict = verdict,
-                liked = liked,
-                disliked = disliked,
-                notInMood = notInMood,
-                isForeground = isForeground,
-                likedBefore = startSnap?.isLikedBeforePlay ?: isTrackCurrentlyLiked(track),
-                softLikedBefore = startSnap?.isSoftLikedBeforePlay ?: false,
-                activeAnchorArtist = isActiveAnchorArtist,
-                seekBack = seekBack,
-                seekForward = seekForward,
-                replays = replays,
-                audioFeatures = getTrackAudioFeatures(track),
-                itemVerifyToken = effectiveVerifyToken,
-                frozenFeatures = effectiveFeatures,
-                priorScore = effectivePrior,
-                personalOffset = effectivePersonal,
-                propensity = startSnap?.propensity ?: fallbackMeta?.traceItem?.propensity ?: 1f,
-                explored = startSnap?.explored ?: fallbackMeta?.traceItem?.explored ?: false,
-                queuePos = (startSnap?.queuePos ?: fallbackMeta?.batchPos ?: 0).coerceAtLeast(0),
-                acousticOffset = effectiveAcoustic,
-                experimentName = startSnap?.switchbackExp ?: fallbackMeta?.switchbackExp,
-                experimentArm = startSnap?.switchbackArm ?: fallbackMeta?.switchbackArm,
-                basisEpoch = vectorMap?.basisEpoch ?: 0,
-                weightsEpoch = agg?.weightsEpoch ?: 0,
-                modelVer = resolvedModelVer,
-            )
+        WaveSessionOutcomeReporter.recordTelemetryOutcome(
+            store = waveTelemetryQueueStore,
+            track = track,
+            currentWaveSeeds = currentWaveSeeds,
+            startSnap = startSnap,
+            fallbackMeta = fallbackMeta,
+            effectiveWaveSource = effectiveWaveSource,
+            snapBefore = snapBefore,
+            listenedMs = listenedMs,
+            durationMs = durationMs,
+            endReason = endReason,
+            verdict = verdict,
+            liked = liked,
+            disliked = disliked,
+            notInMood = notInMood,
+            isForeground = isForeground,
+            seekBack = seekBack,
+            seekForward = seekForward,
+            replays = replays,
+            isTrackCurrentlyLiked = isTrackCurrentlyLiked,
+            audioFeatures = getTrackAudioFeatures(track),
+            artistMap = getArtistVectorMap(),
+            weightsEpoch = microAiTasteModelStore?.snapshotAggregated()?.weightsEpoch ?: 0,
+            lastServerModelVersion = remoteWaveCoordinator?.lastServerModelVersion,
         )
     }
 
@@ -2876,11 +2352,7 @@ class WaveManager(
         currentWaveSeeds = emptyList()
         effectiveWaveSource = null
         isWaveFallback = false
-        try {
-            saveAppConfig(AppConfigKeys.LAST_WAVE_STYLE, "")
-        } catch (e: Throwable) {
-            AppLogger.e("WaveManager", "Ошибка сброса стиля волны: ${e.message}", e)
-        }
+        presetHistoryStore.clearSavedWaveStyle()
         loadInitialWave(autoPlay = autoPlay, source = TrackPlaySource.PLAY)
     }
 
