@@ -123,6 +123,7 @@ internal class OurWaveSessionMood {
     private val sessionArtistScores = HashMap<String, Float>()
     private val genreWeights = HashMap<String, Float>()
     private val cooledArtistWeights = HashMap<String, Float>()
+    private val activeAnchorSkipCounts = HashMap<String, Int>()
     private val cooledFamilyWeights = HashMap<Int, Float>()
     private val weightedYears = ArrayList<WeightedYear>()
     private val trackOriginSeeds = HashMap<String, String>()
@@ -147,6 +148,7 @@ internal class OurWaveSessionMood {
         sessionArtistScores.clear()
         genreWeights.clear()
         cooledArtistWeights.clear()
+        activeAnchorSkipCounts.clear()
         cooledFamilyWeights.clear()
         weightedYears.clear()
         trackOriginSeeds.clear()
@@ -196,6 +198,7 @@ internal class OurWaveSessionMood {
             nextSceneId = 1
             weightedAnchors.clear()
             sessionArtistScores.clear()
+            activeAnchorSkipCounts.clear()
             weightedYears.clear()
             activeAnchorOriginKeys.clear()
         }
@@ -316,6 +319,10 @@ internal class OurWaveSessionMood {
                 )
                 decayAll(NEUTRAL_DECAY)
                 if (familyId > 0) cooledFamilyWeights.remove(familyId)
+                if (primaryArtist.isNotEmpty()) {
+                    cooledArtistWeights.remove(primaryArtist)
+                    activeAnchorSkipCounts.remove(primaryArtist)
+                }
                 _consecutiveMoodSkips = 0
                 _consecutiveAnchorSkips = 0
                 _consecutiveMoodSkipWeight = 0f
@@ -430,19 +437,30 @@ internal class OurWaveSessionMood {
                 _moodConfidence = (_moodConfidence - skipPenalty).coerceAtLeast(confidenceFloor)
                 _shiftRatio = nextShiftRatio
 
+                val isActiveAnchorArtist = wasLockedOrShifting &&
+                    primaryArtist.isNotEmpty() &&
+                    primaryArtist in activeAnchorArtists
+                val anchorArtistSkipCount = if (isActiveAnchorArtist) {
+                    val next = (activeAnchorSkipCounts[primaryArtist] ?: 0) + 1
+                    activeAnchorSkipCounts[primaryArtist] = next
+                    next
+                } else {
+                    0
+                }
+                val isTrackOnlyAnchorSkip = isActiveAnchorArtist && anchorArtistSkipCount <= 2
                 var seedSkips = 0
-                if (originSeed != null && !isActiveAnchorSeed) {
+                if (originSeed != null && !isActiveAnchorSeed && !isTrackOnlyAnchorSkip) {
                     seedSkips = (seedSkipCounts[originSeed] ?: 0) + 1
                     seedSkipCounts[originSeed] = seedSkips
                     if (seedSkips >= 2) {
                         addRejectedSeed(originSeed)
                     }
                 }
-                if (primaryArtist.isNotEmpty()) {
+                if (primaryArtist.isNotEmpty() && !isTrackOnlyAnchorSkip) {
                     cooledArtistWeights[primaryArtist] = ((cooledArtistWeights[primaryArtist] ?: 0f) + 1.0f).coerceAtMost(2.5f)
                 }
                 val genre = track.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart).orEmpty()
-                if (genre.isNotEmpty()) {
+                if (genre.isNotEmpty() && !isTrackOnlyAnchorSkip) {
                     genreWeights[genre] = ((genreWeights[genre] ?: 0f) - 0.80f).coerceAtLeast(-2.0f)
                 }
                 if (familyId > 0 && !wasLockedOrShifting) {
@@ -484,6 +502,7 @@ internal class OurWaveSessionMood {
                     }
                     weightedAnchors.clear()
                     sessionArtistScores.clear()
+                    activeAnchorSkipCounts.clear()
                     weightedYears.clear()
                     activeAnchorOriginKeys.clear()
                     genreWeights.entries.removeAll { it.value > 0f }
@@ -698,6 +717,7 @@ internal class OurWaveSessionMood {
             }
             weightedAnchors.clear()
             sessionArtistScores.clear()
+            activeAnchorSkipCounts.clear()
             weightedYears.clear()
             activeAnchorOriginKeys.clear()
             genreWeights.entries.removeAll { it.value > 0f }
@@ -757,6 +777,8 @@ internal class OurWaveSessionMood {
         skipStreakStartConfidence = 0f
         _moodConfidence = (_moodConfidence + if (liked) 0.65f else 0.55f).coerceAtMost(1.0f)
         if (primaryArtist.isNotEmpty()) {
+            cooledArtistWeights.remove(primaryArtist)
+            activeAnchorSkipCounts.remove(primaryArtist)
             sessionArtistScores[primaryArtist] = (sessionArtistScores[primaryArtist] ?: 0f) + if (liked) 1.5f else 1.0f
         }
         recordWeightedTrack(

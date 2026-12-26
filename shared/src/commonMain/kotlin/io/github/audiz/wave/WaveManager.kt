@@ -2273,6 +2273,9 @@ class WaveManager(
                     itemVector = itemVecForLearning,
                     vectorEpoch = vectorMapForOutcome?.basisEpoch ?: 0,
                     isLikedBeforePlay = startSnap?.isLikedBeforePlay ?: isTrackCurrentlyLiked(track),
+                    isActiveAnchorArtist = artistKey.isNotEmpty() && snapBefore.positiveAnchors.any { anc ->
+                        io.github.audiz.likes.normalizeTrackTastePart(anc.artists.firstOrNull()?.name.orEmpty()) == artistKey
+                    },
                 ),
                 repulsionRing = sessionRepulsionRing,
             )

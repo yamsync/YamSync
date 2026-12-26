@@ -28,6 +28,7 @@ internal data class MicroAiTrainingEvent(
     val itemVector: FloatArray? = null,
     val vectorEpoch: Int = 0,
     val isLikedBeforePlay: Boolean = false,
+    val isActiveAnchorArtist: Boolean = false,
 )
 
 internal data class SessionFeatureHistoryEntry(
@@ -224,6 +225,7 @@ internal object MicroAiLearner {
                 artistSlot = event.artistSlot,
                 artistAffinity = event.artistAffinityBeforePlay,
                 explicitNotInMood = false,
+                isActiveAnchor = event.isActiveAnchorArtist,
             )
             val baseNegW = if (event.listenedMs < 15_000L) 0.50f else 0.25f
             val baseBeta = if (event.listenedMs < 15_000L) 0.80f else 0.40f
@@ -236,7 +238,7 @@ internal object MicroAiLearner {
                 addSkip = true,
             )
         } else if (soft.isPositive) {
-            repulsionRing.onSessionStep()
+            repulsionRing.onSessionStep(positiveArtistKey = event.artistKey)
             val posGain = if (event.liked) 1.25f else 0.70f * soft.targetP
             replica = MicroAiCrdt.updateArtistDelta(
                 localReplica = replica,
@@ -249,7 +251,7 @@ internal object MicroAiLearner {
                 addSkip = false,
             )
         } else {
-            repulsionRing.onSessionStep()
+            repulsionRing.onSessionStep(positiveArtistKey = event.artistKey)
             replica = MicroAiCrdt.updateArtistDelta(
                 localReplica = replica,
                 artistKey = event.artistKey,

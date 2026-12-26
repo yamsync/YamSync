@@ -20,17 +20,22 @@ internal class SessionRepulsionRing(
 ) {
     private val lock = Any()
     private val entries = ArrayDeque<RepulsionEntry>(maxEntries + 1)
-    private val familiarFirstSkips = HashSet<String>()
+    private val familiarSkipCounts = HashMap<String, Int>()
     private var stepCounter: Int = 0
 
     fun reset() = synchronized(lock) {
         entries.clear()
-        familiarFirstSkips.clear()
+        familiarSkipCounts.clear()
         stepCounter = 0
     }
 
-    fun onSessionStep() = synchronized(lock) {
+    fun onSessionStep(positiveArtistKey: String = "") = synchronized(lock) {
         stepCounter++
+        val normPos = ArtistNameNormalizer.normalizeArtistMatchKey(positiveArtistKey)
+        if (normPos.isNotEmpty()) {
+            familiarSkipCounts.remove(normPos)
+            entries.removeAll { it.artistKey == normPos }
+        }
     }
 
     fun recordSkip(
@@ -38,13 +43,23 @@ internal class SessionRepulsionRing(
         artistSlot: Int,
         artistAffinity: Float,
         explicitNotInMood: Boolean = false,
+        isActiveAnchor: Boolean = false,
     ): Boolean = synchronized(lock) {
         val normKey = ArtistNameNormalizer.normalizeArtistMatchKey(artistKey)
         if (normKey.isEmpty() && artistSlot < 0) return@synchronized false
 
-        // Protect familiar liked artists on 1st accidental skip unless explicitly marked not-in-mood.
-        if (!explicitNotInMood && artistAffinity > FAMILIAR_AFFINITY_GUARD && normKey.isNotEmpty()) {
-            if (familiarFirstSkips.add(normKey)) {
+        // Protect active anchor artists on 1st-2nd track skip and familiar liked artists on 1st skip
+        // unless explicitly marked not-in-mood, so skipping one track never kicks the artist out of its own wave.
+        val skipGrace = when {
+            explicitNotInMood || normKey.isEmpty() -> 0
+            isActiveAnchor -> 2
+            artistAffinity > FAMILIAR_AFFINITY_GUARD -> 1
+            else -> 0
+        }
+        if (skipGrace > 0) {
+            val count = (familiarSkipCounts[normKey] ?: 0) + 1
+            familiarSkipCounts[normKey] = count
+            if (count <= skipGrace) {
                 return@synchronized false
             }
         }

@@ -404,9 +404,14 @@ internal class OurWaveRemoteBatchBuilder(
                 put(normalizeCanonicalTrackId(item.id), item)
             }
         }
+        // Assign per-artist origin keys rather than one shared "remote_server" key so skipping 2 tracks
+        // from different artists never triggers dropOriginSeedFromTail and wipes the entire remaining queue.
         val origins = HashMap<String, String>(orderedTracks.size * 2).apply {
             for (t in orderedTracks) {
-                put(normalizeCanonicalTrackId(t.id), "remote_server")
+                val artNorm = normalizeTrackTastePart(t.artists.firstOrNull()?.name.orEmpty())
+                if (artNorm.isNotEmpty()) {
+                    put(normalizeCanonicalTrackId(t.id), "remote:art:$artNorm")
+                }
             }
         }
         traceLogger?.recordBatch(

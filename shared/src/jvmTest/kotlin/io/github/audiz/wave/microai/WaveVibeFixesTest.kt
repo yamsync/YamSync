@@ -1923,4 +1923,42 @@ class WaveVibeFixesTest {
         assertTrue(bdAligned.tasteDirAdj > 0.05f, "Aligned track must get positive tasteDirAdj: ${bdAligned.tasteDirAdj}")
         assertTrue(bdOpposite.tasteDirAdj < -0.05f, "Opposite track vector must get negative tasteDirAdj: ${bdOpposite.tasteDirAdj}")
     }
+
+    @Test
+    fun `skipping one or two tracks of active anchor skips only those tracks without cooling anchor or leaving wave`() {
+        val mood = OurWaveSessionMood()
+        val ring = SessionRepulsionRing()
+        val g1 = makeTrack("g1", "Gregorian", "Sadness, Pt. 1", genre = "new age", year = 2011)
+        val g2 = makeTrack("g2", "Gregorian", "Faded", genre = "new age", year = 2017)
+        val g3 = makeTrack("g3", "Gregorian", "Another Skip", genre = "new age", year = 2019)
+        val g4 = makeTrack("g4", "Gregorian", "Enjoy the Silence", genre = "new age", year = 2004)
+
+        mood.onTrackOutcome(g1, 210_000L, 210_000L, completed = true, familyId = 7)
+        mood.registerBatchOrigins(mapOf("g2" to "remote:art:gregorian", "g3" to "remote:art:gregorian"))
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+
+        // 1st and 2nd track skips of active anchor Gregorian must NOT cool Gregorian, reject its origin, or enter repulsion ring.
+        val skip1 = mood.onTrackOutcome(g2, 5_000L, 210_000L, completed = false, familyId = 7, isKnownFavorite = true)
+        assertFalse(ring.recordSkip("Gregorian", artistSlot = 23, artistAffinity = 0.7f, isActiveAnchor = true))
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertFalse(skip1.shouldRebuildTail)
+        assertNull(skip1.dropOriginSeedId)
+        assertFalse("gregorian" in mood.snapshot().cooledArtists)
+        assertFalse("new age" in mood.snapshot().cooledGenres)
+
+        val skip2 = mood.onTrackOutcome(g3, 5_000L, 210_000L, completed = false, familyId = 7, isKnownFavorite = true)
+        assertFalse(ring.recordSkip("Gregorian", artistSlot = 23, artistAffinity = 0.7f, isActiveAnchor = true))
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertFalse(skip2.shouldRebuildTail)
+        assertNull(skip2.dropOriginSeedId)
+        assertFalse("gregorian" in mood.snapshot().cooledArtists)
+        assertFalse("new age" in mood.snapshot().cooledGenres)
+
+        // Listening to another Gregorian track resets the anchor skip counter.
+        mood.onTrackOutcome(g4, 210_000L, 210_000L, completed = true, familyId = 7)
+        ring.onSessionStep(positiveArtistKey = "Gregorian")
+        mood.onTrackOutcome(makeTrack("g5", "Gregorian", "Later Skip", genre = "new age"), 4_000L, 210_000L, completed = false, familyId = 7)
+        assertFalse("gregorian" in mood.snapshot().cooledArtists)
+        assertFalse(ring.recordSkip("Gregorian", artistSlot = 23, artistAffinity = 0.7f, isActiveAnchor = true))
+    }
 }
