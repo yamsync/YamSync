@@ -7,8 +7,6 @@ import io.github.audiz.models.WaveThemeCategory
 import io.github.audiz.models.WaveThemeOption
 import io.github.audiz.saveAppConfig
 import io.github.audiz.util.AppLogger
-import io.github.audiz.wave.ai.AiWaveSessionContext
-import io.github.audiz.wave.ai.PersistedAiWaveContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -69,35 +67,12 @@ internal class WavePresetHistoryStore(
         return result
     }
 
-    fun persistAiWaveContext(seed: String, ctx: AiWaveSessionContext) {
-        if (seed.isBlank()) return
-        try {
-            saveConfig(
-                AppConfigKeys.LAST_AI_WAVE_CONTEXT,
-                json.encodeToString(PersistedAiWaveContext.from(seed, ctx)),
-            )
-        } catch (e: Throwable) {
-            AppLogger.w("WaveManager", "Не удалось сохранить контекст ИИ-волны: ${e.message}")
-        }
-    }
-
-    fun restorePersistedAiWaveContext(seed: String): AiWaveSessionContext? {
-        if (seed.isBlank()) return null
-        val raw = loadConfig(AppConfigKeys.LAST_AI_WAVE_CONTEXT)?.takeIf { it.isNotBlank() } ?: return null
-        return try {
-            json.decodeFromString<PersistedAiWaveContext>(raw)
-                .takeIf { it.seed == seed }
-                ?.toSessionContext()
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
     fun loadSavedWaveStyle(): ThematicWavePreset? {
         return try {
             val jsonStr = loadConfig(AppConfigKeys.LAST_WAVE_STYLE)
             if (!jsonStr.isNullOrBlank()) {
                 json.decodeFromString<ThematicWavePreset>(jsonStr)
+                    .takeUnless { preset -> preset.seeds.any { it.startsWith("our:ai:") } }
             } else {
                 null
             }
@@ -129,7 +104,9 @@ internal class WavePresetHistoryStore(
         return try {
             val jsonStr = loadConfig(AppConfigKeys.RECENT_THEMATIC_WAVES)
             if (!jsonStr.isNullOrBlank()) {
-                json.decodeFromString<List<ThematicWavePreset>>(jsonStr).take(MAX_RECENT_WAVES)
+                json.decodeFromString<List<ThematicWavePreset>>(jsonStr)
+                    .filterNot { preset -> preset.seeds.any { it.startsWith("our:ai:") } }
+                    .take(MAX_RECENT_WAVES)
             } else {
                 emptyList()
             }

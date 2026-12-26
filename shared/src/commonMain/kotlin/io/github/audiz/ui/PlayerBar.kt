@@ -137,7 +137,6 @@ fun DesktopPlayerBar(
                                     source = state.waveSource,
                                     emphasized = true,
                                     compact = true,
-                                    isFallback = state.isWaveFallback,
                                 )
                             }
                             Text(

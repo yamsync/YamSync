@@ -17,7 +17,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,7 +77,6 @@ internal fun AppDialogsHost(
         onResult = searchViewModel.wallpaperCoordinator::setCustomWallpaper,
         onUnavailable = searchViewModel.wallpaperCoordinator::showWallpaperPickerUnavailable,
     )
-    val aiTokenUsage by searchViewModel.aiTokenUsageStatsFlow.collectAsState()
     var openWaveSectionOnShow by remember { mutableStateOf(false) }
 
     SettingsDialog(
@@ -116,8 +114,6 @@ internal fun AppDialogsHost(
             aiBlacklistVersion = searchViewModel.aiFilterCoordinator.aiBlacklist?.version,
             waveLoopProtectionEnabled = searchViewModel.waveLoopProtectionEnabled,
             waveLoopHistoryLimit = searchViewModel.waveLoopHistoryLimit,
-            waveFallbacksEnabled = searchViewModel.waveFallbacksEnabled,
-            waveSoundCloudEnabled = searchViewModel.waveSoundCloudEnabled,
             isSpectrumVisualizerEnabled = searchViewModel.isSpectrumVisualizerEnabled,
             isLyricsTranslationEnabled = searchViewModel.isLyricsTranslationEnabled,
             trackTitleMarqueeMode = searchViewModel.trackTitleMarqueeMode,
@@ -132,17 +128,11 @@ internal fun AppDialogsHost(
             proxySettings = searchViewModel.proxySettings,
             isTestingProxy = searchViewModel.isTestingProxy,
             proxyTestResult = searchViewModel.proxyTestResult,
-            isTestingYouTubeRadio = searchViewModel.isTestingYouTubeRadio,
-            youTubeRadioTestResult = searchViewModel.youTubeRadioTestResult,
             tasteStatistics = searchViewModel.tasteStatistics,
             isTasteStatisticsLoading = searchViewModel.isTasteStatisticsLoading,
             isTasteExporting = searchViewModel.isTasteExporting,
             tasteExportPath = searchViewModel.tasteExportPath,
             tasteExportMessage = searchViewModel.tasteExportMessage,
-            aiWaveSettings = searchViewModel.aiWaveSettings,
-            aiTokenUsageStats = aiTokenUsage,
-            testingAiProviderId = searchViewModel.testingAiProviderId,
-            aiProviderTestResults = searchViewModel.aiProviderTestResults,
             remoteWaveState = searchViewModel.remoteWaveConnectionState,
             waveTelemetryOptIn = searchViewModel.isWaveTelemetryOptIn,
             waveTelemetryQueuedCount = searchViewModel.waveTelemetryQueuedCount,
@@ -187,8 +177,6 @@ internal fun AppDialogsHost(
             onSaveAiFilterMode = searchViewModel.aiFilterCoordinator::saveMode,
             onToggleWaveLoopProtection = searchViewModel::setWaveLoopProtection,
             onSaveWaveLoopHistoryLimit = searchViewModel::saveWaveLoopHistoryLimit,
-            onToggleWaveFallbacks = searchViewModel::toggleWaveFallbacks,
-            onToggleWaveSoundCloud = searchViewModel::toggleWaveSoundCloud,
             onToggleSpectrumVisualizer = searchViewModel::toggleSpectrumVisualizer,
             onToggleLyricsTranslation = searchViewModel::toggleLyricsTranslation,
             onSaveTrackTitleMarqueeMode = searchViewModel::saveTrackTitleMarqueeMode,
@@ -203,19 +191,12 @@ internal fun AppDialogsHost(
             onToggleSoundCloud = searchViewModel::setSoundCloudEnabled,
             onSaveProxySettings = searchViewModel::saveProxySettings,
             onTestProxyConnection = searchViewModel::testProxyConnection,
-            onTestYouTubeRadio = searchViewModel::testYouTubeRadio,
             onRefreshTasteStatistics = searchViewModel::refreshTasteStatistics,
             onExportWaveDiagnostics = searchViewModel::exportWaveDiagnostics,
             onPlayTasteTrackList = { tracks, startTrack ->
                 searchViewModel.playStatisticsTrackList(tracks, startTrack)
             },
             onToggleTasteTrackLike = searchViewModel::toggleLikeTrack,
-            onToggleAiWaveEnabled = searchViewModel::toggleAiWaveEnabled,
-            onUpsertAiProvider = searchViewModel::upsertAiProvider,
-            onRemoveAiProvider = searchViewModel::removeAiProvider,
-            onToggleAiProviderEnabled = searchViewModel::toggleAiProviderEnabled,
-            onMoveAiProvider = searchViewModel::moveAiProvider,
-            onTestAiProvider = searchViewModel::testAiProviderConnection,
             onActivateRemoteWaveTicket = { ticket -> searchViewModel.activateRemoteWaveTicket(ticket) },
             onToggleRemoteWaveEnabled = searchViewModel::toggleRemoteWaveEnabled,
             onToggleRemoteWaveAbTestEnabled = searchViewModel::toggleRemoteWaveAbTestEnabled,
@@ -326,8 +307,7 @@ internal fun AppDialogsHost(
             onDismiss = { onDialogChange(null) }
         )
 
-        is AppDialog.WaveThemes -> {
-            var pausedPlaybackForVoice by remember { mutableStateOf(false) }
+        AppDialog.WaveThemes -> {
             val currentTrackCandidate = searchViewModel.currentWaveTrackCandidate
             val recentKey = searchViewModel.recentThematicWaves.map { it.seeds }
             val personalKey = searchViewModel.personalWaveStations.toList()
@@ -351,7 +331,6 @@ internal fun AppDialogsHost(
                     currentWaveTitle = searchViewModel.currentWaveTitle,
                     currentWaveSeeds = searchViewModel.currentWaveSeeds,
                     activeWaveSource = searchViewModel.activeWaveSource,
-                    isWaveFallback = searchViewModel.isWaveFallback,
                     isYouTubeEnabled = searchViewModel.isYouTubeEnabled,
                     hasYandexAccessToken = searchViewModel.currentAccessToken.isNotBlank(),
                     isWaveMode = searchViewModel.isWaveMode,
@@ -359,36 +338,11 @@ internal fun AppDialogsHost(
                     isWaveCatalogLoading = searchViewModel.isWaveCatalogLoading,
                     canLoadCatalog = searchViewModel.currentAccessToken.isNotBlank(),
                     genreAffinity = genreAffinity,
-                    isAiWaveReady = searchViewModel.isAiWaveReady,
-                    hasAiCloudStt = searchViewModel.hasAiCloudStt,
-                    isAiDailyWavesEnabled = false,
-                    isAiPlanningWave = searchViewModel.isAiPlanningWave,
-                    aiDailyWaves = searchViewModel.aiDailyWaves,
-                    isAiDailyWavesLoading = searchViewModel.isAiDailyWavesLoading,
-                    aiDailyWavesError = searchViewModel.aiDailyWavesError,
-                    initialFocusAiPrompt = current.focusAiPrompt,
                 ),
                 actions = WaveThemesActions(
                     onLoadCatalog = { forceRefresh -> searchViewModel.loadWaveCatalog(forceRefresh = forceRefresh) },
                     onStartThematicWave = { title, seeds -> searchViewModel.startThematicWave(title, seeds) },
                     onSelectWaveTheme = searchViewModel::selectWaveTheme,
-                    onStartAiPromptWave = searchViewModel::startAiPromptWave,
-                    onStartAiDailyWave = searchViewModel::startAiDailyWave,
-                    onLoadAiDailyWaves = { forceRefresh -> searchViewModel.loadAiDailyWaves(forceRefresh = forceRefresh) },
-                    onTranscribeVoicePrompt = searchViewModel::transcribeVoicePromptWav,
-                    onVoiceRecordingChanged = { recording ->
-                        if (recording) {
-                            if (searchViewModel.playerIsPlaying && !searchViewModel.playerIsPaused) {
-                                searchViewModel.togglePlayPause()
-                                pausedPlaybackForVoice = true
-                            }
-                        } else if (pausedPlaybackForVoice) {
-                            pausedPlaybackForVoice = false
-                            if (searchViewModel.playerIsPlaying && searchViewModel.playerIsPaused) {
-                                searchViewModel.togglePlayPause()
-                            }
-                        }
-                    },
                 ),
                 onDismiss = { onDialogChange(null) },
             )

@@ -319,29 +319,25 @@ class OurWaveEngineTest {
     }
 
     @Test
-    fun aiPickedTracksStillRespectArtistCapAndSpacing() {
+    fun rankAndDiversifyRespectsArtistCapAndSpacing() {
         val now = 1_765_000_000_000L
         val profile = OurWaveRanker.buildTasteProfile(emptyList(), emptyMap(), now)
         val candidates = buildList {
             repeat(5) { i -> add(sampleTrack("yt:nw$i", "Nightwish", "Epic Song $i")) }
             repeat(10) { i -> add(sampleTrack("yt:other$i", "Other Band $i", "Track $i")) }
         }
-        val allNightwishPicked = (0 until 5).mapTo(HashSet()) { "yt:nw$it" }
 
-        for (mode in listOf(OurWaveMode.AI_PROMPT, OurWaveMode.PERSONAL)) {
-            val ranked = OurWaveRanker.rankAndDiversify(
-                candidates = candidates,
-                profile = profile,
-                mode = mode,
-                limit = 12,
-                aiPickedTrackIds = allNightwishPicked,
-                random = Random(13),
-            )
-            val nwIndices = ranked.mapIndexedNotNull { idx, t -> idx.takeIf { t.artists.first().name == "Nightwish" } }
-            assertTrue(nwIndices.size <= 2, "mode=$mode: не больше 2 треков одного артиста даже при AI pick: $nwIndices")
-            if (nwIndices.size == 2) {
-                assertTrue(nwIndices[1] - nwIndices[0] >= 6, "mode=$mode: интервал между повторами >= 6: $nwIndices")
-            }
+        val ranked = OurWaveRanker.rankAndDiversify(
+            candidates = candidates,
+            profile = profile,
+            mode = OurWaveMode.PERSONAL,
+            limit = 12,
+            random = Random(13),
+        )
+        val nwIndices = ranked.mapIndexedNotNull { idx, t -> idx.takeIf { t.artists.first().name == "Nightwish" } }
+        assertTrue(nwIndices.size <= 2, "не больше 2 треков одного артиста: $nwIndices")
+        if (nwIndices.size == 2) {
+            assertTrue(nwIndices[1] - nwIndices[0] >= 6, "интервал между повторами >= 6: $nwIndices")
         }
     }
 
@@ -376,10 +372,6 @@ class OurWaveEngineTest {
         val snap = mood.snapshot()
         assertTrue("schiller" in snap.cooledArtists, "Скипнутый артист должен оставаться охлаждённым минимум 15 скипов: ${snap.cooledArtists}")
         assertTrue("trance" in snap.cooledGenres, "Скипнутый жанр должен оставаться охлаждённым минимум 15 скипов: ${snap.cooledGenres}")
-
-        mood.applyAiRecovery(avoidGenres = setOf("synthwave"), switchCluster = true)
-        assertEquals(0, mood.totalSkipStreak)
-        assertTrue(mood.positiveMoodGeneration > initialPositiveGen)
     }
 
     @Test
@@ -952,12 +944,6 @@ class OurWaveEngineTest {
                 sampleTrack("yt:sh2", "Andrea Vanzo", "Remix this short finding your own melody... #findamelody")
             )
         )
-
-        val seed = sampleTrack("yt:darude", "Darude", "Touch Me Feel Me")
-        val matchingCand = sampleTrack("sc:1", "Uploader", "Darude - Touch Me Feel Me (Original Mix)")
-        val unrelatedJungle = sampleTrack("sc:2", "TheJunglistUK", "Ed Rush - Bludclot Artattack (1993)")
-        assertTrue(OurWaveRanker.isSoundCloudSeedMatch(seed, matchingCand))
-        assertFalse(OurWaveRanker.isSoundCloudSeedMatch(seed, unrelatedJungle))
     }
 
     @Test

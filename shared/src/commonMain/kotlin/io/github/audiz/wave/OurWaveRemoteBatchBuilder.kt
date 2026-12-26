@@ -56,8 +56,6 @@ internal class OurWaveRemoteBatchBuilder(
         enforceOnlineSources: Boolean,
         allowYandex: Boolean,
         allowYouTube: Boolean,
-        allowSoundCloud: Boolean,
-        allowDeezer: Boolean,
     ) -> List<FullTrackInfo>,
 ) {
     suspend fun tryGenerateRemoteServerBatch(
@@ -311,8 +309,6 @@ internal class OurWaveRemoteBatchBuilder(
             true,
             allowYm,
             youtubeAvailable,
-            false,
-            false,
         )
         val filtered = if (mode == OurWaveMode.DISCOVER) {
             filteredBase.filterNot { track ->
@@ -524,8 +520,6 @@ internal class OurWaveRemoteBatchBuilder(
             tracks = orderedTracks,
             trackOriginSeeds = origins,
             effectiveSource = WaveEngineSource.OUR_SERVER,
-            isFallback = false,
-            fallbackReason = null,
             batchId = batchId,
             traceItemsByTrackId = traceItemsByTrackId,
             abTestEnabled = abTestEnabled,

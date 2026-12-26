@@ -44,7 +44,7 @@ internal data class MicroAiRankingContext(
         ): MicroAiRankingContext {
             val effectiveAnchors = when {
                 sessionMood.positiveAnchors.isNotEmpty() -> sessionMood.positiveAnchors
-                mode == OurWaveMode.TRACK || mode == OurWaveMode.AI_PROMPT -> seedAnchorTracks
+                mode == OurWaveMode.TRACK -> seedAnchorTracks
                 else -> emptyList()
             }
             val posSlots = LinkedHashSet<Int>()
@@ -142,8 +142,7 @@ internal object MicroAiRanker {
         }
         x[MicroAiWeightSpec.IDX_COS_ACTIVE] = if (
             phase == WaveMoodPhase.EXPLORING &&
-            context.mode != OurWaveMode.TRACK &&
-            context.mode != OurWaveMode.AI_PROMPT
+            context.mode != OurWaveMode.TRACK
         ) {
             0f
         } else {

@@ -88,7 +88,6 @@ internal class LocalTrackCatalog(
         preferYandex: Boolean,
         allowYandex: Boolean = true,
         allowYouTube: Boolean = true,
-        allowFallbackSources: Boolean = false,
         maxTracks: Int = 10,
     ): List<FullTrackInfo> {
         if (artistSlot < 0 || artistSlot >= map.artistCount || maxTracks <= 0) return emptyList()
@@ -101,8 +100,7 @@ internal class LocalTrackCatalog(
             if (trackId.isBlank() || trackId.startsWith("liked:")) return false
             if (trackId.startsWith("local:")) return true
             if (trackId.startsWith("yt:")) return allowYouTube
-            if (trackId.startsWith("sc:")) return allowFallbackSources
-            if (trackId.startsWith("dz:")) return allowFallbackSources && (allowYouTube || allowYandex)
+            if (trackId.startsWith("sc:") || trackId.startsWith("dz:")) return false
             return allowYandex
         }
 
@@ -160,7 +158,7 @@ internal class LocalTrackCatalog(
                 val playable = entry.toPlaybackTrackInfo(
                     allowYandex = allowYandex,
                     allowYouTube = allowYouTube,
-                    allowFallbackSources = allowFallbackSources,
+                    allowSoundCloud = false,
                     preferYandex = preferYandex,
                 )
                 addIfFresh(playable)

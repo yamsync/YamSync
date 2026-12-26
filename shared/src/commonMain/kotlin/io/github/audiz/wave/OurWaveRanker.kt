@@ -30,7 +30,6 @@ enum class OurWaveMode {
     DISCOVER,
     OFFLINE,
     TRACK,
-    AI_PROMPT,
 }
 
 object OurWaveSeeds {
@@ -40,7 +39,6 @@ object OurWaveSeeds {
     const val OFFLINE = "our:offline"
     const val TRACK_PREFIX = "our:track:"
     const val SCENE_PREFIX = "our:scene:"
-    const val AI_PREFIX = "our:ai:"
 
     val PRESETS: List<ThematicWavePreset> = listOf(
         ThematicWavePreset("Наша Волна", listOf(PERSONAL), "По лайкам, истории и библиотеке"),
@@ -51,14 +49,9 @@ object OurWaveSeeds {
     fun isOurWaveSeeds(seeds: List<String>): Boolean =
         seeds.any { it.startsWith(PREFIX) }
 
-    fun isAiWaveSeeds(seeds: List<String>): Boolean =
-        seeds.any { it.startsWith(AI_PREFIX) }
-
     fun trackSeed(trackId: String): String = "$TRACK_PREFIX$trackId"
 
     fun sceneSeed(medoidSlot: Int): String = "$SCENE_PREFIX$medoidSlot"
-
-    fun aiSeed(slug: String): String = "$AI_PREFIX$slug"
 
     fun extractAnchorTrackId(seeds: List<String>): String? =
         seeds.firstOrNull { it.startsWith(TRACK_PREFIX) }?.removePrefix(TRACK_PREFIX)?.takeIf { it.isNotBlank() }
@@ -72,7 +65,6 @@ object OurWaveSeeds {
             first == OFFLINE -> OurWaveMode.OFFLINE
             first == DISCOVER -> OurWaveMode.DISCOVER
             first.startsWith(TRACK_PREFIX) -> OurWaveMode.TRACK
-            first.startsWith(AI_PREFIX) -> OurWaveMode.AI_PROMPT
             else -> OurWaveMode.PERSONAL
         }
     }
@@ -332,26 +324,6 @@ internal object OurWaveRanker {
             result.add(track)
         }
         return result
-    }
-
-    internal fun isSoundCloudSeedMatch(seed: FullTrackInfo, candidate: FullTrackInfo): Boolean {
-        val seedArtist = normalizeTrackTastePart(seed.artists.firstOrNull()?.name.orEmpty())
-        val candArtist = normalizeTrackTastePart(candidate.artists.firstOrNull()?.name.orEmpty())
-        val candTitle = normalizeTrackTastePart(candidate.title)
-        if (seedArtist.length >= 3 && (seedArtist in candArtist || seedArtist in candTitle)) {
-            return true
-        }
-        val seedTitleTokens = normalizeTrackTastePart(seed.title)
-            .split(' ')
-            .filter { it.length >= 3 }
-            .toSet()
-        if (seedTitleTokens.isEmpty()) return false
-        val candTokens = ("$candArtist $candTitle")
-            .split(' ')
-            .filter { it.length >= 3 }
-            .toSet()
-        val matched = seedTitleTokens.count { it in candTokens }
-        return matched > 0 && matched * 2 >= seedTitleTokens.size
     }
 
     internal fun isCompatibleLockedExtraSeed(
@@ -673,7 +645,6 @@ internal object OurWaveRanker {
         similarityGraph: ArtistSimilarityGraph = ArtistSimilarityGraph.EMPTY,
         lastPlayedAtByTasteKey: Map<String, Long> = emptyMap(),
         trackStats: TrackPlayStatsView = TrackPlayStatsView.EMPTY,
-        aiPickedTrackIds: Set<String> = emptySet(),
         nowMs: Long = 0L,
         random: Random = Random.Default,
     ): List<FullTrackInfo> = rankAndDiversifyDetailed(
@@ -689,7 +660,6 @@ internal object OurWaveRanker {
         similarityGraph = similarityGraph,
         lastPlayedAtByTasteKey = lastPlayedAtByTasteKey,
         trackStats = trackStats,
-        aiPickedTrackIds = aiPickedTrackIds,
         nowMs = nowMs,
         random = random,
     ).tracks
@@ -707,7 +677,6 @@ internal object OurWaveRanker {
         similarityGraph: ArtistSimilarityGraph = ArtistSimilarityGraph.EMPTY,
         lastPlayedAtByTasteKey: Map<String, Long> = emptyMap(),
         trackStats: TrackPlayStatsView = TrackPlayStatsView.EMPTY,
-        aiPickedTrackIds: Set<String> = emptySet(),
         focusedArtist: String? = null,
         nowMs: Long = 0L,
         explorationEpsilon: Float = 0f,
@@ -733,20 +702,20 @@ internal object OurWaveRanker {
 
         val maxPerArtistInBatch = when (mode) {
             OurWaveMode.DISCOVER -> 1
-            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT -> 2
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> 2
         }
         val hardMaxPerArtist: Int? = if (focusedArtist != null || mode == OurWaveMode.OFFLINE) {
             null
         } else {
             when (mode) {
                 OurWaveMode.DISCOVER -> 1
-                OurWaveMode.PERSONAL, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT -> 2
+                OurWaveMode.PERSONAL, OurWaveMode.TRACK -> 2
                 OurWaveMode.OFFLINE -> null
             }
         }
         val minArtistSpacing = when (mode) {
             OurWaveMode.DISCOVER -> 10
-            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT -> 6
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> 6
         }
         val sessionCooldownArtists = recentArtistNames
             .takeLast(SESSION_COOLDOWN_WINDOW)
@@ -808,10 +777,6 @@ internal object OurWaveRanker {
                     rawArtistScore == 0f -> 0.9f
                     else -> 0.25f * minOf(rawArtistScore, 2.0f)
                 }
-                OurWaveMode.AI_PROMPT -> {
-                    if (rawArtistScore > 0f) ln(1.0 + rawArtistScore.toDouble()).toFloat() * 0.55f
-                    else rawArtistScore * 1.1f
-                }
                 OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> {
                     val posMult = if (isNonAnchorInLocked) 0.7f else 1.1f
                     if (rawArtistScore > 0f) ln(1.0 + rawArtistScore.toDouble()).toFloat() * posMult
@@ -827,12 +792,6 @@ internal object OurWaveRanker {
             val isLiked = tasteKeys.any { it in profile.likedKeys }
             val isSoftLiked = !isLiked && tasteKeys.any { it in profile.softLikedKeys }
             val isVibeMatchedLike = isLiked && originSeed != null
-            val isAiPicked = normTrackId in aiPickedTrackIds
-            val aiPickBoost = if (isAiPicked) {
-                if (mode == OurWaveMode.AI_PROMPT) 2.2f else 0.45f
-            } else {
-                0f
-            }
             val modeAdjustment = when (mode) {
                 OurWaveMode.DISCOVER -> when {
                     isLiked -> -4.5f
@@ -846,8 +805,7 @@ internal object OurWaveRanker {
                     else -> 0.4f
                 }
                 OurWaveMode.TRACK -> 0.2f
-                OurWaveMode.AI_PROMPT -> if (isLiked) 0.25f else 0.45f
-            } + aiPickBoost
+            }
             val freshnessAdjustment = when {
                 nowMs > 0L && !trackStats.isEmpty() -> {
                     trackStats.freshnessAdjustment(tasteKeys, nowMs, isOffline = mode == OurWaveMode.OFFLINE)
@@ -859,7 +817,7 @@ internal object OurWaveRanker {
             }
             val isFocusedArtist = focusedArtist != null && primaryArtist == focusedArtist
             val sessionCooldown = if (!isFocusedArtist && primaryArtist.isNotEmpty() && primaryArtist in sessionCooldownArtists) {
-                if (mode == OurWaveMode.AI_PROMPT && isAiPicked) -0.8f else -1.8f
+                -1.8f
             } else {
                 0f
             }
@@ -1087,20 +1045,20 @@ internal object OurWaveRanker {
         val safeEpsilon = explorationEpsilon.coerceIn(0f, 0.5f)
         val maxPerArtistInBatch = when (mode) {
             OurWaveMode.DISCOVER -> 1
-            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT -> 2
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> 2
         }
         val hardMaxPerArtist: Int? = if (focusedArtist != null || mode == OurWaveMode.OFFLINE) {
             null
         } else {
             when (mode) {
                 OurWaveMode.DISCOVER -> 1
-                OurWaveMode.PERSONAL, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT -> 2
+                OurWaveMode.PERSONAL, OurWaveMode.TRACK -> 2
                 OurWaveMode.OFFLINE -> null
             }
         }
         val minArtistSpacing = minArtistSpacingOverride ?: when (mode) {
             OurWaveMode.DISCOVER -> 10
-            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.AI_PROMPT -> 6
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> 6
         }
         val knownBatchArtists = HashSet<String>(candidates.size + recentArtistNames.size).apply {
             for (c in candidates) {
@@ -1760,20 +1718,6 @@ internal object OurWaveRanker {
         """\b(?:7clouds|tribute\s+band|studio\s+group|greatest\s+hits|the\s+big\s+80s\s+guys|classic\s+sounds|movie\s+sounds\s+unlimited|karaoke|cover\s+band|(?:80|90)'?s\s+hits|relax\s+bgm|best\s+music\s+relax|healing\s+frequencies|solfeggio|miracle\s+tones|body\s*&\s*spirit|binaural\s+beats|white\s+noise|sleep\s+music|study\s+music|meditation\s+music|nature\s+sounds?|lofi\s+sleep|lo-?fi\s+beats|jazzy\s+coffee)\b""",
         RegexOption.IGNORE_CASE,
     )
-    private val PROMPT_ALLOWS_EDITS_REGEX = Regex(
-        """slowed|sped|nightcore|ремикс|remix|лайв|live|концерт|кавер|cover|bootleg|mashup|мешап|мэшап""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val PROMPT_ALLOWS_HOLIDAY_REGEX = Regex(
-        """рождеств|новогодн|новый\s+год|christmas|x-?mas|jingle\s+bells|new\s+year""",
-        RegexOption.IGNORE_CASE,
-    )
-
-    internal fun promptAllowsEdits(prompt: String?): Boolean =
-        !prompt.isNullOrBlank() && PROMPT_ALLOWS_EDITS_REGEX.containsMatchIn(prompt)
-
-    internal fun promptAllowsHoliday(prompt: String?): Boolean =
-        !prompt.isNullOrBlank() && PROMPT_ALLOWS_HOLIDAY_REGEX.containsMatchIn(prompt)
 
     private fun round2(value: Float): Float = kotlin.math.round(value * 100f) / 100f
 

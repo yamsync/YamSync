@@ -44,7 +44,6 @@ internal object ExploreHookQuotaSelector {
         excludedTasteKeys: Set<String> = emptySet(),
         allowYandex: Boolean = true,
         allowYouTube: Boolean = true,
-        allowFallbackSources: Boolean = false,
         isBlocked: (FullTrackInfo) -> Boolean = { false },
         random: Random = Random.Default,
     ): List<HookCandidate> {
@@ -54,8 +53,7 @@ internal object ExploreHookQuotaSelector {
             if (id.isBlank() || id.startsWith("liked:")) return false
             if (id.startsWith("local:")) return true
             if (id.startsWith("yt:")) return allowYouTube
-            if (id.startsWith("sc:")) return allowFallbackSources
-            if (id.startsWith("dz:")) return allowFallbackSources && (allowYouTube || allowYandex)
+            if (id.startsWith("sc:") || id.startsWith("dz:")) return false
             return allowYandex
         }
 

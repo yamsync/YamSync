@@ -35,10 +35,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.api.PlusStatus
-import io.github.audiz.ai.AiProviderConfig
-import io.github.audiz.ai.AiProviderTestResult
-import io.github.audiz.ai.AiTokenUsageStats
-import io.github.audiz.ai.AiWaveSettings
 import io.github.audiz.network.ProxyScope
 import io.github.audiz.network.ProxySettings
 import io.github.audiz.network.ProxyTestResult
@@ -75,8 +71,6 @@ data class SettingsState(
     val aiBlacklistVersion: Int? = null,
     val waveLoopProtectionEnabled: Boolean = false,
     val waveLoopHistoryLimit: Int = RecentPlaybackHistory.DEFAULT_LOOP_PROTECTION_TRACKS,
-    val waveFallbacksEnabled: Boolean = false,
-    val waveSoundCloudEnabled: Boolean = false,
     val backgroundPattern: BackgroundPattern = BackgroundPattern.Plain,
     val customWallpaper: ImageBitmap? = null,
     val isWallpaperImporting: Boolean = false,
@@ -95,17 +89,11 @@ data class SettingsState(
     val proxySettings: ProxySettings = ProxySettings(),
     val isTestingProxy: Boolean = false,
     val proxyTestResult: ProxyTestResult? = null,
-    val isTestingYouTubeRadio: Boolean = false,
-    val youTubeRadioTestResult: ProxyTestResult? = null,
     val tasteStatistics: io.github.audiz.wave.TasteStatisticsSnapshot? = null,
     val isTasteStatisticsLoading: Boolean = false,
     val isTasteExporting: Boolean = false,
     val tasteExportPath: String? = null,
     val tasteExportMessage: String? = null,
-    val aiWaveSettings: AiWaveSettings = AiWaveSettings(),
-    val aiTokenUsageStats: AiTokenUsageStats = AiTokenUsageStats(),
-    val testingAiProviderId: String? = null,
-    val aiProviderTestResults: Map<String, AiProviderTestResult> = emptyMap(),
     val remoteWaveState: io.github.audiz.wave.remote.RemoteWaveConnectionUiState =
         io.github.audiz.wave.remote.RemoteWaveConnectionUiState(),
     val waveTelemetryOptIn: Boolean = false,
@@ -141,8 +129,6 @@ data class SettingsActions(
     val onSaveAiFilterMode: (AiFilterMode) -> Unit = {},
     val onToggleWaveLoopProtection: (Boolean) -> Unit = {},
     val onSaveWaveLoopHistoryLimit: (Int) -> Unit = {},
-    val onToggleWaveFallbacks: (Boolean) -> Unit = {},
-    val onToggleWaveSoundCloud: (Boolean) -> Unit = {},
     val onSaveBackgroundPattern: (BackgroundPattern) -> Unit = {},
     val onChooseWallpaper: () -> Unit = {},
     val onToggleSpectrumVisualizer: (Boolean) -> Unit = {},
@@ -157,17 +143,10 @@ data class SettingsActions(
     val onToggleSoundCloud: (Boolean) -> Unit = {},
     val onSaveProxySettings: (ProxySettings) -> Unit = {},
     val onTestProxyConnection: (ProxySettings) -> Unit = {},
-    val onTestYouTubeRadio: (ProxySettings) -> Unit = {},
     val onRefreshTasteStatistics: () -> Unit = {},
     val onExportWaveDiagnostics: () -> Unit = {},
     val onPlayTasteTrackList: (tracks: List<io.github.audiz.models.FullTrackInfo>, startTrack: io.github.audiz.models.FullTrackInfo?) -> Unit = { _, _ -> },
     val onToggleTasteTrackLike: (io.github.audiz.models.FullTrackInfo) -> Unit = {},
-    val onToggleAiWaveEnabled: (Boolean) -> Unit = {},
-    val onUpsertAiProvider: (AiProviderConfig) -> Unit = {},
-    val onRemoveAiProvider: (String) -> Unit = {},
-    val onToggleAiProviderEnabled: (String, Boolean) -> Unit = { _, _ -> },
-    val onMoveAiProvider: (String, Int) -> Unit = { _, _ -> },
-    val onTestAiProvider: (AiProviderConfig) -> Unit = {},
     val onActivateRemoteWaveTicket: (String) -> Unit = {},
     val onToggleRemoteWaveEnabled: (Boolean) -> Unit = {},
     val onToggleRemoteWaveAbTestEnabled: (Boolean) -> Unit = {},
@@ -350,10 +329,7 @@ private enum class SettingsSection(
         Icons.Filled.Waves,
         listOf(
             SettingsBlock.WaveLoopProtection,
-            SettingsBlock.WaveFallbacks,
-            SettingsBlock.WaveSoundCloud,
             SettingsBlock.WaveConnection,
-            SettingsBlock.WaveAi,
         )
     ),
     Statistics("Статистика и вкус", Icons.Filled.Insights, listOf(SettingsBlock.TasteStatistics)),
@@ -396,10 +372,7 @@ private enum class SettingsSection(
                 add(if (state.remoteWaveState.abTestEnabled) "ИИ+ (A/B)" else "Только ИИ+")
             }
             if (state.waveLoopProtectionEnabled) add("Анти-повтор")
-            if (state.waveFallbacksEnabled) add("Резерв")
-            if (state.waveFallbacksEnabled && state.isSoundCloudEnabled && state.waveSoundCloudEnabled) add("SoundCloud")
-            if (state.aiWaveSettings.isReady) add("ИИ-волна")
-        }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "Защита от повторов, источники и ИИ-волна"
+        }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "Защита от повторов и настройки волны"
         Statistics -> state.tasteStatistics?.let { s ->
             "Граф: ${s.graphArtistCount} артистов · дослушиваний: ${s.totalCompletedPlays}"
         } ?: "Граф вкуса, топ артистов и экспорт"

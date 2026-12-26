@@ -6,9 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Visibility
@@ -24,13 +22,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.audiz.external.youtube.parseYouTubeCookiesContent
 import io.github.audiz.network.ProxyScope
 import io.github.audiz.network.ProxySettings
 import io.github.audiz.network.ProxyTestResult
 import io.github.audiz.network.ProxyType
 import io.github.audiz.network.parseProxyInput
-import io.github.audiz.rememberTextFilePicker
 
 @Composable
 internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions) {
@@ -40,20 +36,13 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
     var scope by remember(saved) { mutableStateOf(saved.scope) }
     var host by remember(saved) { mutableStateOf(saved.host) }
     var portText by remember(saved) { mutableStateOf(saved.port.toString()) }
-    var youtubeApiPortText by remember(saved) {
-        mutableStateOf(if (saved.youtubeApiPort in 1..65535) saved.youtubeApiPort.toString() else "")
-    }
     var username by remember(saved) { mutableStateOf(saved.username) }
     var password by remember(saved) { mutableStateOf(saved.password) }
     var poTokenUrl by remember(saved) { mutableStateOf(saved.poTokenProviderUrl) }
-    var youtubeCookies by remember(saved) { mutableStateOf(saved.youtubeCookies) }
     var showPassword by remember { mutableStateOf(false) }
-    var cookieImportError by remember { mutableStateOf<String?>(null) }
 
     val parsedPort = portText.trim().toIntOrNull()
     val isPortValid = parsedPort != null && parsedPort in 1..65535
-    val parsedApiPort = youtubeApiPortText.trim().toIntOrNull()
-    val isApiPortValid = youtubeApiPortText.isBlank() || (parsedApiPort != null && parsedApiPort in 1..65535)
     val isHostValid = !enabled || host.isNotBlank()
 
     fun buildDraft(): ProxySettings = ProxySettings(
@@ -64,16 +53,14 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
             ProxyType.HTTP -> ProxySettings.DEFAULT_HTTP_PORT
             ProxyType.SOCKS5 -> ProxySettings.DEFAULT_SOCKS_PORT
         },
-        youtubeApiPort = if (youtubeApiPortText.isBlank()) 0 else (parsedApiPort?.coerceIn(1, 65535) ?: 0),
         username = username.trim(),
         password = password,
         scope = scope,
         poTokenProviderUrl = poTokenUrl.trim().trimEnd('/'),
-        youtubeCookies = youtubeCookies.trim(),
     )
 
     val hasChanges = buildDraft().normalized() != saved.normalized() ||
-        (enabled && (!isPortValid || !isApiPortValid))
+        (enabled && !isPortValid)
 
     ExternalSourceToggleRow(
         title = "YouTube Music",
@@ -257,18 +244,6 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
         }
 
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = youtubeApiPortText,
-            onValueChange = { value -> youtubeApiPortText = value.filter { it.isDigit() }.take(5) },
-            label = { Text("Порт YouTube API (поиск и радио, опционально)") },
-            placeholder = { Text("20812 — если пусто, используется основной порт", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            singleLine = true,
-            isError = !isApiPortValid,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Spacer(Modifier.height(8.dp))
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val stacked = maxWidth < 380.dp
             val passwordTrailing: @Composable () -> Unit = {
@@ -344,109 +319,9 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(12.dp))
-        val parsedCookies = remember(youtubeCookies) { parseYouTubeCookiesContent(youtubeCookies) }
-        val launchCookiesPicker = rememberTextFilePicker(
-            title = "Выберите файл cookies.txt",
-            onResult = { raw ->
-                val parsed = parseYouTubeCookiesContent(raw)
-                if (parsed == null) {
-                    cookieImportError = "В файле не найдено cookies для youtube.com"
-                } else {
-                    cookieImportError = null
-                    youtubeCookies = parsed.cookieHeader
-                    actions.onSaveProxySettings(buildDraft().copy(youtubeCookies = parsed.cookieHeader))
-                }
-            },
-            onError = { message ->
-                cookieImportError = message
-            },
-        )
-        Text(
-            text = "YouTube Cookies (необязательно)",
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(6.dp))
-        if (parsedCookies != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                val statusTint = if (parsedCookies.hasAuthToken) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.error
-                }
-                Icon(
-                    imageVector = if (parsedCookies.hasAuthToken) Icons.Filled.CheckCircle else Icons.Filled.ErrorOutline,
-                    contentDescription = null,
-                    tint = statusTint,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = if (parsedCookies.hasAuthToken) {
-                        "Загружено ${parsedCookies.count} кук youtube.com"
-                    } else {
-                        "Загружено ${parsedCookies.count} кук youtube.com, но нет SAPISID — возможно, вы не вошли в аккаунт"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = statusTint,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = launchCookiesPicker,
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-            ) {
-                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = if (parsedCookies != null) "Заменить файл cookies.txt" else "Загрузить файл cookies.txt",
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            if (youtubeCookies.isNotBlank()) {
-                TextButton(
-                    onClick = {
-                        cookieImportError = null
-                        youtubeCookies = ""
-                        actions.onSaveProxySettings(buildDraft().copy(youtubeCookies = ""))
-                    },
-                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                ) {
-                    Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Удалить", maxLines = 1, softWrap = false)
-                }
-            }
-        }
-        cookieImportError?.let { errorText ->
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = errorText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "Помогает при ошибке «Войдите в аккаунт, чтобы подтвердить, что вы не бот» на прокси. Рекомендуется отдельный тестовый аккаунт Google. При загрузке автоматически сохраняются только куки youtube.com; после импорта сам файл можно удалить.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
-    if (enabled || hasChanges || state.isSoundCloudEnabled || state.isYouTubeEnabled) {
+    if (enabled || hasChanges || state.isSoundCloudEnabled) {
         Spacer(Modifier.height(12.dp))
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -456,34 +331,12 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
             if (enabled || hasChanges) {
                 Button(
                     onClick = { actions.onSaveProxySettings(buildDraft()) },
-                    enabled = hasChanges && isHostValid && (!enabled || (isPortValid && isApiPortValid)),
+                    enabled = hasChanges && isHostValid && (!enabled || isPortValid),
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 ) {
                     Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Сохранить", maxLines = 1, softWrap = false)
-                }
-            }
-            if (state.isYouTubeEnabled) {
-                OutlinedButton(
-                    onClick = { actions.onTestYouTubeRadio(buildDraft()) },
-                    enabled = !state.isTestingYouTubeRadio && (!enabled || (isHostValid && isPortValid && isApiPortValid)),
-                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                ) {
-                    if (state.isTestingYouTubeRadio) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (state.isTestingYouTubeRadio) "Проверка..." else "Проверить YouTube Radio",
-                        maxLines = 1,
-                        softWrap = false,
-                    )
                 }
             }
             if (state.isSoundCloudEnabled) {
@@ -509,14 +362,6 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                 }
             }
         }
-    }
-
-    state.youTubeRadioTestResult?.let { result ->
-        Spacer(Modifier.height(10.dp))
-        ProxyTestStatusRow(
-            result = result,
-            serviceName = "YouTube Radio",
-        )
     }
 
     state.proxyTestResult?.let { result ->

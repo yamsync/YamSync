@@ -132,7 +132,7 @@ internal object MicroAiWeightSpec {
         phase: WaveMoodPhase,
         isFocusedArtist: Boolean,
     ): Boolean = when (index) {
-        IDX_COS_ACTIVE -> phase != WaveMoodPhase.EXPLORING || mode == OurWaveMode.TRACK || mode == OurWaveMode.AI_PROMPT
+        IDX_COS_ACTIVE -> phase != WaveMoodPhase.EXPLORING || mode == OurWaveMode.TRACK
         IDX_ANCHOR_ORIGIN -> phase != WaveMoodPhase.EXPLORING && mode != OurWaveMode.OFFLINE
         IDX_SESSION_COOLDOWN -> !isFocusedArtist
         else -> true
@@ -145,7 +145,7 @@ internal object MicroAiWeightSpec {
         featureValue: Float = 0f,
     ): Float = when (index) {
         IDX_COS_ACTIVE -> when {
-            mode == OurWaveMode.TRACK || mode == OurWaveMode.AI_PROMPT -> 3.10f
+            mode == OurWaveMode.TRACK -> 3.10f
             phase == WaveMoodPhase.EXPLORING -> 0f
             else -> 2.60f
         }

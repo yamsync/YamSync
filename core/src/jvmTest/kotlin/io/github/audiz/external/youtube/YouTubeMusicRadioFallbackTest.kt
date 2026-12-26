@@ -73,7 +73,7 @@ class YouTubeMusicRadioFallbackTest {
         try {
             val client = YouTubeMusicClient(
                 getHttpClient = { httpClient },
-                onRotateApiConnection = { rotatedCount++ },
+                onRotatePlaybackConnection = { rotatedCount++ },
             )
             assertEquals(
                 listOf(YouTubeMusicClient.RadioClientKind.WEB_REMIX),

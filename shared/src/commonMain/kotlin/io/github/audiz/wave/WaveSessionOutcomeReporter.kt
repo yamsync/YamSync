@@ -8,8 +8,6 @@ import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.localTimezoneOffsetMs
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.isValidTrackCompletion
-import io.github.audiz.wave.ai.AiWavePromptBuilder
-import io.github.audiz.wave.ai.AiWaveSessionContext
 import io.github.audiz.wave.microai.ArtistNameNormalizer
 import io.github.audiz.wave.microai.ArtistVectorMap
 import io.github.audiz.wave.microai.LocalTimeContext
@@ -92,7 +90,6 @@ internal object WaveSessionOutcomeReporter {
         currentWaveSeeds: List<String>,
         effectiveWaveSource: WaveEngineSource?,
         ourWaveAnchorTrack: FullTrackInfo?,
-        activeAiWaveContext: AiWaveSessionContext?,
         freshBeforePlay: Float?,
         artistWeightBeforePlay: Float?,
         isLikedBeforePlay: Boolean,
@@ -124,16 +121,7 @@ internal object WaveSessionOutcomeReporter {
         } else {
             -1
         }
-        val focusedArtistRaw = activeAiWaveContext?.takeIf {
-            mode == OurWaveMode.AI_PROMPT && AiWavePromptBuilder.isStrictSingleArtistPrompt(it.prompt)
-        }?.resolvedSeeds
-            ?.mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
-            ?.groupingBy { normalizeTrackTastePart(it) }
-            ?.eachCount()
-            ?.maxByOrNull { it.value }
-            ?.key
-            ?.takeIf { it.isNotEmpty() }
-        val isFocused = focusedArtistRaw != null && primaryArtist == focusedArtistRaw
+        val isFocused = false
 
         val frozenFromBatch = meta?.traceItem?.takeIf {
             it.frozenFeatures?.size == 16 && it.priorScore != null && it.personalOffset != null
@@ -149,11 +137,7 @@ internal object WaveSessionOutcomeReporter {
             )
             val timeCtx = LocalTimeContext.fromEpochMs(currentTimeMillis(), localTimezoneOffsetMs())
             val recentNames = wavePastTracks.takeLast(6).mapNotNull { it.artists.firstOrNull()?.name }
-            val seedAnchorTracks = when (mode) {
-                OurWaveMode.TRACK -> listOfNotNull(ourWaveAnchorTrack)
-                OurWaveMode.AI_PROMPT -> activeAiWaveContext?.resolvedSeeds.orEmpty()
-                else -> emptyList()
-            }
+            val seedAnchorTracks = if (mode == OurWaveMode.TRACK) listOfNotNull(ourWaveAnchorTrack) else emptyList()
             val rankingCtx = MicroAiRankingContext.build(
                 map = artistMap,
                 aggregated = agg,
@@ -162,7 +146,7 @@ internal object WaveSessionOutcomeReporter {
                 repulsionRing = repulsionRing,
                 similarityGraph = similarityGraph,
                 mode = mode,
-                focusedArtist = focusedArtistRaw,
+                focusedArtist = null,
                 recentArtistNames = recentNames,
                 timeContext = timeCtx,
                 seedAnchorTracks = seedAnchorTracks,

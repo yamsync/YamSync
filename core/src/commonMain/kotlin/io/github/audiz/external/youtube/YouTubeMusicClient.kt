@@ -45,8 +45,6 @@ import kotlin.math.abs
 class YouTubeMusicClient(
     private val getHttpClient: () -> HttpClient,
     private val getProxySettings: () -> ProxySettings = { ProxySettings() },
-    private val getApiHttpClient: () -> HttpClient = getHttpClient,
-    private val onRotateApiConnection: () -> Unit = {},
     private val onRotatePlaybackConnection: () -> Unit = {},
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -59,7 +57,6 @@ class YouTubeMusicClient(
                 country = "US",
                 httpClientProvider = getHttpClient,
                 visitorDataProvider = { cachedVisitorData },
-                cookieProvider = { getProxySettings().youtubeCookies.takeIf { it.isNotBlank() } },
                 poTokenProvider = PoTokenProvider { request ->
                     val providerUrl = getProxySettings().poTokenProviderUrl
                     if (providerUrl.isBlank()) return@PoTokenProvider null
@@ -261,7 +258,7 @@ class YouTubeMusicClient(
         includeVisitorData: Boolean = true,
     ): String {
         val visitorData = if (includeVisitorData) cachedVisitorData?.takeIf { it.isNotBlank() } else null
-        val response = getApiHttpClient().post(url) {
+        val response = getHttpClient().post(url) {
             contentType(ContentType.Application.Json)
             header(HttpHeaders.Origin, origin)
             if (includeReferer) {
@@ -378,9 +375,8 @@ class YouTubeMusicClient(
                 errors.add(RadioClientKind.WEB_REMIX.label to result.message)
                 val isRateOrBlock = "403" in result.message || "429" in result.message
                 if (isRateOrBlock) {
-                    // Signal proxy-pool to put the blocked API node into cooldown and drop keep-alive.
-                    notifyProxyPoolRotate(getApiHttpClient(), "api")
-                    onRotateApiConnection()
+                    notifyProxyPoolRotate(getHttpClient(), "api")
+                    onRotatePlaybackConnection()
                     delay(RADIO_SORRY_RETRY_DELAY_MS)
                     when (val retryResult = tryWebRemixRadioEndpoint(cleanVideoId, limit)) {
                         is RadioAttemptResult.Success -> {
@@ -393,8 +389,8 @@ class YouTubeMusicClient(
                         is RadioAttemptResult.Failure -> {
                             errors.add("${RadioClientKind.WEB_REMIX.label}#retry" to retryResult.message)
                             if ("403" in retryResult.message || "429" in retryResult.message) {
-                                notifyProxyPoolRotate(getApiHttpClient(), "api")
-                                onRotateApiConnection()
+                                notifyProxyPoolRotate(getHttpClient(), "api")
+                                onRotatePlaybackConnection()
                             }
                         }
                     }
@@ -670,7 +666,7 @@ class YouTubeMusicClient(
     suspend fun probeReachable(timeoutMs: Long = 3_000L): Boolean {
         return try {
             val result = withTimeoutOrNull(timeoutMs) {
-                val response = getApiHttpClient().get("https://music.youtube.com/generate_204") {
+                val response = getHttpClient().get("https://music.youtube.com/generate_204") {
                     header(HttpHeaders.UserAgent, WEB_USER_AGENT)
                 }
                 val ok = response.status.value in 200..399

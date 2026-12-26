@@ -34,19 +34,8 @@ class ExternalHttpClientHolder(initialProxy: ProxySettings = ProxySettings()) {
     @kotlin.concurrent.Volatile
     private var currentClient: HttpClient? = null
 
-    @kotlin.concurrent.Volatile
-    private var currentYouTubeApiClient: HttpClient? = null
-
     val client: HttpClient
         get() = currentClient ?: createExternalHttpClient(appliedProxy).also { currentClient = it }
-
-    val youtubeApiClient: HttpClient
-        get() = if (appliedProxy.hasSeparateYouTubeApiPort) {
-            currentYouTubeApiClient
-                ?: createExternalHttpClient(appliedProxy.forYouTubeApi()).also { currentYouTubeApiClient = it }
-        } else {
-            client
-        }
 
     val currentProxy: ProxySettings
         get() = appliedProxy
@@ -58,17 +47,10 @@ class ExternalHttpClientHolder(initialProxy: ProxySettings = ProxySettings()) {
         resetClient()
     }
 
-    fun resetYouTubeApiClient() {
-        val previousApi = currentYouTubeApiClient
-        currentYouTubeApiClient = null
-        previousApi?.close()
-    }
-
     fun resetClient() {
         val previous = currentClient
         currentClient = null
         previous?.close()
-        resetYouTubeApiClient()
     }
 
     fun close() {

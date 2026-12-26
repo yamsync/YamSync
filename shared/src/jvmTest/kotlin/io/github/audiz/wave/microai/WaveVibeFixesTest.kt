@@ -854,13 +854,13 @@ class WaveVibeFixesTest {
         val ymOnlyDual = dualLike.toPlaybackTrackInfo(
             allowYandex = true,
             allowYouTube = false,
-            allowFallbackSources = false,
+            allowSoundCloud = false,
             preferYandex = true,
         )
         val ymOnlyYtLike = ytOnlyLike.toPlaybackTrackInfo(
             allowYandex = true,
             allowYouTube = false,
-            allowFallbackSources = false,
+            allowSoundCloud = false,
             preferYandex = true,
         )
         assertEquals("437924", ymOnlyDual.id)
@@ -869,7 +869,7 @@ class WaveVibeFixesTest {
         val ytOnlyDual = dualLike.toPlaybackTrackInfo(
             allowYandex = false,
             allowYouTube = true,
-            allowFallbackSources = false,
+            allowSoundCloud = false,
             preferYandex = false,
         )
         assertEquals("yt:4F9DxYhqmKw", ytOnlyDual.id)
@@ -889,7 +889,6 @@ class WaveVibeFixesTest {
             familyResolver = { 0 },
             allowYandex = true,
             allowYouTube = false,
-            allowFallbackSources = false,
             random = Random(7),
         )
         assertTrue(hooksYmOnly.isNotEmpty())
@@ -904,7 +903,6 @@ class WaveVibeFixesTest {
             familyResolver = { 0 },
             allowYandex = false,
             allowYouTube = true,
-            allowFallbackSources = false,
             random = Random(7),
         )
         assertTrue(hooksYtOnly.isNotEmpty())

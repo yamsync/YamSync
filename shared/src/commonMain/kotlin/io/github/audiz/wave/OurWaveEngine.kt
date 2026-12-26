@@ -8,7 +8,6 @@ import io.github.audiz.currentTimeMillis
 import io.github.audiz.generateRandomSessionToken
 import io.github.audiz.localTimezoneOffsetMs
 import io.github.audiz.synchronized
-import io.github.audiz.external.extractSoundCloudTrackId
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
@@ -26,9 +25,6 @@ import io.github.audiz.player.TrackPlayStatEntry
 import io.github.audiz.player.TrackPlayStatsStore
 import io.github.audiz.player.TrackPlayStatsView
 import io.github.audiz.util.AppLogger
-import io.github.audiz.wave.ai.AiTimelineEntry
-import io.github.audiz.wave.ai.AiWaveCoordinator
-import io.github.audiz.wave.ai.AiWaveSessionContext
 import io.github.audiz.wave.microai.ArtistCatalogGateway
 import io.github.audiz.wave.microai.ArtistVectorMap
 import io.github.audiz.wave.microai.DeadTrackIdsStore
@@ -70,8 +66,7 @@ data class OurWaveBatchResult internal constructor(
     val tracks: List<FullTrackInfo>,
     val trackOriginSeeds: Map<String, String> = emptyMap(),
     val effectiveSource: WaveEngineSource = WaveEngineSource.OUR_YOUTUBE,
-    val isFallback: Boolean = false,
-    val fallbackReason: String? = null,
+    val failureReason: String? = null,
     val exploredClusterKeys: Set<String> = emptySet(),
     val totalAvailableClusters: Int = 0,
     val batchId: String? = null,
@@ -98,11 +93,8 @@ class OurWaveEngine internal constructor(
     private val artistSimilarityStore: ArtistSimilarityStore? = null,
     private val getLocalPlaylists: () -> List<LocalPlaylist> = { emptyList() },
     private val checkYouTubeAvailable: suspend () -> Boolean = { true },
-    private val isFallbackSourcesEnabled: () -> Boolean = { false },
-    private val isSoundCloudWaveEnabled: () -> Boolean = { false },
     private val traceLogger: OurWaveTraceLogger? = null,
     private val trackPlayStatsStore: TrackPlayStatsStore? = null,
-    private val aiWaveCoordinator: AiWaveCoordinator? = null,
     private val getArtistVectorMap: () -> ArtistVectorMap? = { null },
     private val getSeedCatalog: () -> SeedCatalog? = { null },
     private val deadTrackIdsStore: DeadTrackIdsStore? = null,
@@ -189,9 +181,6 @@ class OurWaveEngine internal constructor(
         sessionMood: OurWaveSessionSnapshot = OurWaveSessionSnapshot.EMPTY,
         allowCalibrationAnchor: Boolean = false,
         batchSize: Int = 18,
-        aiContext: AiWaveSessionContext? = null,
-        aiRecoverySeeds: List<FullTrackInfo> = emptyList(),
-        recentOutcomeTimeline: List<AiTimelineEntry> = emptyList(),
         isBackgroundPrefetch: Boolean = false,
     ): OurWaveBatchResult {
         likedTracksStore.awaitLoaded()
@@ -252,42 +241,12 @@ class OurWaveEngine internal constructor(
             )
         }
 
-        val effectiveSessionMood = if (aiContext != null) {
-            val aiAvoid = aiContext.plan.avoidGenres.map(::normalizeTrackTastePart).filter { it.isNotEmpty() }.toSet()
-            val aiPrefer = aiContext.plan.preferGenres.map(::normalizeTrackTastePart).filter { it.isNotEmpty() }.toSet()
-            sessionMood.copy(
-                cooledGenres = sessionMood.cooledGenres + aiAvoid,
-                lockedGenres = sessionMood.lockedGenres + aiPrefer,
-            )
-        } else {
-            sessionMood
-        }
-
-        val (userLikesCyrillicRatio, userLikesOtherScriptRatio) = OurWaveRanker.computeScriptRatios(likes)
-        val isExploringRotation = effectiveSessionMood.phase == WaveMoodPhase.EXPLORING &&
-            mode != OurWaveMode.TRACK &&
-            mode != OurWaveMode.AI_PROMPT &&
-            aiRecoverySeeds.isEmpty()
+        val (userLikesCyrillicRatio, _) = OurWaveRanker.computeScriptRatios(likes)
+        val isExploringRotation = sessionMood.phase == WaveMoodPhase.EXPLORING &&
+            mode != OurWaveMode.TRACK
 
         val seedTracks = when {
-            aiRecoverySeeds.isNotEmpty() -> {
-                aiRecoverySeeds.take(5)
-            }
             mode == OurWaveMode.TRACK -> listOfNotNull(anchorTrack)
-            mode == OurWaveMode.AI_PROMPT && aiContext != null && aiContext.resolvedSeeds.isNotEmpty() -> {
-                val baseAiSeeds = aiContext.resolvedSeeds
-                val liveAnchors = if (effectiveSessionMood.phase == WaveMoodPhase.LOCKED) {
-                    effectiveSessionMood.positiveAnchors.take(2)
-                } else {
-                    emptyList()
-                }
-                (liveAnchors + baseAiSeeds).distinctBy { normalizeCanonicalTrackId(it.id) }.take(5)
-            }
-            mode == OurWaveMode.AI_PROMPT && anchorTrack != null -> {
-                // Если AI-сессия восстановилась без сохранённого контекста (старый формат),
-                // держимся за восстановленный якорный трек вместо сваливания в общую персональную волну.
-                listOf(anchorTrack)
-            }
             else -> {
                 val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst(onlyMeaningfulListens = true)
                 val avoidArtists = recentPastTracks
@@ -452,7 +411,6 @@ class OurWaveEngine internal constructor(
         }
 
         val onlineSimilarityGraph = artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY
-        val fallbacksEnabled = isFallbackSourcesEnabled()
         val vectorMap = getArtistVectorMap()
         val youtubeAvailable = checkYouTubeAvailable()
         val allowYmNow = hasYandexAccessToken()
@@ -461,12 +419,11 @@ class OurWaveEngine internal constructor(
         val remoteConfigured = remoteCoordinator != null &&
             remoteCoordinator.isConnectedAndEnabled &&
             remoteEligibleMode &&
-            aiRecoverySeeds.isEmpty() &&
             (allowYmNow || youtubeAvailable)
         val remoteAbTestEnabled = remoteCoordinator?.isAbTestEnabled ?: true
         val batchAbTestFlag: Boolean? = if (remoteConfigured) remoteAbTestEnabled else null
         val remoteAvailable = remoteConfigured && remoteCoordinator.isAvailableForRequests
-        val forceYandexLocalOnly = !youtubeAvailable && allowYmNow && !remoteAvailable && mode != OurWaveMode.AI_PROMPT
+        val forceYandexLocalOnly = !youtubeAvailable && allowYmNow && !remoteAvailable
         val sbAssignment = if (forceYandexLocalOnly) {
             null
         } else {
@@ -491,7 +448,7 @@ class OurWaveEngine internal constructor(
                 excludedNormalized = excludedNormalized,
                 excludedTasteKeys = excludedTasteKeys,
                 recentPastTracks = recentPastTracks,
-                sessionMood = effectiveSessionMood,
+                sessionMood = sessionMood,
                 batchSize = batchSize,
                 now = now,
                 vectorMap = vectorMap,
@@ -510,7 +467,6 @@ class OurWaveEngine internal constructor(
         val remoteUnavailableFallback = remoteServerFailedFallback || (remoteConfigured && !remoteAvailable)
 
         val wantVectorCatalog = vectorMap != null &&
-            aiRecoverySeeds.isEmpty() &&
             (forceYandexLocalOnly || remoteUnavailableFallback || sbAssignment?.arm == WavePoolArm.VECTOR_CATALOG)
 
         var usingVectorCatalogPool = false
@@ -522,8 +478,6 @@ class OurWaveEngine internal constructor(
         var vectorRepulsionRing: SessionRepulsionRing? = null
         var vectorLocalCatalog: LocalTrackCatalog? = null
 
-        var usingDeezerFallback = false
-        var usingSoundCloudFallback = false
         var preCollectedResult: RadioCollectionResult? = null
 
         if (wantVectorCatalog && vectorMap != null) {
@@ -553,7 +507,7 @@ class OurWaveEngine internal constructor(
                 map = vectorMap,
                 clusters = clusters,
                 repulsionRing = repulsionRing,
-                sessionMood = effectiveSessionMood,
+                sessionMood = sessionMood,
                 profile = profile,
                 mode = mode,
                 anchorTrack = anchorTrack,
@@ -591,7 +545,7 @@ class OurWaveEngine internal constructor(
             } else {
                 AppLogger.w(
                     TAG,
-                    "Каталог рекомендаций вернул мало кандидатов (${vecResult.candidates.size}) — резервный откат на радио",
+                    "Каталог рекомендаций вернул мало кандидатов (${vecResult.candidates.size}) — пробуем YouTube Radio",
                 )
             }
         }
@@ -614,61 +568,29 @@ class OurWaveEngine internal constructor(
                     } else {
                         OurWaveRadioCollector.TARGET_RADIO_CANDIDATES
                     },
-                    maxPerArtistPerSeed = if (mode == OurWaveMode.AI_PROMPT) Int.MAX_VALUE else OurWaveRadioCollector.MAX_TRACKS_PER_ARTIST_PER_SEED,
+                    maxPerArtistPerSeed = OurWaveRadioCollector.MAX_TRACKS_PER_ARTIST_PER_SEED,
                 )
             } else {
-                AppLogger.w(
-                    TAG,
-                    if (fallbacksEnabled) {
-                        "YouTube недоступен — пропускаем YouTube Radio и пробуем резервные источники"
-                    } else {
-                        "YouTube недоступен — резервные источники отключены в настройках"
-                    },
-                )
+                AppLogger.w(TAG, "YouTube недоступен — пропускаем YouTube Radio")
                 RadioCollectionResult(
                     candidates = emptyList(),
                     resolvedVideoIdsBySeedId = emptyMap(),
                     failureReason = "YouTube Music недоступен (проверьте сеть или прокси)",
                 )
             }
-            val baseRadioResult: RadioCollectionResult = if (ytRadioResult.candidates.isNotEmpty()) {
-                usingDeezerFallback = false
+            if (ytRadioResult.candidates.isNotEmpty()) {
                 val ytOrigins = ytRadioResult.candidates.mapTo(HashSet()) { it.first }
                 val ytUniqueArtistSet = ytRadioResult.candidates.mapNotNullTo(HashSet()) { (_, track) ->
                     normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty()).takeIf { it.isNotEmpty() }
                 }
                 val ytUniqueArtists = ytUniqueArtistSet.size
-                val needsDiversitySupplement = mode != OurWaveMode.AI_PROMPT &&
-                    (ytUniqueArtists < OurWaveRadioCollector.MIN_HEALTHY_YT_UNIQUE_ARTISTS ||
-                        (isExploringRotation && seedTracks.size >= 2 && ytOrigins.size < 2))
-                if (needsDiversitySupplement && fallbacksEnabled) {
-                    val failedYtSeeds = seedTracks.filter { seed ->
-                        val vid = ytRadioResult.resolvedVideoIdsBySeedId[seed.id] ?: extractYouTubeVideoId(seed.id)
-                        vid == null || "yt:$vid" !in ytOrigins
-                    }
-                    val supplementSeeds = if (isExploringRotation && failedYtSeeds.isNotEmpty()) {
-                        failedYtSeeds + seedTracks.filter { it !in failedYtSeeds }
-                    } else {
-                        seedTracks
-                    }
-                    val deezerSupplement = radioCollector.collectDeezerRadioCandidates(supplementSeeds)
-                    if (deezerSupplement.candidates.isNotEmpty()) {
-                        AppLogger.i(
-                            TAG,
-                            "Дополнили YouTube-пул ($ytUniqueArtists уник. артистов, ${ytOrigins.size} сидов) через Deezer Radio (+${deezerSupplement.candidates.size} кандидатов)",
-                        )
-                        ytRadioResult.copy(
-                            candidates = ytRadioResult.candidates + deezerSupplement.candidates,
-                            freshOriginKeys = ytRadioResult.freshOriginKeys + deezerSupplement.freshOriginKeys,
-                        )
-                    } else {
-                        ytRadioResult
-                    }
-                } else if (needsDiversitySupplement) {
+                val needsDiversitySupplement = ytUniqueArtists < OurWaveRadioCollector.MIN_HEALTHY_YT_UNIQUE_ARTISTS ||
+                    (isExploringRotation && seedTracks.size >= 2 && ytOrigins.size < 2)
+                if (needsDiversitySupplement) {
                     val ytSupplement = radioCollector.supplementYouTubeDiversity(
                         seedTracks = seedTracks,
                         existingArtists = ytUniqueArtistSet,
-                        cooledArtists = effectiveSessionMood.cooledArtists,
+                        cooledArtists = sessionMood.cooledArtists,
                     )
                     if (ytSupplement.isNotEmpty()) {
                         AppLogger.i(
@@ -682,51 +604,11 @@ class OurWaveEngine internal constructor(
                 } else {
                     ytRadioResult
                 }
-            } else if (fallbacksEnabled && (youtubeAvailable || isSoundCloudWaveEnabled())) {
-                val deezerResult = radioCollector.collectDeezerRadioCandidates(seedTracks)
-                if (deezerResult.candidates.isNotEmpty()) {
-                    usingDeezerFallback = true
-                    AppLogger.i(TAG, "Переключились на Deezer Radio (${deezerResult.candidates.size} кандидатов)")
-                    deezerResult.copy(failureReason = ytRadioResult.failureReason)
-                } else {
-                    usingDeezerFallback = false
-                    ytRadioResult
-                }
             } else {
-                usingDeezerFallback = false
                 ytRadioResult
             }
-            if (fallbacksEnabled && isSoundCloudWaveEnabled() && baseRadioResult.candidates.isEmpty()) {
-                val scFallback = radioCollector.collectSoundCloudRelatedCandidates(seedTracks, maxSeeds = 2, maxCandidates = 24)
-                if (scFallback.candidates.isNotEmpty()) {
-                    usingSoundCloudFallback = true
-                    AppLogger.i(TAG, "Переключились на SoundCloud Related (${scFallback.candidates.size} кандидатов)")
-                    scFallback.copy(failureReason = baseRadioResult.failureReason)
-                } else {
-                    usingSoundCloudFallback = false
-                    baseRadioResult
-                }
-            } else {
-                usingSoundCloudFallback = false
-                baseRadioResult
-            }
         }
-        if (radioResult.candidates.isEmpty() && fallbacksEnabled && downloaded.isNotEmpty()) {
-            return generateOfflineBatch(
-                downloaded = downloaded,
-                likes = likes,
-                profile = profile,
-                excludedNormalized = excludedNormalized,
-                excludedTasteKeys = excludedTasteKeys,
-                recentPastTracks = recentPastTracks,
-                sessionMood = sessionMood,
-                batchSize = batchSize,
-                now = now,
-                isFallback = true,
-                fallbackReason = radioResult.failureReason ?: "YouTube Music и Deezer не вернули рекомендации",
-            )
-        }
-        if (radioResult.candidates.isEmpty() && !fallbacksEnabled && mode != OurWaveMode.AI_PROMPT) {
+        if (radioResult.candidates.isEmpty()) {
             val reason = radioResult.failureReason ?: "YouTube Music не вернул рекомендации"
             traceLogger?.recordBatch(
                 WaveBatchTrace(
@@ -749,8 +631,7 @@ class OurWaveEngine internal constructor(
             return OurWaveBatchResult(
                 tracks = emptyList(),
                 effectiveSource = WaveEngineSource.OUR_YOUTUBE,
-                isFallback = false,
-                fallbackReason = reason,
+                failureReason = reason,
             )
         }
         if (!usingVectorCatalogPool) {
@@ -797,16 +678,12 @@ class OurWaveEngine internal constructor(
         }
 
         val allowYm = hasYandexAccessToken()
-        val allowSc = fallbacksEnabled && isSoundCloudWaveEnabled()
-        val allowDz = fallbacksEnabled && (youtubeAvailable || allowSc)
 
         fun sanitizeForOnlineSources(rawTrack: FullTrackInfo): FullTrackInfo? =
             sanitizeTrackForAllowedSources(
                 track = rawTrack,
                 allowYandex = allowYm,
                 allowYouTube = youtubeAvailable,
-                allowSoundCloud = allowSc,
-                allowDeezer = allowDz,
             )
 
         val hookSourcesByTrackId = HashMap<String, String>()
@@ -870,7 +747,7 @@ class OurWaveEngine internal constructor(
                             entry.toPlaybackTrackInfo(
                                 allowYandex = allowYm,
                                 allowYouTube = youtubeAvailable,
-                                allowFallbackSources = allowSc || allowDz,
+                                allowSoundCloud = false,
                                 preferYandex = allowYm,
                             )
                         )
@@ -928,7 +805,6 @@ class OurWaveEngine internal constructor(
                             preferYandex = allowYm,
                             allowYandex = allowYm,
                             allowYouTube = youtubeAvailable,
-                            allowFallbackSources = allowSc || allowDz,
                             maxTracks = 3,
                         )
                         for (lt in localTracks) {
@@ -964,7 +840,6 @@ class OurWaveEngine internal constructor(
                     excludedTasteKeys = excludedTasteKeys,
                     allowYandex = allowYm,
                     allowYouTube = youtubeAvailable,
-                    allowFallbackSources = allowSc || allowDz,
                     isBlocked = hookBlockCheck,
                 )
                 val selectedHooks = if (freshHooks.size < hookLimit && recentHookSnapshot.isNotEmpty()) {
@@ -983,7 +858,6 @@ class OurWaveEngine internal constructor(
                         excludedTasteKeys = excludedTasteKeys,
                         allowYandex = allowYm,
                         allowYouTube = youtubeAvailable,
-                        allowFallbackSources = allowSc || allowDz,
                         isBlocked = hookBlockCheck,
                     )
                     freshHooks + topUp
@@ -1104,7 +978,7 @@ class OurWaveEngine internal constructor(
                         entry.toPlaybackTrackInfo(
                             allowYandex = allowYm,
                             allowYouTube = youtubeAvailable,
-                            allowFallbackSources = allowSc || allowDz,
+                            allowSoundCloud = false,
                             preferYandex = allowYm,
                         )
                     )
@@ -1144,67 +1018,11 @@ class OurWaveEngine internal constructor(
             }
         }
 
-        val dominantSeedArtistPair: Pair<String, String>? = if (mode == OurWaveMode.AI_PROMPT) {
-            val counts = LinkedHashMap<String, Pair<String, Int>>()
-            for (seed in seedTracks) {
-                val rawName = seed.artists.firstOrNull()?.name?.trim().orEmpty()
-                val norm = normalizeTrackTastePart(rawName)
-                if (norm.isNotEmpty()) {
-                    val prev = counts[norm]
-                    counts[norm] = (prev?.first ?: rawName) to ((prev?.second ?: 0) + 1)
-                }
-            }
-            val top = counts.entries.maxByOrNull { it.value.second }
-            if (top != null && (seedTracks.size == 1 || top.value.second * 2 >= seedTracks.size)) {
-                top.key to top.value.first
-            } else {
-                null
-            }
-        } else {
-            null
-        }
-        val exclusiveArtist: String? = if (
-            mode == OurWaveMode.AI_PROMPT &&
-            dominantSeedArtistPair != null &&
-            io.github.audiz.wave.ai.AiWavePromptBuilder.isStrictSingleArtistPrompt(aiContext?.prompt)
-        ) {
-            dominantSeedArtistPair.first
-        } else {
-            null
-        }
-
-        // Для строгого запроса одного артиста или истощённого пула AI-волны добираем треки прямым поиском.
-        if (mode == OurWaveMode.AI_PROMPT &&
-            youtubeAvailable &&
-            dominantSeedArtistPair != null &&
-            (exclusiveArtist != null || combinedPool.size < batchSize)
-        ) {
-            try {
-                val extraTracks = repository.searchYouTubeTracks(dominantSeedArtistPair.second, limit = 30)
-                    .map { it.toFullTrackInfo() }
-                for (track in extraTracks) {
-                    addCandidate(track)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-            }
-        }
-
-        // Если сеть недоступна — откатываемся на офлайн-треки с диска только при включённых резервных источниках.
-        if (fallbacksEnabled && combinedPool.isEmpty() && downloaded.isNotEmpty()) {
-            for (track in downloaded) {
-                addCandidate(track)
-            }
-        }
-
         val anchorTracks = calibrationAnchors.map { it.second }
         val tailLimit = (batchSize - anchorTracks.size).coerceAtLeast(0)
-        val allowLowQualityUploads = mode == OurWaveMode.OFFLINE ||
-            (mode == OurWaveMode.AI_PROMPT && OurWaveRanker.promptAllowsEdits(aiContext?.prompt))
-        val filterHolidayTracks = mode != OurWaveMode.OFFLINE &&
-            !(mode == OurWaveMode.AI_PROMPT && OurWaveRanker.promptAllowsHoliday(aiContext?.prompt))
-        val initialFiltered = filterCandidates(
+        val allowLowQualityUploads = mode == OurWaveMode.OFFLINE
+        val filterHolidayTracks = mode != OurWaveMode.OFFLINE
+        val rawFiltered = filterCandidates(
             candidates = combinedPool.values.toList(),
             excludedNormalizedIds = excludedNormalized,
             excludedTasteKeys = excludedTasteKeys,
@@ -1214,98 +1032,29 @@ class OurWaveEngine internal constructor(
             enforceOnlineSources = true,
             allowYandex = allowYm,
             allowYouTube = youtubeAvailable,
-            allowSoundCloud = allowSc,
-            allowDeezer = allowDz,
         )
-        // Если AI-волна исчерпала все неслушанные треки из пула, ослабляем исключения до последних 3 треков,
-        // чтобы волна не обрывалась с pool=0.
-        val rawFiltered = if (mode == OurWaveMode.AI_PROMPT && initialFiltered.isEmpty() && combinedPool.isNotEmpty()) {
-            val minimalExcludedIds = recentPastTracks.takeLast(3).mapTo(HashSet()) { normalizeCanonicalTrackId(it.id) }
-            val minimalExcludedKeys = recentPastTracks.takeLast(3).flatMapTo(HashSet()) { OurWaveRanker.trackTasteKeys(it) }
-            filterCandidates(
-                candidates = combinedPool.values.toList(),
-                excludedNormalizedIds = minimalExcludedIds,
-                excludedTasteKeys = minimalExcludedKeys,
-                likedKeys = profile.likedKeys,
-                filterLowQualityUploads = !allowLowQualityUploads,
-                filterHolidayTracks = filterHolidayTracks,
-                enforceOnlineSources = true,
-                allowYandex = allowYm,
-                allowYouTube = youtubeAvailable,
-                allowSoundCloud = allowSc,
-                allowDeezer = allowDz,
-            )
+        val filtered = if (mode == OurWaveMode.DISCOVER) {
+            val nonLiked = rawFiltered.filterNot { track ->
+                OurWaveRanker.trackTasteKeys(track).any { it in profile.likedKeys }
+            }
+            nonLiked.ifEmpty { rawFiltered }
         } else {
-            initialFiltered
+            rawFiltered
         }
-        val modeFiltered = when {
-            exclusiveArtist != null -> {
-                val exactArtist = rawFiltered.filter { track ->
-                    val primary = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
-                    primary == exclusiveArtist
-                }
-                if (exactArtist.size >= 3) {
-                    exactArtist
-                } else {
-                    val looseArtist = rawFiltered.filter { track ->
-                        track.artists.any { a ->
-                            val norm = normalizeTrackTastePart(a.name)
-                            norm == exclusiveArtist || (exclusiveArtist.length >= 4 && exclusiveArtist in norm)
-                        }
-                    }
-                    looseArtist.ifEmpty { rawFiltered }
-                }
-            }
-            mode == OurWaveMode.DISCOVER -> {
-                val nonLiked = rawFiltered.filterNot { track ->
-                    OurWaveRanker.trackTasteKeys(track).any { it in profile.likedKeys }
-                }
-                nonLiked.ifEmpty { rawFiltered }
-            }
-            aiContext?.plan?.yearRange?.size == 2 -> {
-                val minYear = aiContext.plan.yearRange[0]
-                val maxYear = aiContext.plan.yearRange[1]
-                val byYear = rawFiltered.filter { track ->
-                    val y = track.albums.firstOrNull()?.year
-                    y == null || y <= 0 || y in minOf(minYear, maxYear)..maxOf(minYear, maxYear)
-                }
-                byYear.ifEmpty { rawFiltered }
-            }
-            else -> rawFiltered
-        }
-        val seedHasCyrillic = seedTracks.any(OurWaveRanker::hasCyrillicText)
-        val seedHasOtherScript = seedTracks.any(OurWaveRanker::hasOtherNonLatinScript)
-        val sanitizeOutcome = if (usingVectorCatalogPool && (mode == OurWaveMode.PERSONAL || mode == OurWaveMode.DISCOVER)) {
-            null
-        } else {
-            aiWaveCoordinator?.sanitizeBatch(
-                candidates = modeFiltered,
-                timeline = recentOutcomeTimeline,
-                sessionMood = effectiveSessionMood,
-                aiContext = aiContext,
-                mode = mode,
-                preferLatinScript = !seedHasCyrillic && userLikesCyrillicRatio < 0.20f,
-                allowOtherScripts = seedHasOtherScript || userLikesOtherScriptRatio >= 0.05f,
-                likedKeys = profile.likedKeys,
-            )
-        }
-        val filtered = sanitizeOutcome?.tracks?.takeIf { it.isNotEmpty() } ?: modeFiltered
         val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name } +
             anchorTracks.mapNotNull { it.artists.firstOrNull()?.name }
         val keepLeadHookInExplore = usingVectorCatalogPool &&
             mode == OurWaveMode.PERSONAL &&
-            effectiveSessionMood.phase == WaveMoodPhase.EXPLORING
+            sessionMood.phase == WaveMoodPhase.EXPLORING
         val delayFamiliarAtFront = anchorTracks.isNotEmpty() || (!allowCalibrationAnchor && !keepLeadHookInExplore)
-        val anchorOriginSeedKeys = if (effectiveSessionMood.phase != WaveMoodPhase.EXPLORING) {
-            val activeAnchors = effectiveSessionMood.positiveAnchors.ifEmpty { effectiveSessionMood.softAttentionAnchors.take(2) }
+        val anchorOriginSeedKeys = if (sessionMood.phase != WaveMoodPhase.EXPLORING) {
+            val activeAnchors = sessionMood.positiveAnchors.ifEmpty { sessionMood.softAttentionAnchors.take(2) }
             val keys = activeAnchors.flatMapTo(HashSet()) { anchor ->
                 buildList {
                     val vid = radioResult.resolvedVideoIdsBySeedId[anchor.id] ?: extractYouTubeVideoId(anchor.id)
                     vid?.let { add("yt:$it") }
                     val normId = normalizeCanonicalTrackId(anchor.id)
                     if (normId.isNotBlank()) add(normId)
-                    val artist = anchor.artists.firstOrNull()?.name?.trim().orEmpty()
-                    if (artist.isNotEmpty()) add("$OurWaveRadioCollector.DEEZER_ORIGIN_PREFIX$artist")
                 }
             }
             keys.addAll(vectorAnchorOriginKeys)
@@ -1327,11 +1076,11 @@ class OurWaveEngine internal constructor(
                 map = vectorMap,
                 aggregated = vectorAggTaste,
                 clusters = vectorClustersSnapshot,
-                sessionMood = effectiveSessionMood,
+                sessionMood = sessionMood,
                 repulsionRing = vectorRepulsionRing,
                 similarityGraph = onlineSimilarityGraph,
                 mode = mode,
-                focusedArtist = exclusiveArtist,
+                focusedArtist = null,
                 recentArtistNames = recentArtists,
                 timeContext = timeCtx,
                 seedAnchorTracks = seedAnchorTracks,
@@ -1344,12 +1093,12 @@ class OurWaveEngine internal constructor(
                 mode = mode,
                 limit = tailLimit,
                 recentArtistNames = recentArtists,
-                sessionMood = effectiveSessionMood,
+                sessionMood = sessionMood,
                 originSeedsByTrackId = originByTrackId,
                 anchorOriginSeedKeys = anchorOriginSeedKeys,
                 startsAfterFamiliar = delayFamiliarAtFront,
                 trackStats = statsView,
-                focusedArtist = exclusiveArtist,
+                focusedArtist = null,
                 nowMs = now,
                 explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
                 experimentLabel = effectiveSwitchbackExp ?: "microai_v1",
@@ -1364,14 +1113,13 @@ class OurWaveEngine internal constructor(
                 mode = mode,
                 limit = tailLimit,
                 recentArtistNames = recentArtists,
-                sessionMood = effectiveSessionMood,
+                sessionMood = sessionMood,
                 originSeedsByTrackId = originByTrackId,
                 anchorOriginSeedKeys = anchorOriginSeedKeys,
                 startsAfterFamiliar = delayFamiliarAtFront,
                 similarityGraph = onlineSimilarityGraph,
                 trackStats = statsView,
-                aiPickedTrackIds = sanitizeOutcome?.pickedTrackIds.orEmpty(),
-                focusedArtist = exclusiveArtist,
+                focusedArtist = null,
                 nowMs = now,
                 explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
                 artistVectorMap = vectorMap,
@@ -1391,15 +1139,11 @@ class OurWaveEngine internal constructor(
                 originByTrackId[normId]?.let { put(normId, it) }
             }
         }
-        val effectiveSource = when {
-            usingVectorCatalogPool -> WaveEngineSource.OUR_MICROAI
-            usingDeezerFallback -> WaveEngineSource.OUR_DEEZER
-            usingSoundCloudFallback -> WaveEngineSource.OUR_SOUNDCLOUD
-            mode == OurWaveMode.AI_PROMPT -> WaveEngineSource.OUR_AI
-            else -> WaveEngineSource.OUR_YOUTUBE
+        val effectiveSource = if (usingVectorCatalogPool) {
+            WaveEngineSource.OUR_MICROAI
+        } else {
+            WaveEngineSource.OUR_YOUTUBE
         }
-        val isOnlineFallback = usingDeezerFallback || usingSoundCloudFallback
-        val effectiveFallbackReason = if (isOnlineFallback) radioResult.failureReason else null
         val pickedTraceItems = anchorTracks.map { anchor ->
             WaveScoreTraceItem(
                 id = anchor.id,
@@ -1417,8 +1161,7 @@ class OurWaveEngine internal constructor(
                 put(normalizeCanonicalTrackId(item.id), item)
             }
         }
-        val traceIsFallback = isOnlineFallback || remoteUnavailableFallback
-        val traceFallbackReason = effectiveFallbackReason ?: if (remoteUnavailableFallback) "remote_server_unavailable" else null
+        val traceFallbackReason = if (remoteUnavailableFallback) "remote_server_unavailable" else null
         val roundedMoodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f
         traceLogger?.recordBatch(
             WaveBatchTrace(
@@ -1426,7 +1169,7 @@ class OurWaveEngine internal constructor(
                 batchId = batchId,
                 mode = mode.name,
                 source = effectiveSource.name,
-                isFallback = traceIsFallback,
+                isFallback = remoteUnavailableFallback,
                 fallbackReason = traceFallbackReason,
                 phase = sessionMood.phase.name,
                 moodConfidence = roundedMoodConfidence,
@@ -1488,12 +1231,8 @@ class OurWaveEngine internal constructor(
             totalAvailableClusters = allClusters.size
             exploredClusterKeys = LinkedHashSet<String>().apply {
                 for (seed in seedTracks) {
-                    val artist = seed.artists.firstOrNull()?.name?.trim().orEmpty()
                     val vid = radioResult.resolvedVideoIdsBySeedId[seed.id] ?: extractYouTubeVideoId(seed.id)
-                    val scId = extractSoundCloudTrackId(seed.id)
-                    val seedActive = (vid != null && "yt:$vid" in activeOrigins) ||
-                        (artist.isNotEmpty() && "$OurWaveRadioCollector.DEEZER_ORIGIN_PREFIX$artist" in activeOrigins) ||
-                        (scId != null && "$OurWaveRadioCollector.SOUNDCLOUD_ORIGIN_PREFIX$scId" in activeOrigins)
+                    val seedActive = vid != null && "yt:$vid" in activeOrigins
                     if (!seedActive) continue
                     val directCluster = OurWaveRanker.clusterKeyFor(
                         genre = seed.albums.firstOrNull()?.genre,
@@ -1513,8 +1252,6 @@ class OurWaveEngine internal constructor(
             tracks = finalTracks,
             trackOriginSeeds = rankedOrigins,
             effectiveSource = effectiveSource,
-            isFallback = isOnlineFallback,
-            fallbackReason = effectiveFallbackReason,
             exploredClusterKeys = exploredClusterKeys,
             totalAvailableClusters = totalAvailableClusters,
             batchId = batchId,
@@ -1524,8 +1261,8 @@ class OurWaveEngine internal constructor(
             switchbackArm = effectiveSwitchbackArm,
             switchbackBlockId = effectiveSwitchbackBlockId,
             anchorOriginSeedKeys = anchorOriginSeedKeys,
-            batchPhase = effectiveSessionMood.phase,
-            batchShiftRatio = effectiveSessionMood.shiftRatio,
+            batchPhase = sessionMood.phase,
+            batchShiftRatio = sessionMood.shiftRatio,
         )
     }
 
@@ -1539,8 +1276,6 @@ class OurWaveEngine internal constructor(
         sessionMood: OurWaveSessionSnapshot,
         batchSize: Int,
         now: Long,
-        isFallback: Boolean = false,
-        fallbackReason: String? = null,
     ): OurWaveBatchResult {
         val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst()
         val enrichedDownloaded = OfflineWaveMetadataTools.enrichLocalTracksMetadata(
@@ -1645,8 +1380,8 @@ class OurWaveEngine internal constructor(
                 batchId = batchId,
                 mode = OurWaveMode.OFFLINE.name,
                 source = WaveEngineSource.OUR_OFFLINE.name,
-                isFallback = isFallback,
-                fallbackReason = fallbackReason,
+                isFallback = false,
+                fallbackReason = null,
                 phase = sessionMood.phase.name,
                 moodConfidence = roundedMoodConfidence,
                 positiveAnchors = sessionMood.positiveAnchors.map { formatTraceTrack(it) },
@@ -1682,8 +1417,6 @@ class OurWaveEngine internal constructor(
             tracks = rankedResult.tracks,
             trackOriginSeeds = offlineOrigins,
             effectiveSource = WaveEngineSource.OUR_OFFLINE,
-            isFallback = isFallback,
-            fallbackReason = fallbackReason,
             batchId = batchId,
             traceItemsByTrackId = traceItemsByTrackId,
             anchorOriginSeedKeys = offlineAnchorOriginKeys,
@@ -1707,8 +1440,6 @@ class OurWaveEngine internal constructor(
         enforceOnlineSources: Boolean = false,
         allowYandex: Boolean = true,
         allowYouTube: Boolean = true,
-        allowSoundCloud: Boolean = true,
-        allowDeezer: Boolean = true,
     ): List<FullTrackInfo> {
         val deduped = ArrayList<FullTrackInfo>(candidates.size)
         val seenIds = HashSet<String>(candidates.size)
@@ -1719,8 +1450,6 @@ class OurWaveEngine internal constructor(
                     track = rawTrack,
                     allowYandex = allowYandex,
                     allowYouTube = allowYouTube,
-                    allowSoundCloud = allowSoundCloud,
-                    allowDeezer = allowDeezer,
                 ) ?: continue
             } else {
                 rawTrack
@@ -1761,15 +1490,12 @@ class OurWaveEngine internal constructor(
             track: FullTrackInfo,
             allowYandex: Boolean,
             allowYouTube: Boolean,
-            allowSoundCloud: Boolean = false,
-            allowDeezer: Boolean = false,
         ): FullTrackInfo? {
             fun isIdAllowed(id: String): Boolean {
                 if (id.isBlank() || id.startsWith("liked:")) return false
                 if (id.startsWith("local:")) return true
                 if (id.startsWith("yt:")) return allowYouTube
-                if (id.startsWith("sc:")) return allowSoundCloud
-                if (id.startsWith("dz:")) return allowDeezer
+                if (id.startsWith("sc:") || id.startsWith("dz:")) return false
                 return allowYandex
             }
             if (!isIdAllowed(track.id)) return null

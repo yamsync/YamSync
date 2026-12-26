@@ -112,7 +112,7 @@ internal class TrackPreloader(
                     return@launch
                 }
 
-                if (targetTrackId.startsWith("local:") || io.github.audiz.external.isDeezerTrackId(targetTrackId)) {
+                if (targetTrackId.startsWith("local:")) {
                     return@launch
                 }
 

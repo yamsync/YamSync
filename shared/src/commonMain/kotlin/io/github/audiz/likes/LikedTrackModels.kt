@@ -188,25 +188,16 @@ fun LikedTrackEntry.toPlaybackTrackInfo(
     localFilePath: String? = null,
     allowYandex: Boolean = true,
     allowYouTube: Boolean = true,
-    allowFallbackSources: Boolean = true,
+    allowSoundCloud: Boolean = true,
     preferYandex: Boolean = true,
 ): FullTrackInfo {
     val ymId = sourceIds[PROVIDER_YANDEX]?.takeIf { allowYandex && it.isNotBlank() }
     val ytId = sourceIds[PROVIDER_YOUTUBE]?.takeIf { allowYouTube && it.isNotBlank() }?.let { "yt:$it" }
-    val otherExternal = if (allowFallbackSources) {
-        sourceIds.entries.firstOrNull { (provider, value) ->
-            value.isNotBlank() &&
-                provider != PROVIDER_YANDEX &&
-                provider != PROVIDER_YOUTUBE &&
-                (provider != "dz" || allowYouTube || allowYandex)
-        }?.let { "${it.key}:${it.value}" }
-    } else {
-        null
-    }
+    val scId = sourceIds[PROVIDER_SOUNDCLOUD]?.takeIf { allowSoundCloud && it.isNotBlank() }?.let { "sc:$it" }
     val primaryOnlineId = if (preferYandex) {
-        ymId ?: ytId ?: otherExternal
+        ymId ?: ytId ?: scId
     } else {
-        ytId ?: ymId ?: otherExternal
+        ytId ?: ymId ?: scId
     }
     val resolvedId = when {
         primaryOnlineId != null -> primaryOnlineId

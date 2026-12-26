@@ -325,7 +325,7 @@ internal fun TasteStatisticsContent(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Выгружает граф схожести, статистику треков, события Нашей Волны и телеметрию ИИ-волны в один JSON-файл (без ключей и путей к файлам) — удобно для анализа подбора треков.",
+                    text = "Выгружает граф схожести, статистику треков и события Нашей Волны в один JSON-файл (без ключей и путей к файлам) — удобно для анализа подбора треков.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

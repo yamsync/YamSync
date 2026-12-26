@@ -118,41 +118,6 @@ class SoundCloudClient(
         throw Exception("Не удалось выполнить поиск в SoundCloud")
     }
 
-    suspend fun getRelatedTracks(
-        scTrackId: String,
-        limit: Int = 20,
-        excludePreviews: Boolean = true,
-        minDurationMs: Long = 90_000L,
-        maxDurationMs: Long = 600_000L,
-    ): List<TrackInfo> {
-        val cleanId = extractSoundCloudTrackId(scTrackId) ?: scTrackId.trim()
-        if (cleanId.isEmpty()) return emptyList()
-
-        for (attempt in 1..2) {
-            val clientId = ensureClientId(forceRefresh = attempt > 1)
-            val response = getHttpClient().get("$API_BASE/tracks/$cleanId/related") {
-                header(HttpHeaders.UserAgent, WEB_USER_AGENT)
-                parameter("client_id", clientId)
-                parameter("limit", limit)
-                parameter("offset", 0)
-            }
-            if ((response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) && attempt == 1) {
-                continue
-            }
-            if (!response.status.isSuccess()) {
-                throw Exception("SoundCloud related вернул HTTP ${response.status.value}")
-            }
-            return parseSearchResponse(
-                rawJson = response.bodyAsText(),
-                limit = limit,
-                excludePreviews = excludePreviews,
-                minDurationMs = minDurationMs,
-                maxDurationMs = maxDurationMs,
-            )
-        }
-        return emptyList()
-    }
-
     fun parseSearchResponse(
         rawJson: String,
         limit: Int = 25,

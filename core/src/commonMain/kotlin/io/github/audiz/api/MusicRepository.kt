@@ -1,6 +1,5 @@
 package io.github.audiz.api
 
-import io.github.audiz.external.deezer.DeezerRecommendationClient
 import io.github.audiz.external.isYouTubeArtistId
 import io.github.audiz.external.isYouTubeBrowseId
 import io.github.audiz.external.soundcloud.SoundCloudClient
@@ -15,12 +14,9 @@ class MusicRepository(
     val youTubeMusicClient: YouTubeMusicClient = YouTubeMusicClient(
         getHttpClient = { externalHttpClientHolder.client },
         getProxySettings = { externalHttpClientHolder.currentProxy },
-        getApiHttpClient = { externalHttpClientHolder.youtubeApiClient },
-        onRotateApiConnection = { externalHttpClientHolder.resetYouTubeApiClient() },
         onRotatePlaybackConnection = { externalHttpClientHolder.resetClient() },
     ),
     val soundCloudClient: SoundCloudClient = SoundCloudClient { externalHttpClientHolder.client },
-    val deezerRecommendationClient: DeezerRecommendationClient = DeezerRecommendationClient { externalHttpClientHolder.client },
     val searchClient: SearchClient = SearchClient(context),
     val playlistsClient: PlaylistsClient = PlaylistsClient(context, searchClient),
     val mediaStreamClient: MediaStreamClient = MediaStreamClient(
@@ -66,14 +62,9 @@ class MusicRepository(
     suspend fun getYouTubeRadioTracks(videoId: String, limit: Int = 25): List<FullTrackInfo> =
         youTubeMusicClient.getRadioTracks(videoId, limit)
 
-    suspend fun getDeezerRadioTracks(artistName: String, limit: Int = 25): List<FullTrackInfo> =
-        deezerRecommendationClient.getArtistRadioTracks(artistName, limit)
-
     suspend fun searchSoundCloudTracks(query: String, limit: Int = 25): List<TrackInfo> =
         soundCloudClient.searchTracks(query, limit)
 
-    suspend fun getSoundCloudRelatedTracks(scTrackId: String, limit: Int = 20): List<FullTrackInfo> =
-        soundCloudClient.getRelatedTracks(scTrackId, limit = limit).map { it.toFullTrackInfo() }
     fun getAccessToken(): String = context.accessToken
 
     fun getSessionToken(): String = context.accessToken

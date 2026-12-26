@@ -1,7 +1,6 @@
 package io.github.audiz.network
 
 import io.github.audiz.core.CoreLogger
-import io.github.audiz.external.youtube.YouTubeMusicClient
 import io.ktor.client.plugins.*
 import io.ktor.client.request.*
 import io.ktor.http.*
@@ -20,25 +19,6 @@ sealed interface ProxyTestResult {
 object ProxyConnectionTester {
     private const val TAG = "ProxyConnectionTester"
     private const val TEST_URL = "https://soundcloud.com/"
-    // Rotate across varied music tracks so repeated proxy checks don't hammer one videoId.
-    private val YOUTUBE_RADIO_TEST_VIDEO_IDS = listOf(
-        "kJQP7kiw5Fk",
-        "fJ9rUzIMcZQ",
-        "4fndeDfaWCg",
-        "Zi_XLOBDo_Y",
-        "hTWKbfoikeg",
-        "YQHsXMglC9A",
-        "uelHwf8o7_U",
-        "RgKAFK5djSk",
-    )
-    @kotlin.concurrent.Volatile
-    private var nextTestVideoIdx: Int = 0
-
-    private fun pickTestVideoId(): String {
-        val idx = nextTestVideoIdx
-        nextTestVideoIdx = (idx + 1) % YOUTUBE_RADIO_TEST_VIDEO_IDS.size
-        return YOUTUBE_RADIO_TEST_VIDEO_IDS[idx]
-    }
 
     suspend fun test(settings: ProxySettings): ProxyTestResult {
         val normalized = settings.normalized()
@@ -78,50 +58,6 @@ object ProxyConnectionTester {
         } catch (e: Exception) {
             val message = formatProxyError(e)
             CoreLogger.w(TAG, "Проверка SoundCloud ($route): FAIL $message")
-            ProxyTestResult.Failure(message)
-        } finally {
-            client.close()
-        }
-    }
-
-    suspend fun testYouTubeRadio(settings: ProxySettings): ProxyTestResult {
-        val normalized = settings.normalized()
-        if (normalized.enabled && normalized.host.isBlank()) {
-            return ProxyTestResult.Failure("Укажите адрес прокси-сервера")
-        }
-        val apiSettings = normalized.forYouTubeApi()
-        val activeProxy = apiSettings.takeIf { it.isConfigured }
-        val route = formatProxyRoute(activeProxy)
-        var client = createExternalHttpClient(activeProxy)
-        val ytClient = YouTubeMusicClient(
-            getHttpClient = { client },
-            getProxySettings = { apiSettings },
-            onRotateApiConnection = {
-                client.close()
-                client = createExternalHttpClient(activeProxy)
-            },
-        )
-        return try {
-            val mark = TimeSource.Monotonic.markNow()
-            val tracks = ytClient.getRadioTracks(pickTestVideoId(), limit = 10)
-            val elapsedMs = mark.elapsedNow().inWholeMilliseconds
-            if (tracks.isNotEmpty()) {
-                CoreLogger.i(TAG, "Проверка YouTube Radio ($route): OK ${tracks.size} треков (${elapsedMs} мс)")
-                ProxyTestResult.Success(
-                    latencyMs = elapsedMs,
-                    viaProxy = activeProxy != null,
-                    detail = "${tracks.size} треков",
-                )
-            } else {
-                val message = "YouTube Radio вернул пустой список треков"
-                CoreLogger.w(TAG, "Проверка YouTube Radio ($route): FAIL $message (${elapsedMs} мс)")
-                ProxyTestResult.Failure(message)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val message = formatProxyError(e, maxLength = 220)
-            CoreLogger.w(TAG, "Проверка YouTube Radio ($route): FAIL $message")
             ProxyTestResult.Failure(message)
         } finally {
             client.close()

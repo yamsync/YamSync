@@ -4,8 +4,6 @@ import io.github.youtubeextractor.innertube.FormatExtractor
 import io.github.youtubeextractor.innertube.InnerTubePlayerClient
 import io.github.youtubeextractor.innertube.YouTubeClientProfile
 import io.github.youtubeextractor.innertube.YouTubeClientProfiles
-import io.github.youtubeextractor.innertube.YouTubeCookieAuth
-import io.github.youtubeextractor.innertube.YouTubeCookieSession
 import io.github.youtubeextractor.innertube.YouTubePlayerJsResolver
 import io.github.youtubeextractor.jsc.EjsQuickJsSolver
 import io.github.youtubeextractor.jsc.JsChallengeSolver
@@ -80,13 +78,12 @@ internal class DefaultYouTubeExtractor(
         visitorDataProvider = config.visitorDataProvider,
         nowMs = nowMs,
     )
-    private val playerClient = InnerTubePlayerClient(::getHttpClient, config.language, config.country, nowMs)
+    private val playerClient = InnerTubePlayerClient(::getHttpClient, config.language, config.country)
     private val formatExtractor = FormatExtractor(solver, config.logger)
     private val streamDownloader = YouTubeStreamDownloader(::getHttpClient, config.logger)
 
     private val stateMutex = Mutex()
     private val deprioritizedUntilMs = HashMap<String, Long>()
-    private var lastCookieHash: Int? = null
 
     override suspend fun extract(
         videoId: String,
@@ -184,41 +181,22 @@ internal class DefaultYouTubeExtractor(
         verifyStream: Boolean,
         minProbeOffset: Long,
     ): ExtractionOutcome {
-        val cookieSession = YouTubeCookieAuth.parse(config.cookieProvider?.invoke())
-        val cookieHash = cookieSession?.cookieHeader?.hashCode()
-        val cookieChanged = stateMutex.withLock {
-            if (cookieHash != lastCookieHash) {
-                lastCookieHash = cookieHash
-                deprioritizedUntilMs.clear()
-                true
-            } else {
-                false
-            }
-        }
-        if (cookieChanged) {
-            playerJsResolver.resetSessionState()
-        }
-
-        val profiles = orderedProfiles(excludeClients, preferCookieProfiles = cookieSession != null)
+        val profiles = orderedProfiles(excludeClients)
         if (profiles.isEmpty()) {
             throw YouTubeExtractionException("Нет доступных профилей клиентов YouTube")
         }
 
         var lastError: String? = null
-        var lastCookieNonBotError: String? = null
         var failedVisionOsProfile: YouTubeClientProfile? = null
         var failedVisionOsVisitorData: String? = null
         var freshVerifiedVisitorData: String? = null
 
         for (profile in profiles) {
-            when (val attempt = tryExtractWithProfile(videoId, profile, verifyStream, minProbeOffset, cookieSession)) {
+            when (val attempt = tryExtractWithProfile(videoId, profile, verifyStream, minProbeOffset)) {
                 is ProfileAttempt.Success -> return attempt.outcome
                 is ProfileAttempt.Failed -> {
                     lastError = attempt.error
-                    if (cookieSession != null && profile.supportsCookies && !attempt.botCheck) {
-                        lastCookieNonBotError = attempt.error
-                    }
-                    if (cookieSession == null && profile.id == VISIONOS_PROFILE_ID && attempt.botCheck) {
+                    if (profile.id == VISIONOS_PROFILE_ID && attempt.botCheck) {
                         failedVisionOsProfile = profile
                         failedVisionOsVisitorData = attempt.usedVisitorData
                     }
@@ -232,16 +210,15 @@ internal class DefaultYouTubeExtractor(
         // Если visionos получил LOGIN_REQUIRED со старым/холодным visitorData, а ТВ-профиль обновил и подтвердил новый
         // (но сам упёрся в 403 при проверке потока), делаем один точечный повтор visionos с подтверждённым visitorData.
         val retryProfile = failedVisionOsProfile
-        if (cookieSession == null && retryProfile != null && freshVerifiedVisitorData != null) {
-            when (val retry = tryExtractWithProfile(videoId, retryProfile, verifyStream, minProbeOffset, cookieSession)) {
+        if (retryProfile != null && freshVerifiedVisitorData != null) {
+            when (val retry = tryExtractWithProfile(videoId, retryProfile, verifyStream, minProbeOffset)) {
                 is ProfileAttempt.Success -> return retry.outcome
                 is ProfileAttempt.Failed -> lastError = retry.error
             }
         }
 
-        val reportedError = lastCookieNonBotError ?: lastError
         throw YouTubeExtractionException(
-            "Не удалось извлечь аудиопоток YouTube${reportedError?.let { ": $it" }.orEmpty()}"
+            "Не удалось извлечь аудиопоток YouTube${lastError?.let { ": $it" }.orEmpty()}"
         )
     }
 
@@ -250,15 +227,11 @@ internal class DefaultYouTubeExtractor(
         profile: YouTubeClientProfile,
         verifyStream: Boolean,
         minProbeOffset: Long,
-        cookieSession: YouTubeCookieSession?,
     ): ProfileAttempt {
         var usedVisitorData: String? = null
         var verifiedVisitorData: String? = null
         return try {
-            val resolvedConfig = playerJsResolver.resolveForClient(
-                profile = profile,
-                cookieHeader = cookieSession?.cookieHeader,
-            )
+            val resolvedConfig = playerJsResolver.resolveForClient(profile = profile)
             usedVisitorData = resolvedConfig.visitorData
             val poToken = config.poTokenProvider?.getPoToken(
                 PoTokenRequest(
@@ -273,7 +246,6 @@ internal class DefaultYouTubeExtractor(
                 profile = profile,
                 resolvedConfig = resolvedConfig,
                 poToken = poToken,
-                cookieSession = cookieSession,
             )
 
             val confirmedVisitorData = apiResponse.visitorData ?: resolvedConfig.visitorData
@@ -423,7 +395,6 @@ internal class DefaultYouTubeExtractor(
 
     private suspend fun orderedProfiles(
         excludeClients: Set<String>,
-        preferCookieProfiles: Boolean,
     ): List<YouTubeClientProfile> {
         val now = nowMs()
         val deprioritized = stateMutex.withLock {
@@ -435,12 +406,7 @@ internal class DefaultYouTubeExtractor(
         }
         return YouTubeClientProfiles.resolve(config.clientOrder)
             .filterNot { it.id in excludeClients }
-            .sortedWith(
-                compareBy<YouTubeClientProfile>(
-                    { if (preferCookieProfiles && !it.supportsCookies) 1 else 0 },
-                    { if (it.id in deprioritized) 1 else 0 },
-                )
-            )
+            .sortedBy { if (it.id in deprioritized) 1 else 0 }
     }
 
     private suspend fun markDeprioritized(clientName: String, cooldownMs: Long) {

@@ -78,7 +78,6 @@ class MicroAiStep22Test {
         )
 
         assertNull(ctrl.currentAssignment(OurWaveMode.OFFLINE, mapAvailable = true).experimentName)
-        assertNull(ctrl.currentAssignment(OurWaveMode.AI_PROMPT, mapAvailable = true).experimentName)
         assertNull(ctrl.currentAssignment(OurWaveMode.PERSONAL, mapAvailable = false).experimentName)
 
         // Paired balance: every pair of consecutive blocks has 1 LEGACY_RADIO + 1 VECTOR_CATALOG.

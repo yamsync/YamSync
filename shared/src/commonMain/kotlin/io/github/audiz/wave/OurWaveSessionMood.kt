@@ -208,36 +208,6 @@ internal class OurWaveSessionMood {
         }
     }
 
-    fun applyAiRecovery(avoidGenres: Set<String>, switchCluster: Boolean) = synchronized(lock) {
-        _generation++
-        _positiveMoodGeneration++
-        _consecutiveMoodSkips = 0
-        _consecutiveAnchorSkips = 0
-        _consecutiveMoodSkipWeight = 0f
-        _consecutiveAnchorSkipWeight = 0f
-        _totalSkipStreak = 0
-        skipStreakStartConfidence = 0f
-        if (switchCluster) {
-            _moodConfidence = 0f
-            _shiftRatio = 0f
-            nextSceneId = 1
-            activeSceneId = 0
-            weightedAnchors.clear()
-            sessionArtistScores.clear()
-            activeAnchorSkipCounts.clear()
-            weightedYears.clear()
-            activeAnchorOriginKeys.clear()
-            unconfirmedStartAnchorIds.clear()
-            skippedStartAnchorIds.clear()
-        }
-        for (genre in avoidGenres) {
-            val norm = normalizeTrackTastePart(genre)
-            if (norm.isNotEmpty()) {
-                genreWeights[norm] = -1.3f
-            }
-        }
-    }
-
     /** Pure in-session mood rejection ("Не в настроение сейчас"): cools artist & genre without long-term penalty. */
     fun onNotInMood(track: FullTrackInfo, familyId: Int = 0): SessionMoodAction = synchronized(lock) {
         _generation++

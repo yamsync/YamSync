@@ -84,7 +84,7 @@ class MicroAiStep21Test {
             0f,
             MicroAiWeightSpec.effectiveWeight(
                 index = MicroAiWeightSpec.IDX_SESSION_COOLDOWN,
-                mode = OurWaveMode.AI_PROMPT,
+                mode = OurWaveMode.PERSONAL,
                 phase = WaveMoodPhase.LOCKED,
                 isFocusedArtist = true,
                 deltaW = -1.50f,

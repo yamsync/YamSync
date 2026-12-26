@@ -72,8 +72,6 @@ import io.github.audiz.wave.WaveEngineSource
 import io.github.audiz.wave.WaveGenreFamilyGroup
 import io.github.audiz.wave.WaveManager
 import io.github.audiz.wave.WaveTitleFormatter
-import io.github.audiz.wave.ai.AiDailyWaveCard
-import io.github.audiz.wave.ai.rememberAiVoiceInput
 import io.github.audiz.wave.resolveWaveEngineSource
 
 internal data class WaveThemesUiState(
@@ -85,7 +83,6 @@ internal data class WaveThemesUiState(
     val currentWaveTitle: String? = null,
     val currentWaveSeeds: List<String>,
     val activeWaveSource: WaveEngineSource = WaveEngineSource.YANDEX,
-    val isWaveFallback: Boolean = false,
     val isYouTubeEnabled: Boolean = false,
     val hasYandexAccessToken: Boolean = false,
     val isWaveMode: Boolean,
@@ -93,25 +90,12 @@ internal data class WaveThemesUiState(
     val isWaveCatalogLoading: Boolean,
     val canLoadCatalog: Boolean,
     val genreAffinity: Map<String, Int>,
-    val isAiWaveReady: Boolean = false,
-    val hasAiCloudStt: Boolean = false,
-    val isAiDailyWavesEnabled: Boolean = false,
-    val isAiPlanningWave: Boolean = false,
-    val aiDailyWaves: List<AiDailyWaveCard> = emptyList(),
-    val isAiDailyWavesLoading: Boolean = false,
-    val aiDailyWavesError: String? = null,
-    val initialFocusAiPrompt: Boolean = false,
 )
 
 internal data class WaveThemesActions(
     val onLoadCatalog: (forceRefresh: Boolean) -> Unit,
     val onStartThematicWave: (title: String, seeds: List<String>) -> Unit,
     val onSelectWaveTheme: (ThematicWavePreset?) -> Unit,
-    val onStartAiPromptWave: (prompt: String) -> Unit = {},
-    val onStartAiDailyWave: (card: AiDailyWaveCard) -> Unit = {},
-    val onLoadAiDailyWaves: (forceRefresh: Boolean) -> Unit = {},
-    val onTranscribeVoicePrompt: (suspend (ByteArray) -> Result<String>)? = null,
-    val onVoiceRecordingChanged: (Boolean) -> Unit = {},
 )
 
 @Composable
@@ -129,21 +113,13 @@ internal fun WaveThemesDialog(
     val listState = rememberLazyListState()
 
     var searchQuery by remember { mutableStateOf("") }
-    var aiPrompt by remember { mutableStateOf("") }
-    var isAiDailyWavesExpanded by remember { mutableStateOf(false) }
     var showAllGenres by remember { mutableStateOf(false) }
     var selectedGenreFamilyId by remember { mutableStateOf<String?>(null) }
-    val focusManager = LocalFocusManager.current
 
     val selectedByCategory = remember { mutableStateMapOf<String, WaveThemeOption>() }
     LaunchedEffect(Unit) {
         if (state.personalWaveStations.isEmpty() && state.canLoadCatalog) {
             actions.onLoadCatalog(false)
-        }
-    }
-    LaunchedEffect(state.isAiWaveReady, state.isAiDailyWavesEnabled) {
-        if (state.isAiWaveReady && state.isAiDailyWavesEnabled && state.aiDailyWaves.isEmpty()) {
-            actions.onLoadAiDailyWaves(false)
         }
     }
     LaunchedEffect(state.currentWaveSeeds, categories) {
@@ -261,17 +237,6 @@ internal fun WaveThemesDialog(
     }
 
     val hasYandexCatalogSearch = categories.isNotEmpty() || personalStations.isNotEmpty() || artistWaves.isNotEmpty() || isSearching
-    val voiceInput = rememberAiVoiceInput(
-        hasCloudStt = state.hasAiCloudStt,
-        transcribeWav = actions.onTranscribeVoicePrompt,
-        onResult = { recognized ->
-            val clean = recognized.trim()
-            if (clean.isNotEmpty()) {
-                aiPrompt = if (aiPrompt.isBlank()) clean else "${aiPrompt.trimEnd()} $clean"
-            }
-        },
-        onRecordingStateChanged = actions.onVoiceRecordingChanged,
-    )
 
     BackHandler(onBack = onDismiss)
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -354,75 +319,9 @@ internal fun WaveThemesDialog(
                                         ActiveWaveBanner(
                                             title = activeWaveName,
                                             source = state.activeWaveSource,
-                                            isFallback = state.isWaveFallback,
                                             isLoading = state.isWaveLoading,
                                             compact = compact,
                                         )
-                                    }
-                                }
-                                if (state.isAiWaveReady) {
-                                    item(key = "ai_prompt") {
-                                        AiWavePromptBox(
-                                            prompt = aiPrompt,
-                                            onPromptChange = { aiPrompt = it },
-                                            isPlanning = state.isAiPlanningWave,
-                                            requestFocusOnMount = state.initialFocusAiPrompt,
-                                            voiceInput = voiceInput,
-                                            onSubmit = { text ->
-                                                actions.onStartAiPromptWave(text)
-                                                onDismiss()
-                                            },
-                                        )
-                                    }
-                                }
-                                if (state.isAiWaveReady && state.isAiDailyWavesEnabled) {
-                                    item(key = "ai_daily_header") {
-                                        AiDailyWaveHeader(
-                                            expanded = isAiDailyWavesExpanded,
-                                            count = state.aiDailyWaves.size,
-                                            isLoading = state.isAiDailyWavesLoading,
-                                            onToggleExpanded = {
-                                                focusManager.clearFocus()
-                                                isAiDailyWavesExpanded = !isAiDailyWavesExpanded
-                                            },
-                                            onRefresh = { actions.onLoadAiDailyWaves(true) },
-                                        )
-                                    }
-                                    if (isAiDailyWavesExpanded) {
-                                        if (state.aiDailyWaves.isNotEmpty()) {
-                                            items(state.aiDailyWaves, key = { "ai_daily_${it.id}_${it.title}" }) { card ->
-                                                val isCardActive = state.isWaveMode &&
-                                                    state.activeWaveSource == WaveEngineSource.OUR_AI &&
-                                                    state.currentWaveTitle == card.title
-                                                AiDailyWaveRow(
-                                                    card = card,
-                                                    isActive = isCardActive,
-                                                    compact = compact,
-                                                    onSelect = {
-                                                        actions.onStartAiDailyWave(card)
-                                                        onDismiss()
-                                                    },
-                                                )
-                                            }
-                                        } else if (state.isAiDailyWavesLoading) {
-                                            item(key = "ai_daily_loading") {
-                                                Text(
-                                                    text = "Подбираю ИИ-волны дня…",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                                                )
-                                            }
-                                        } else if (!state.aiDailyWavesError.isNullOrBlank()) {
-                                            item(key = "ai_daily_err") {
-                                                Text(
-                                                    text = state.aiDailyWavesError,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -454,7 +353,6 @@ internal fun WaveThemesDialog(
                                             title = option.title,
                                             subtitle = option.subtitle,
                                             source = if (isSelected) state.activeWaveSource else resolveDisplayWaveSource(option.seeds),
-                                            isFallback = isSelected && state.isWaveFallback,
                                             compact = compact,
                                             theme = preset,
                                             isWaveMode = state.isWaveMode,
@@ -503,7 +401,6 @@ internal fun WaveThemesDialog(
                                             title = visibleCurrentTrack.title,
                                             subtitle = visibleCurrentTrack.subtitle,
                                             source = if (isSelected) state.activeWaveSource else resolveDisplayWaveSource(visibleCurrentTrack.seeds),
-                                            isFallback = isSelected && state.isWaveFallback,
                                             compact = compact,
                                             theme = trackTheme,
                                             isWaveMode = state.isWaveMode,
@@ -526,7 +423,6 @@ internal fun WaveThemesDialog(
                                             title = display.compactTitle,
                                             subtitle = display.fullTitle.takeIf { display.tags.size > 1 },
                                             source = if (isSelected) state.activeWaveSource else resolveDisplayWaveSource(theme.seeds),
-                                            isFallback = isSelected && state.isWaveFallback,
                                             compact = compact,
                                             theme = theme,
                                             isWaveMode = state.isWaveMode,
@@ -1182,7 +1078,6 @@ private fun WaveQuickActionChip(
 private fun ActiveWaveBanner(
     title: String,
     source: WaveEngineSource,
-    isFallback: Boolean = false,
     isLoading: Boolean,
     compact: Boolean,
 ) {
@@ -1227,7 +1122,7 @@ private fun ActiveWaveBanner(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            WaveSourcePill(source = source, emphasized = true, compact = compact, isFallback = isFallback)
+            WaveSourcePill(source = source, emphasized = true, compact = compact)
         }
     }
 }
@@ -1237,7 +1132,6 @@ private fun WaveThemeItem(
     title: String,
     subtitle: String? = null,
     source: WaveEngineSource? = null,
-    isFallback: Boolean = false,
     compact: Boolean = false,
     theme: ThematicWavePreset?,
     isWaveMode: Boolean,
@@ -1289,7 +1183,7 @@ private fun WaveThemeItem(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (source != null) {
-                        WaveSourcePill(source = source, emphasized = selected, compact = compact, isFallback = isFallback)
+                        WaveSourcePill(source = source, emphasized = selected, compact = compact)
                     }
                 }
                 if (subtitle != null) {

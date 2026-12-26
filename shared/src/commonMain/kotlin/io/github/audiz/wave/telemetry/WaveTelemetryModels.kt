@@ -160,9 +160,6 @@ internal object WaveTelemetrySchema {
 
     private val EXCLUDED_SOURCES: Set<String> = setOf(
         WaveEngineSource.YANDEX.name,
-        WaveEngineSource.OUR_DEEZER.name,
-        WaveEngineSource.OUR_SOUNDCLOUD.name,
-        WaveEngineSource.OUR_AI.name,
     )
 
     private val ALLOWED_SOURCES: Set<String> = WaveEngineSource.entries

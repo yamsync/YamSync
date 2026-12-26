@@ -68,7 +68,6 @@ internal class Vector32dScoringContext private constructor(
         val softRamp = rampAbove(maxSoftSim, ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD)
         val anchorWeight = when {
             mode == OurWaveMode.TRACK -> 2.60f
-            mode == OurWaveMode.AI_PROMPT -> 2.10f
             phase == WaveMoodPhase.LOCKED -> if (isOffline) 2.50f else 2.15f
             else -> if (isOffline) 0.85f else 0.65f
         }

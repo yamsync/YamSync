@@ -474,72 +474,6 @@ class WaveManagerTest {
     }
 
     @Test
-    fun testOnTrackIdResolvedBindsRealIdForHighlightingAndMatching() {
-        val manager = WaveManager(
-            scope = CoroutineScope(Dispatchers.Unconfined),
-            repository = MusicRepository(),
-            getAccessToken = { "" },
-        )
-        val deezerTrack = FullTrackInfo(id = "dz:987654", title = "Fade to Grey")
-        manager.installInitialTracks(listOf(deezerTrack))
-        manager.playWaveTrack(0)
-
-        manager.onTrackIdResolved("dz:987654", "12345678")
-
-        val updated = manager.waveTracks.first()
-        assertEquals("dz:987654", updated.id)
-        assertEquals("12345678", updated.realId)
-        assertTrue(io.github.audiz.player.PlaybackQueueManager.isSameTrack(updated, "12345678"))
-        assertTrue(io.github.audiz.player.PlaybackQueueManager.isSameTrack(manager.currentWaveTrack!!, "12345678"))
-    }
-
-    @Test
-    fun testPreservesLiveYouTubeTailOnTransientFallbackRebuild() {
-        val manager = WaveManager(
-            scope = CoroutineScope(Dispatchers.Unconfined),
-            repository = MusicRepository(),
-            getAccessToken = { "" },
-        )
-
-        assertTrue(
-            manager.shouldPreserveLiveYouTubeTailOnFallback(
-                newBatchIsFallback = true,
-                currentlyOnFallback = false,
-                currentSource = io.github.audiz.wave.WaveEngineSource.OUR_YOUTUBE,
-                effectiveSkipStreak = 0,
-                remainingYouTubeTracks = 5,
-            )
-        )
-        assertFalse(
-            manager.shouldPreserveLiveYouTubeTailOnFallback(
-                newBatchIsFallback = true,
-                currentlyOnFallback = false,
-                currentSource = io.github.audiz.wave.WaveEngineSource.OUR_YOUTUBE,
-                effectiveSkipStreak = 3,
-                remainingYouTubeTracks = 5,
-            )
-        )
-        assertFalse(
-            manager.shouldPreserveLiveYouTubeTailOnFallback(
-                newBatchIsFallback = true,
-                currentlyOnFallback = false,
-                currentSource = io.github.audiz.wave.WaveEngineSource.OUR_YOUTUBE,
-                effectiveSkipStreak = 0,
-                remainingYouTubeTracks = 1,
-            )
-        )
-        assertFalse(
-            manager.shouldPreserveLiveYouTubeTailOnFallback(
-                newBatchIsFallback = false,
-                currentlyOnFallback = true,
-                currentSource = io.github.audiz.wave.WaveEngineSource.OUR_DEEZER,
-                effectiveSkipStreak = 0,
-                remainingYouTubeTracks = 0,
-            )
-        )
-    }
-
-    @Test
     fun ourWaveReinforcesPositiveVibeAtMostOncePerTrackInSession() {
         val positiveCalls = mutableListOf<Pair<String, Boolean>>()
         val manager = WaveManager(
@@ -608,7 +542,7 @@ class WaveManagerTest {
         )
         val diverseTail = (1..10).map { i ->
             FullTrackInfo(
-                id = "dz:$i",
+                id = "yt:prev$i",
                 title = "Song $i",
                 artists = listOf(FullArtistInfo(i.toLong(), "Artist $i")),
             )
@@ -633,7 +567,7 @@ class WaveManagerTest {
     }
 
     @Test
-    fun testOurWaveWithFallbacksDisabledDoesNotFallbackToDeezerSoundCloudOrOffline() {
+    fun testOurWaveOnlineDoesNotFallbackToOfflineWhenYouTubeUnavailable() {
         kotlinx.coroutines.runBlocking {
             val scope = CoroutineScope(Dispatchers.Unconfined)
             val likesStore = io.github.audiz.likes.LikedTracksStore(
@@ -666,15 +600,12 @@ class WaveManagerTest {
                     shouldSkipTrack = { false },
                     isRecentRepeat = { false },
                     checkYouTubeAvailable = { false },
-                    isFallbackSourcesEnabled = { false },
-                    isSoundCloudWaveEnabled = { true },
                 )
 
                 val result = engine.generateBatchWithMeta(seeds = listOf(io.github.audiz.wave.OurWaveSeeds.PERSONAL))
                 assertTrue(result.tracks.isEmpty())
-                assertFalse(result.isFallback)
                 assertEquals(io.github.audiz.wave.WaveEngineSource.OUR_YOUTUBE, result.effectiveSource)
-                assertNotNull(result.fallbackReason)
+                assertNotNull(result.failureReason)
             } finally {
                 likesStore.close()
                 history.close()

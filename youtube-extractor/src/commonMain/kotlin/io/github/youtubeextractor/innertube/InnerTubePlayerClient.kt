@@ -11,7 +11,6 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
-import io.ktor.util.date.getTimeMillis
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -31,7 +30,6 @@ internal class InnerTubePlayerClient(
     private val getHttpClient: () -> HttpClient,
     private val language: String,
     private val country: String,
-    private val nowMs: () -> Long = ::getTimeMillis,
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -40,7 +38,6 @@ internal class InnerTubePlayerClient(
         profile: YouTubeClientProfile,
         resolvedConfig: ResolvedClientConfig,
         poToken: PoToken?,
-        cookieSession: YouTubeCookieSession? = null,
     ): PlayerApiResponse {
         val effectiveVisitorData = poToken?.contentBinding?.takeIf { it.isNotBlank() }
             ?: resolvedConfig.visitorData
@@ -95,18 +92,6 @@ internal class InnerTubePlayerClient(
             header("X-YouTube-Client-Version", profile.clientVersion)
             effectiveVisitorData?.takeIf { it.isNotBlank() }?.let {
                 header("X-Goog-Visitor-Id", it)
-            }
-            if (profile.supportsCookies && cookieSession != null) {
-                header(HttpHeaders.Cookie, cookieSession.cookieHeader)
-                header("X-Origin", origin)
-                header("X-Goog-AuthUser", "0")
-                YouTubeCookieAuth.buildAuthorizationHeader(
-                    session = cookieSession,
-                    origin = origin,
-                    epochSeconds = nowMs() / 1000L,
-                )?.let { auth ->
-                    header(HttpHeaders.Authorization, auth)
-                }
             }
             setBody(payload.toString())
         }

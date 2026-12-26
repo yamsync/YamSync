@@ -20,12 +20,10 @@ data class ProxySettings(
     val type: ProxyType = ProxyType.HTTP,
     val host: String = "",
     val port: Int = DEFAULT_HTTP_PORT,
-    val youtubeApiPort: Int = 0,
     val username: String = "",
     val password: String = "",
     val scope: ProxyScope = ProxyScope.EXTERNAL_ONLY,
     val poTokenProviderUrl: String = "",
-    val youtubeCookies: String = "",
 ) {
     val isConfigured: Boolean
         get() = enabled && host.isNotBlank() && port in 1..65535
@@ -37,17 +35,9 @@ data class ProxySettings(
     fun normalized(): ProxySettings = copy(
         host = host.trim(),
         port = port.coerceIn(1, 65535),
-        youtubeApiPort = if (youtubeApiPort in 1..65535) youtubeApiPort else 0,
         username = username.trim(),
         poTokenProviderUrl = poTokenProviderUrl.trim().trimEnd('/'),
-        youtubeCookies = youtubeCookies.trim(),
     )
-
-    val hasSeparateYouTubeApiPort: Boolean
-        get() = isConfigured && youtubeApiPort in 1..65535 && youtubeApiPort != port
-
-    fun forYouTubeApi(): ProxySettings =
-        if (hasSeparateYouTubeApiPort) copy(port = youtubeApiPort) else this
 
     fun toProxyUrl(): String? {
         if (!isConfigured) return null

@@ -117,10 +117,8 @@ internal data class HomeHubUiState(
     val currentWaveTrack: FullTrackInfo?,
     val currentWaveSeeds: List<String>,
     val activeWaveSource: WaveEngineSource = WaveEngineSource.YANDEX,
-    val isWaveFallback: Boolean = false,
     val currentWaveDisplay: WaveDisplayInfo?,
     val currentWaveTitle: String?,
-    val isAiWaveReady: Boolean = false,
     val dailyTasteScenes: List<TasteSceneWave> = emptyList(),
     val yamSyncConnectionState: YamSyncConnectionState,
     val customMediaSources: List<CustomMediaSource>,
@@ -158,7 +156,6 @@ internal fun HomeHub(
     onOpenDevices: () -> Unit,
     onOpenCollections: () -> Unit,
     onOpenWaveThemes: () -> Unit,
-    onOpenAiWave: () -> Unit = onOpenWaveThemes,
     onAddToPlaylist: ((FullTrackInfo) -> Unit)? = null,
     hasHeroCover: Boolean = false,
     onQuickAccessTopInRoot: (Float?) -> Unit = {},
@@ -233,7 +230,6 @@ internal fun HomeHub(
                                     state = state,
                                     hasHeroCover = hasHeroCover,
                                     onOpenThemes = onOpenWaveThemes,
-                                    onOpenAiWave = onOpenAiWave,
                                     onStartTasteSceneWave = actions.onStartTasteSceneWave,
                                     modifier = positionModifier,
                                 )
@@ -381,7 +377,6 @@ private fun HomeWaveSection(
     state: HomeHubUiState,
     hasHeroCover: Boolean,
     onOpenThemes: () -> Unit,
-    onOpenAiWave: () -> Unit,
     onStartTasteSceneWave: (TasteSceneWave) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -472,39 +467,7 @@ private fun HomeWaveSection(
                         WaveSourcePill(
                             source = state.activeWaveSource,
                             emphasized = state.isWaveMode || state.isWaveLoading,
-                            isFallback = state.isWaveMode && state.isWaveFallback,
                         )
-                    }
-                    if (state.isAiWaveReady) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = accent.copy(alpha = if (hasHeroCover) 0.22f else 0.14f),
-                            border = BorderStroke(0.75.dp, accent.copy(alpha = 0.45f)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Button, onClick = onOpenAiWave)
-                                .pointerHoverIcon(PointerIcon.Hand),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.AutoAwesome,
-                                    contentDescription = "ИИ-волна по запросу",
-                                    tint = accent,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                                Text(
-                                    text = "ИИ",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = accent,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
                     }
                 }
 
