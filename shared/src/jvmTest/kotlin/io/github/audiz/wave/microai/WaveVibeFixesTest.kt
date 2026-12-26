@@ -1531,4 +1531,86 @@ class WaveVibeFixesTest {
         assertFalse("18833655" in pickedIds, "Live at Forest National must be excluded: $pickedIds")
         assertTrue("17193879" in pickedIds || "308973" in pickedIds, "Studio Roxette tracks must be kept: $pickedIds")
     }
+
+    @Test
+    fun `spoken word commentary and narration tracks are filtered while ordinary story songs pass`() {
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("sp1", "Enigma", "La Historia De 'The Omega Point'")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("sp2", "Enigma", "The Story of 'Sadeness'")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("sp3", "Enigma", "L'Histoire De 'Amen'")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("sp4", "Band", "Album Audio Commentary")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("sp5", "Band", "Track by Track")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("sp6", "Band", "Spoken Word")))
+
+        assertFalse(OurWaveRanker.isLowQualityUpload(makeTrack("ok1", "One Direction", "Story of My Life")))
+        assertFalse(OurWaveRanker.isLowQualityUpload(makeTrack("ok2", "Taylor Swift", "Love Story")))
+        assertFalse(OurWaveRanker.isLowQualityUpload(makeTrack("ok3", "Enigma", "The Omega Point")))
+    }
+
+    @Test
+    fun `remote server batch enrichment fills covers r128 albums and drops region-locked tracks`() = runBlocking {
+        val rawFromServer = listOf(
+            FullTrackInfo(id = "40637798", title = "On the Run", artists = listOf(FullArtistInfo(0L, "Timecop1983")), durationMs = 240_000L, available = true),
+            FullTrackInfo(id = "999001", realId = "yt:backup123", title = "Locked Track", artists = listOf(FullArtistInfo(0L, "Artist")), durationMs = 200_000L, available = true),
+            FullTrackInfo(id = "141871522", title = "It Must Have Been in Love", artists = listOf(FullArtistInfo(0L, "Roxette")), durationMs = 433_000L, available = true),
+        )
+        val fakeGateway = object : ArtistCatalogGateway {
+            override suspend fun fetchYandexArtistTrackIds(ymArtistId: Long): List<String> = emptyList()
+            override suspend fun fetchYandexTracksDetails(trackIds: List<String>): List<FullTrackInfo> = listOf(
+                FullTrackInfo(
+                    id = "40637798",
+                    title = "On the Run",
+                    artists = listOf(FullArtistInfo(1L, "Timecop1983")),
+                    albums = listOf(FullAlbumInfo(10L, "Night Drive", year = 2018, genre = "synthwave")),
+                    coverUri = "avatars.yandex.net/get-music-content/1/cover/%%",
+                    durationMs = 241_000L,
+                    available = true,
+                ),
+                FullTrackInfo(
+                    id = "999001",
+                    title = "Locked Track",
+                    artists = listOf(FullArtistInfo(2L, "Artist")),
+                    available = false,
+                ),
+                FullTrackInfo(
+                    id = "141871522",
+                    title = "It Must Have Been in Love",
+                    artists = listOf(FullArtistInfo(89578L, "Roxette")),
+                    albums = listOf(FullAlbumInfo(37798261L, "Zurich 1991", year = 2025, genre = "rock")),
+                    available = true,
+                ),
+            )
+            override suspend fun searchYouTubeArtistTracks(artistName: String, limit: Int): List<FullTrackInfo> = emptyList()
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val deadStore = DeadTrackIdsStore(scope = scope, getMusicStoragePath = { "" }, readStorage = { null }, writeStorage = { _, _ -> true })
+            val likesStore = io.github.audiz.likes.LikedTracksStore(scope = scope, getMusicStoragePath = { "" }, readStorage = { null }, writeStorage = { _, _ -> true })
+            val history = io.github.audiz.player.RecentPlaybackHistory(scope = scope, read = { null }, write = {})
+            val engine = io.github.audiz.wave.OurWaveEngine(
+                repository = io.github.audiz.api.MusicRepository(),
+                likedTracksStore = likesStore,
+                recentPlaybackHistory = history,
+                getDownloadedTracks = { emptyList() },
+                isTrackDisliked = { false },
+                shouldSkipTrack = { false },
+                isRecentRepeat = { false },
+                deadTrackIdsStore = deadStore,
+                catalogGateway = fakeGateway,
+            )
+
+            val enrichedYmOnly = engine.enrichRemoteServerTracks(rawFromServer, allowYandex = true, allowYouTube = false)
+            assertEquals(listOf("40637798", "141871522"), enrichedYmOnly.map { it.id })
+            assertEquals("avatars.yandex.net/get-music-content/1/cover/%%", enrichedYmOnly.first().coverUri)
+            assertEquals("Night Drive", enrichedYmOnly.first().albums.first().title)
+            assertTrue(deadStore.isDead("999001"), "Region-locked Yandex track must be marked dead")
+            // Enriched album title enables bootleg concert detection that server metadata alone lacked.
+            assertTrue(OurWaveRanker.isLivePerformanceTrack(enrichedYmOnly[1]))
+
+            // When YouTube is allowed, region-locked Yandex track falls back to its yt: backup.
+            val enrichedWithYt = engine.enrichRemoteServerTracks(rawFromServer, allowYandex = true, allowYouTube = true)
+            assertTrue("yt:backup123" in enrichedWithYt.map { it.id })
+        } finally {
+            scope.cancel()
+        }
+    }
 }

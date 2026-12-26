@@ -1882,7 +1882,7 @@ class WaveManager(
             seekForward = interactionForRemote?.seekForwardCount ?: 0,
             liked = false,
             notInMood = true,
-            phase = snapBefore.phase.name,
+            phase = ourWaveSessionMood.phase.name,
         )
         if (!isStillCurrent) {
             val start = (waveCurrentIndex + 1).coerceAtMost(waveTracks.size)
@@ -2242,7 +2242,7 @@ class WaveManager(
                 seekBack = seekBackCount,
                 seekForward = seekForwardCount,
                 liked = likedFlag,
-                phase = (startSnap?.phaseAtStart ?: phaseBefore).name,
+                phase = ourWaveSessionMood.phase.name,
             )
             val sbArm = startSnap?.switchbackArm ?: batchMetaByTrackId[normalizeCanonicalTrackId(track.id)]?.switchbackArm
             switchbackController?.onEvaluatedOutcome(sbArm)

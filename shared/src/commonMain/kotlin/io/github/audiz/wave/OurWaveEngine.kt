@@ -1733,7 +1733,7 @@ internal object OurWaveRanker {
     }
 
     private val LOW_QUALITY_TITLE_REGEX = Regex(
-        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|sound[- ]?a[- ]?like|remix\s+this\s+short|youtube\s+shorts?)\b|\{[^}]*(?:slow|reverb)[^}]*\}|\bslowed\s*(?:\+|&|and)\s*reverb\b|\b(?:128|192|256|320)kbit|\b(?:10|174|285|396|417|432|528|639|741|852|963)\s*hz\b|\b(?:binaural|brainwave|solfeggio|white\s+noise|brown\s+noise|pink\s+noise|rain\s+sounds?|sleep\s+sounds?|meditation\s+music|asmr|audiobook)\b|\b(?:asot|abgt|fyh|fsoe|tatw|gdjb)\s*\d+\b|[\(\[]\s*(?:lyrics?|outro|intro|interlude|skit|beats\s+intro|service\s+for\s+dreamers|classic\s+selection|mix\s+cut|mixed)\s*[\)\]]|[\(\[][^\)\]]*\bdub(?:\s+mix)?\s*[\)\]]|^\s*intro(?:\s*\d+)?\s*$|(?:-\s*|\[\s*|\(\s*)(?:official\s+)?(?:music|lyric)s?\s+video\b|\blyrics?\s+video\b|\b(?:outro|interlude|skit)\s*$|\|\s*(?:female\s+|male\s+|acoustic\s+)?cover\b|#(?:shorts?|findamelody)\b""",
+        """\b(?:over\s*slowed|slowed|sped\s*up|speed\s*up|nightcore|8d\s*audio|16d\s*audio|bootleg|mashup|mash\s*up|free\s*download|1\s*hour|10\s*hours?|karaoke|sound[- ]?a[- ]?like|remix\s+this\s+short|youtube\s+shorts?|audio\s+commentary|track[- ]by[- ]track|spoken\s+word|q\s*&\s*a\s+session)\b|(?:the\s+story\s+of|la\s+historia\s+de|l'histoire\s+de)\s+['"«]|\{[^}]*(?:slow|reverb)[^}]*\}|\bslowed\s*(?:\+|&|and)\s*reverb\b|\b(?:128|192|256|320)kbit|\b(?:10|174|285|396|417|432|528|639|741|852|963)\s*hz\b|\b(?:binaural|brainwave|solfeggio|white\s+noise|brown\s+noise|pink\s+noise|rain\s+sounds?|sleep\s+sounds?|meditation\s+music|asmr|audiobook)\b|\b(?:asot|abgt|fyh|fsoe|tatw|gdjb)\s*\d+\b|[\(\[]\s*(?:lyrics?|outro|intro|interlude|skit|beats\s+intro|service\s+for\s+dreamers|classic\s+selection|mix\s+cut|mixed)\s*[\)\]]|[\(\[][^\)\]]*\bdub(?:\s+mix)?\s*[\)\]]|^\s*intro(?:\s*\d+)?\s*$|(?:-\s*|\[\s*|\(\s*)(?:official\s+)?(?:music|lyric)s?\s+video\b|\blyrics?\s+video\b|\b(?:outro|interlude|skit)\s*$|\|\s*(?:female\s+|male\s+|acoustic\s+)?cover\b|#(?:shorts?|findamelody)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val LOW_QUALITY_ARTIST_REGEX = Regex(
@@ -4116,7 +4116,7 @@ class OurWaveEngine internal constructor(
             aiPolicy = RemoteWaveCoordinator.aiPolicyFor(aiFilterMode),
             allowedAiArtistIds = allowedAiIds,
             temperature = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 0.45f else 0.30f,
-            limit = batchSize.coerceIn(1, RecSysWaveClient.MAX_NEXT_LIMIT),
+            limit = (batchSize + REMOTE_ENRICH_HEADROOM).coerceIn(1, RecSysWaveClient.MAX_NEXT_LIMIT),
             events = coordinator.exportSessionEvents(now),
             userSkipRate = aggTaste.userSkipRate,
             tasteArtists = tasteArtists,
@@ -4140,7 +4140,11 @@ class OurWaveEngine internal constructor(
             onUpdateAvailable = { triggerAssetUpdate = true },
         ) ?: return null
 
-        val rawTracks = responsePair.first
+        val rawTracks = enrichRemoteServerTracks(
+            rawTracks = responsePair.first,
+            allowYandex = allowYm,
+            allowYouTube = youtubeAvailable,
+        )
         val filteredBase = filterCandidates(
             candidates = rawTracks,
             excludedNormalizedIds = excludedNormalized,
@@ -4334,10 +4338,82 @@ class OurWaveEngine internal constructor(
             .toList()
     }
 
+    internal suspend fun enrichRemoteServerTracks(
+        rawTracks: List<FullTrackInfo>,
+        allowYandex: Boolean,
+        allowYouTube: Boolean,
+    ): List<FullTrackInfo> {
+        if (rawTracks.isEmpty() || !allowYandex) return rawTracks
+        val ymIds = ArrayList<String>(rawTracks.size)
+        for (track in rawTracks) {
+            val ymId = RemoteWaveCoordinator.parseYandexTrackId(track.id) ?: continue
+            ymIds.add(ymId.toString())
+        }
+        if (ymIds.isEmpty()) return rawTracks
+
+        val details = try {
+            withContext(DispatcherIO) {
+                catalogGateway.fetchYandexTracksDetails(ymIds.distinct())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLogger.w(TAG, "Не удалось обогатить метаданные пачки (${ymIds.size} шт): ${e.message}")
+            return rawTracks
+        }
+        if (details.isEmpty()) return rawTracks
+
+        val detailsByNumericId = HashMap<String, FullTrackInfo>(details.size * 2)
+        for (item in details) {
+            val num = item.id.substringBefore(':').trim()
+            if (num.isNotEmpty()) detailsByNumericId[num] = item
+        }
+
+        val enriched = ArrayList<FullTrackInfo>(rawTracks.size)
+        for (raw in rawTracks) {
+            val ymId = RemoteWaveCoordinator.parseYandexTrackId(raw.id)?.toString()
+            if (ymId == null) {
+                enriched.add(raw)
+                continue
+            }
+            val detail = detailsByNumericId[ymId]
+            if (detail != null && detail.available) {
+                val backup = raw.realId?.takeIf { allowYouTube && it.startsWith("yt:") }
+                val mergedAlbums = if (detail.albums.isNotEmpty()) {
+                    val primary = detail.albums.first()
+                    val fallbackAlb = raw.albums.firstOrNull()
+                    val mergedPrimary = primary.copy(
+                        year = primary.year ?: fallbackAlb?.year,
+                        genre = primary.genre?.takeIf { it.isNotBlank() } ?: fallbackAlb?.genre,
+                    )
+                    listOf(mergedPrimary) + detail.albums.drop(1)
+                } else {
+                    raw.albums
+                }
+                enriched.add(
+                    detail.copy(
+                        realId = backup ?: detail.realId,
+                        albums = mergedAlbums,
+                        durationMs = detail.durationMs.takeIf { it > 0L } ?: raw.durationMs,
+                    )
+                )
+            } else {
+                // Region-locked or removed on Yandex: mark dead and fall back to YouTube backup if enabled.
+                deadTrackIdsStore?.markDead(ymId, reason = "region_unavailable")
+                val ytBackup = raw.realId?.takeIf { allowYouTube && it.startsWith("yt:") }
+                if (ytBackup != null) {
+                    enriched.add(raw.copy(id = ytBackup, realId = null))
+                }
+            }
+        }
+        return enriched
+    }
+
     private fun newBatchId(now: Long): String = "b_${now}_${generateRandomSessionToken().take(6)}"
 
     companion object {
         private const val TAG = "OurWaveEngine"
+        private const val REMOTE_ENRICH_HEADROOM = 8
         private const val DEFAULT_EXPLORATION_EPSILON = 0.05f
         private const val DEEZER_ORIGIN_PREFIX = "dz_artist:"
         private const val SOUNDCLOUD_ORIGIN_PREFIX = "sc_seed:"
