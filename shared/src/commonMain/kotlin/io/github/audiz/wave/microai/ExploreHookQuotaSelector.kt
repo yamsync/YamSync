@@ -82,6 +82,7 @@ internal object ExploreHookQuotaSelector {
                 if (artistKey.isNotEmpty() && artistKey in cooledArtists) continue
                 if (MicroAiTextClassifier.isWinterHolidayTrack(track)) continue
                 if (OurWaveRanker.isShortNonMusicClip(track) || OurWaveRanker.isLowQualityUpload(track)) continue
+                if (source != WaveHookSource.LIKE && OurWaveRanker.isLivePerformanceTrack(track)) continue
                 if (isBlocked(track)) continue
                 val fam = familyResolver(track)
                 if (fam > 0 && fam in cooledFamilies) continue

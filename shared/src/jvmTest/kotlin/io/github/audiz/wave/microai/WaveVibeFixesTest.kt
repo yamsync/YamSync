@@ -50,13 +50,14 @@ class WaveVibeFixesTest {
         year: Int? = null,
         extraArtists: List<String> = emptyList(),
         version: String? = null,
+        albumTitle: String? = null,
     ): FullTrackInfo = FullTrackInfo(
         id = id,
         title = title,
         version = version,
         artists = (listOf(artist) + extraArtists).map { FullArtistInfo(id = 0L, name = it) },
-        albums = if (genre != null || year != null) {
-            listOf(FullAlbumInfo(id = 1L, title = "Album", genre = genre, year = year))
+        albums = if (genre != null || year != null || albumTitle != null) {
+            listOf(FullAlbumInfo(id = 1L, title = albumTitle ?: "Album", genre = genre, year = year))
         } else {
             emptyList()
         },
@@ -1432,5 +1433,102 @@ class WaveVibeFixesTest {
             assertTrue(slot >= 0, "Artist '$name' must exist in bundled catalog")
             assertEquals(expectedFamily, map.familyId(slot), "Unexpected familyId for '$name'")
         }
+    }
+
+    @Test
+    fun `live performance filter blocks concert and bootleg live recordings while keeping studio releases`() {
+        val mustBlock = listOf(
+            makeTrack("b1", "Roxette", "It Must Have Been in Love", genre = "rock", year = 2025, albumTitle = "Zurich 1991"),
+            makeTrack("b2", "Paramore", "Stop This Song (Lovesick Melody)", genre = "rock", year = 2026, albumTitle = "Norway 2008"),
+            makeTrack("b3", "Duran Duran", "Come Undone", genre = "pop", year = 2025, albumTitle = "Pretoria 1993"),
+            makeTrack("b4", "Men At Work", "Down Under", genre = "pop", year = 2025, albumTitle = "San Diego 1982"),
+            makeTrack("b5", "Roxette", "Crash! Boom! Bang! / Anyone", genre = "pop", year = 2011, version = "Live at Forest National, Brussels, October 22, 2001", albumTitle = "Way Out"),
+            makeTrack("b6", "Gregorian", "One of Us", genre = "newage", year = 2025, version = "25th Anniversary Tour Version [Live]", albumTitle = "25 Live (The Best of 25 Years)"),
+            makeTrack("b7", "Gregorian", "Ave Maria", genre = "newage", year = 2010, albumTitle = "Christmas Chants:Live In Berlin"),
+            makeTrack("b8", "Schiller", "Ein schöner Tag", genre = "electronic", year = 2014, version = "Live", albumTitle = "Symphonia"),
+            makeTrack("b9", "Sia", "Unstoppable (Live)"),
+            makeTrack("b10", "Eagles", "Hotel California (Live 1976)"),
+            makeTrack("b11", "New Constellations", "Hot Blooded | Audiotree Live"),
+            makeTrack("b12", "Кино", "Группа крови (Концерт в Москве)"),
+            makeTrack("b13", "Gregorian", "Voyage Voyage - Live in Prague"),
+        )
+        for (track in mustBlock) {
+            assertTrue(
+                OurWaveRanker.isLivePerformanceTrack(track),
+                "Live/concert recording should be filtered: ${track.artists.first().name} - ${track.title} (ver=${track.version}, alb=${track.albums.firstOrNull()?.title})",
+            )
+        }
+
+        val mustAllow = listOf(
+            makeTrack("ok1", "Roxette", "It Must Have Been Love", genre = "pop", year = 2015, albumTitle = "It Must Have Been Love"),
+            makeTrack("ok2", "Roxette", "She Doesn't Live Here Anymore", genre = "pop", year = 2025, albumTitle = "Don't Bore Us - Get to the Chorus!"),
+            makeTrack("ok3", "Kamelot", "The Great Pandemonium", genre = "metal", year = 2011, albumTitle = "Poetry for the Poisoned & Live from Wacken"),
+            makeTrack("ok4", "Cutting Crew", "(I Just) Died In Your Arms", genre = "pop", year = 1987, albumTitle = "Broadcast"),
+            makeTrack("ok5", "Gregorian", "Wonderful Life", genre = "newage", year = 2016, albumTitle = "Masters of Chant X: The Final Chapter (Tour Edition)"),
+            makeTrack("ok6", "Long Distance Calling", "Hazard", genre = "rock", year = 2020, albumTitle = "How Do We Want To Live?"),
+            makeTrack("ok7", "Oasis", "Live Forever", genre = "rock", year = 1994, albumTitle = "Definitely Maybe"),
+            makeTrack("ok8", "Queen", "Who Wants to Live Forever", genre = "rock", year = 1986, albumTitle = "A Kind Of Magic (Deluxe Edition)"),
+            makeTrack("ok9", "The Cardigans", "Live And Learn"),
+            makeTrack("ok10", "To/Die/For", "Live In You", albumTitle = "All Eternity"),
+            makeTrack("ok11", "Bee Gees", "Stayin' Alive", albumTitle = "The Ultimate Bee Gees"),
+            makeTrack("ok12", "Safri Duo", "Played-A-Live"),
+            makeTrack("ok13", "Hans Zimmer", "Themyscira", genre = "soundtrack", year = 2020, albumTitle = "Wonder Woman 1984"),
+            makeTrack("ok14", "Vivaldi", "Violin Concerto No. 2 in G Minor"),
+            makeTrack("ok15", "П. И. Чайковский", "Концерт для фортепиано с оркестром № 1"),
+            makeTrack("ok16", "Gregorian", "Moment of Peace", genre = "newage", year = 2019, albumTitle = "20/2020"),
+            makeTrack("ok17", "Roxette", "Roxette - She Doesn't Live Here Anymore"),
+        )
+        for (track in mustAllow) {
+            assertFalse(
+                OurWaveRanker.isLivePerformanceTrack(track),
+                "Studio/classical track must NOT be filtered as live: ${track.artists.first().name} - ${track.title} (alb=${track.albums.firstOrNull()?.title})",
+            )
+        }
+    }
+
+    @Test
+    fun `vector catalog collector drops concert and bootleg live recordings in favor of studio tracks`() = runBlocking {
+        val map = loadBundledMap()
+        val gateway = object : ArtistCatalogGateway {
+            override suspend fun fetchYandexArtistTrackIds(ymArtistId: Long): List<String> =
+                listOf("141871522", "18833655", "17193879", "308973")
+            override suspend fun fetchYandexTracksDetails(trackIds: List<String>): List<FullTrackInfo> = listOf(
+                makeTrack("141871522", "Roxette", "It Must Have Been in Love", genre = "rock", year = 2025, albumTitle = "Zurich 1991"),
+                makeTrack("18833655", "Roxette", "Crash! Boom! Bang! / Anyone", genre = "pop", year = 2011, version = "Live at Forest National, Brussels, October 22, 2001", albumTitle = "Way Out"),
+                makeTrack("17193879", "Roxette", "It Must Have Been Love", genre = "pop", year = 2014, albumTitle = "The Best Love...Ever!"),
+                makeTrack("308973", "Roxette", "The Look", genre = "pop", year = 2006, albumTitle = "A Collection Of Roxette Hits!"),
+            )
+            override suspend fun searchYouTubeArtistTracks(artistName: String, limit: Int): List<FullTrackInfo> = emptyList()
+        }
+        val collector = VectorCatalogPoolCollector(gateway)
+        val collected = collector.collect(
+            map = map,
+            clusters = TasteClusterSnapshot.EMPTY,
+            repulsionRing = SessionRepulsionRing(),
+            sessionMood = OurWaveSessionSnapshot(
+                phase = WaveMoodPhase.LOCKED,
+                moodConfidence = 0.9f,
+                positiveAnchors = listOf(makeTrack("312329", "Roxette", "Listen to Your Heart", genre = "pop", year = 1988)),
+            ),
+            profile = OurWaveTasteProfile(mapOf("roxette" to 6f), emptyMap(), emptySet()),
+            mode = OurWaveMode.PERSONAL,
+            anchorTrack = null,
+            seedTracks = emptyList(),
+            recentArtistNames = emptyList(),
+            hiddenArtists = emptySet(),
+            excludedNormalizedIds = emptySet(),
+            excludedTasteKeys = emptySet(),
+            isTrackDisliked = { false },
+            shouldSkipTrack = { false },
+            isRecentRepeat = { false },
+            hasYandexAccessToken = true,
+            isYouTubeAvailable = { false },
+            aiFilterMode = AiFilterMode.SKIP_IN_WAVE,
+            random = Random(13),
+        )
+        val pickedIds = collected.candidates.map { it.second.id }.toSet()
+        assertFalse("141871522" in pickedIds, "Bootleg concert recording Zurich 1991 must be excluded: $pickedIds")
+        assertFalse("18833655" in pickedIds, "Live at Forest National must be excluded: $pickedIds")
+        assertTrue("17193879" in pickedIds || "308973" in pickedIds, "Studio Roxette tracks must be kept: $pickedIds")
     }
 }

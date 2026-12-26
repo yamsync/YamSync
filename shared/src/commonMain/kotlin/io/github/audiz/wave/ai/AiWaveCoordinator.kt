@@ -780,6 +780,7 @@ internal class AiWaveCoordinator(
             val expectedTitleWords = expectedTitle.split(' ').filter { it.length >= 3 }
             for (candidate in candidates) {
                 if (OurWaveRanker.isLowQualityUpload(candidate)) continue
+                if (!queryAllowsEdits && OurWaveRanker.isLivePerformanceTrack(candidate)) continue
                 if (candidate.durationMs > MAX_SEED_DURATION_MS) continue
                 if (FULL_ALBUM_SEED_REGEX.containsMatchIn(candidate.title)) continue
                 val candArtists = candidate.artists.flatMap { splitNormalizedArtists(it.name) }

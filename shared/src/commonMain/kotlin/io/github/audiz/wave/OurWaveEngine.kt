@@ -1700,6 +1700,9 @@ internal object OurWaveRanker {
             isKidsDefaultRadioTrack(track)
     }
 
+    fun isLivePerformanceTrack(track: FullTrackInfo): Boolean =
+        LiveTrackFilter.isLivePerformanceTrack(track, ::foldFancyLatin)
+
     internal fun isShortNonMusicClip(track: FullTrackInfo): Boolean =
         track.durationMs in 1L until MIN_ONLINE_TRACK_DURATION_MS
 
@@ -1738,7 +1741,7 @@ internal object OurWaveRanker {
         RegexOption.IGNORE_CASE,
     )
     private val PROMPT_ALLOWS_EDITS_REGEX = Regex(
-        """slowed|sped|nightcore|ремикс|remix|лайв|live|кавер|cover|bootleg|mashup|мешап|мэшап""",
+        """slowed|sped|nightcore|ремикс|remix|лайв|live|концерт|кавер|cover|bootleg|mashup|мешап|мэшап""",
         RegexOption.IGNORE_CASE,
     )
     private val PROMPT_ALLOWS_HOLIDAY_REGEX = Regex(
@@ -3971,7 +3974,9 @@ class OurWaveEngine internal constructor(
             val isLikedTrack = keys.any { it in likedKeys }
             if (filterLowQualityUploads &&
                 !isLikedTrack &&
-                (OurWaveRanker.isLowQualityUpload(track) || OurWaveRanker.isShortNonMusicClip(track))
+                (OurWaveRanker.isLowQualityUpload(track) ||
+                    OurWaveRanker.isLivePerformanceTrack(track) ||
+                    OurWaveRanker.isShortNonMusicClip(track))
             ) continue
             if (filterHolidayTracks &&
                 !isLikedTrack &&

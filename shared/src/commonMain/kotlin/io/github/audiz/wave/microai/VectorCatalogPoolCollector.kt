@@ -249,6 +249,7 @@ internal class VectorCatalogPoolCollector(
                         if (!track.available) continue
                         if (OurWaveRanker.isShortNonMusicClip(track) ||
                             OurWaveRanker.isLowQualityUpload(track) ||
+                            OurWaveRanker.isLivePerformanceTrack(track) ||
                             MicroAiTextClassifier.isWinterHolidayTrack(track)
                         ) continue
                         val numeric = track.id.substringBefore(':')
@@ -347,6 +348,7 @@ internal class VectorCatalogPoolCollector(
                     }
                     val verified = rawTracks.filter { track ->
                         !OurWaveRanker.isLowQualityUpload(track) &&
+                            !OurWaveRanker.isLivePerformanceTrack(track) &&
                             !OurWaveRanker.isShortNonMusicClip(track) &&
                             !MicroAiTextClassifier.isWinterHolidayTrack(track) &&
                             artistMatchesCatalogTarget(track, target.displayName, target.matchKey)
@@ -421,6 +423,7 @@ internal class VectorCatalogPoolCollector(
                 if (!isLikedTrack &&
                     (OurWaveRanker.isShortNonMusicClip(track) ||
                         OurWaveRanker.isLowQualityUpload(track) ||
+                        OurWaveRanker.isLivePerformanceTrack(track) ||
                         MicroAiTextClassifier.isWinterHolidayTrack(track))
                 ) {
                     return@filter false
@@ -527,8 +530,8 @@ internal class VectorCatalogPoolCollector(
     companion object {
         private const val TAG = "VectorCatalogPool"
         private const val TOP_TRACKS_CACHE_PER_ARTIST = 14
-        private const val YANDEX_IDS_PER_ARTIST = 15
-        private const val YANDEX_DETAILS_BATCH_SIZE = 45
+        private const val YANDEX_IDS_PER_ARTIST = 16
+        private const val YANDEX_DETAILS_BATCH_SIZE = 50
         private const val YANDEX_FETCH_CONCURRENCY = 3
         private const val YOUTUBE_SEARCH_LIMIT = 12
         private const val MAX_YT_ARTIST_FETCHES_PER_BATCH = 6
