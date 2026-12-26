@@ -562,6 +562,8 @@ class OurWaveEngine internal constructor(
                 localCatalog = localCatalog,
                 deadTrackIds = deadTrackIdsStore,
                 trackStats = statsView,
+                tasteVector = aggTaste.tasteVector,
+                tasteVectorEpoch = aggTaste.tasteVectorEpoch,
             )
             if (vecResult.candidates.size >= MIN_VECTOR_CATALOG_CANDIDATES) {
                 usingVectorCatalogPool = true
@@ -1323,6 +1325,7 @@ class OurWaveEngine internal constructor(
                 recentArtistNames = recentArtists,
                 timeContext = timeCtx,
                 seedAnchorTracks = seedAnchorTracks,
+                resolveTrackVector = remoteWaveCoordinator?.let { rc -> { id -> rc.trackVectorFor(id) } },
             )
             OurWaveRanker.rankAndDiversifyWithMicroAi(
                 candidates = filtered,
@@ -1578,6 +1581,7 @@ class OurWaveEngine internal constructor(
                 focusedArtist = null,
                 recentArtistNames = recentArtists,
                 timeContext = timeCtx,
+                resolveTrackVector = remoteWaveCoordinator?.let { rc -> { id -> rc.trackVectorFor(id) } },
             )
             OurWaveRanker.rankAndDiversifyWithMicroAi(
                 candidates = offlinePlan.candidates,

@@ -1172,6 +1172,7 @@ class WaveManager(
             }
         }
         sessionRepulsionRing.reset()
+        microAiTasteModelStore?.resetSessionLearningWindow()
         remoteWaveCoordinator?.resetSessionEvents()
         lastEvaluatedOurWavePlayId = null
         ourWaveTraceLogger?.recordSessionStart(
@@ -1485,6 +1486,7 @@ class WaveManager(
                 recentArtistNames = recentNames,
                 timeContext = timeCtx,
                 seedAnchorTracks = seedAnchorTracks,
+                resolveTrackVector = remoteWaveCoordinator?.let { rc -> { id -> rc.trackVectorFor(id) } },
             )
             val originSeed = ourWaveSessionMood.originSeedFor(current.id)
             val isAnchorOrigin = snap.phase == WaveMoodPhase.LOCKED &&
@@ -2238,6 +2240,17 @@ class WaveManager(
         }
 
         if (trainMicroAiAndLogMl) {
+            val itemVecForLearning = remoteWaveCoordinator?.trackVectorFor(track.id)
+                ?: vectorMapForOutcome?.let { vMap ->
+                    val buf = FloatArray(ArtistVectorMap.DIM)
+                    if (vMap.resolveTrackVectorInto(track.artists, track.artists.firstOrNull()?.name.orEmpty(), buf) != null) {
+                        buf
+                    } else if (artistSlot >= 0) {
+                        vMap.decodeVector(artistSlot)
+                    } else {
+                        null
+                    }
+                }
             val learnRes = microAiTasteModelStore?.recordOutcome(
                 event = MicroAiTrainingEvent(
                     artistKey = artistKey,
@@ -2257,6 +2270,9 @@ class WaveManager(
                     seekForwardCount = seekForwardCount,
                     replayCount = replayCount,
                     timeContext = LocalTimeContext.fromEpochMs(currentTimeMillis(), localTimezoneOffsetMs()),
+                    itemVector = itemVecForLearning,
+                    vectorEpoch = vectorMapForOutcome?.basisEpoch ?: 0,
+                    isLikedBeforePlay = startSnap?.isLikedBeforePlay ?: isTrackCurrentlyLiked(track),
                 ),
                 repulsionRing = sessionRepulsionRing,
             )

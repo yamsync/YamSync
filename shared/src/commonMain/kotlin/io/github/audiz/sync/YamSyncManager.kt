@@ -1559,6 +1559,8 @@ class YamSyncManager(
                     hourHist = d.hourHist,
                 )
             },
+            tasteVectorEpoch = tasteVectorEpoch,
+            tasteVector = tasteVector,
         )
 
     private fun YamSyncMicroAiReplica.toStoreReplica(): io.github.audiz.wave.microai.MicroAiDeviceReplica =
@@ -1578,6 +1580,8 @@ class YamSyncManager(
                     hourHist = d.hourHist,
                 )
             },
+            tasteVectorEpoch = tasteVectorEpoch,
+            tasteVector = tasteVector,
         )
 
     private fun io.github.audiz.player.TrackPlayStatEntry.toSyncStat(): YamSyncTrackPlayStat = YamSyncTrackPlayStat(

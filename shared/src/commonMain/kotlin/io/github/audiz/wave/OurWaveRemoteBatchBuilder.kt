@@ -281,6 +281,7 @@ internal class OurWaveRemoteBatchBuilder(
                 recentArtistNames = recentArtists,
                 timeContext = timeCtx,
                 seedAnchorTracks = if (mode == OurWaveMode.TRACK) listOfNotNull(anchorTrack) else emptyList(),
+                resolveTrackVector = coordinator::trackVectorFor,
             )
             val n = filtered.size
             val meanRank = (n - 1) / 2f
@@ -323,7 +324,7 @@ internal class OurWaveRemoteBatchBuilder(
                     0f
                 }
                 val zRank = (meanRank - idx) / stdRank
-                val clientScore = zRank + 0.35f * deltaDot.coerceIn(-4f, 4f) + acousticAdj
+                val clientScore = zRank + 0.35f * deltaDot.coerceIn(-4f, 4f) + 0.50f * bd.tasteDirAdj + acousticAdj
                 Triple(track, clientScore, isLiked)
             }.sortedByDescending { it.second }.take(batchSize)
 

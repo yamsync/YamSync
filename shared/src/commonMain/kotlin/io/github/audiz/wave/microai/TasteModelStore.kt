@@ -53,6 +53,7 @@ internal class TasteModelStore(
     private var autoplayStreak: Int = 0
     private var lastSkipEventAtMs: Long = 0L
     private var rapidSkipBurstCount: Int = 0
+    private val sessionFeatureRing = ArrayDeque<SessionFeatureHistoryEntry>(MAX_SESSION_FEATURE_HISTORY)
     private var loadedFromPath: String? = null
     private var writerStarted = false
 
@@ -76,6 +77,12 @@ internal class TasteModelStore(
         autoplayStreak = 0
     }
 
+    fun resetSessionLearningWindow() = synchronized(lock) {
+        sessionFeatureRing.clear()
+        rapidSkipBurstCount = 0
+        lastSkipEventAtMs = 0L
+    }
+
     fun recordOutcome(
         event: MicroAiTrainingEvent,
         repulsionRing: SessionRepulsionRing,
@@ -94,6 +101,7 @@ internal class TasteModelStore(
             } else {
                 0
             }
+            val recentHistory = if (sessionFeatureRing.isEmpty()) emptyList() else sessionFeatureRing.toList()
             val res = MicroAiLearner.processOutcome(
                 localReplica = localRep,
                 aggregated = aggregatedCache,
@@ -101,6 +109,7 @@ internal class TasteModelStore(
                 repulsionRing = repulsionRing,
                 autoplayStreakBefore = autoplayStreak,
                 rapidSkipBurstCount = candidateBurstCount,
+                recentSessionOutcomes = recentHistory,
             )
             autoplayStreak = res.autoplayStreakAfter
             when {
@@ -112,6 +121,23 @@ internal class TasteModelStore(
                     rapidSkipBurstCount = 0
                     lastSkipEventAtMs = 0L
                 }
+            }
+            val feat = event.featuresBeforePlay
+            val tgt = res.target
+            if (feat != null && feat.size == MicroAiWeightSpec.FEATURE_COUNT && tgt != null && (tgt.isPositive || tgt.isSkip)) {
+                if (sessionFeatureRing.size >= MAX_SESSION_FEATURE_HISTORY) {
+                    sessionFeatureRing.removeFirst()
+                }
+                sessionFeatureRing.addLast(
+                    SessionFeatureHistoryEntry(
+                        features = feat.copyOf(),
+                        isPositive = tgt.isPositive,
+                        mode = event.mode,
+                        phase = event.phaseAtStart,
+                        isFocusedArtist = event.isFocusedArtist,
+                        sampleWeight = tgt.sampleWeight,
+                    )
+                )
             }
             if (res.updatedReplica !== localRep) {
                 commitLocalReplicaUpdateLocked(res.updatedReplica)
@@ -481,6 +507,7 @@ internal class TasteModelStore(
         private const val TAG = "TasteModelStore"
         private const val DEFAULT_DEBOUNCE_MS = 2_500L
         private const val RAPID_SKIP_BURST_WINDOW_MS = 15_000L
+        private const val MAX_SESSION_FEATURE_HISTORY = 8
         private const val PENDING_LOCAL_KEY = "__pending_local__"
         private val json = Json {
             ignoreUnknownKeys = true

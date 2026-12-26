@@ -1080,7 +1080,8 @@ internal object OurWaveRanker {
         random: Random = Random.Default,
     ): RankedWaveResult {
         if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
-        val acousticTarget = buildAcousticTarget(sessionMood, audioFeaturesByTaste)
+        val sceneAnchorArtistKeys = collectSceneAcousticArtistKeys(rankingContext)
+        val acousticTarget = buildAcousticTarget(sessionMood, audioFeaturesByTaste, sceneAnchorArtistKeys)
         val safeEpsilon = explorationEpsilon.coerceIn(0f, 0.5f)
         val maxPerArtistInBatch = when (mode) {
             OurWaveMode.DISCOVER -> 1
@@ -1787,6 +1788,7 @@ internal object OurWaveRanker {
     internal fun buildAcousticTarget(
         sessionMood: OurWaveSessionSnapshot,
         audioFeaturesByTaste: Map<String, TrackAudioFeatures>,
+        sceneArtistKeys: Set<String> = emptySet(),
     ): AcousticAnchorTarget? {
         if (audioFeaturesByTaste.isEmpty() || sessionMood.positiveAnchors.isEmpty()) return null
         val phaseScale = when (sessionMood.phase) {
@@ -1806,6 +1808,28 @@ internal object OurWaveRanker {
             sumCrest += feat.crestDb * w
             sumBass += feat.bassRatio * w
         }
+        // Fallback to the active scene's measured acoustic centroid when exact anchor tracks haven't been analyzed yet.
+        if (sumW <= 0f) {
+            val fallbackArtists = HashSet<String>(sceneArtistKeys.size + sessionMood.positiveAnchors.size)
+            fallbackArtists.addAll(sceneArtistKeys)
+            for (anchor in sessionMood.positiveAnchors) {
+                normalizeTrackTastePart(anchor.artists.firstOrNull()?.name.orEmpty())
+                    .takeIf { it.isNotEmpty() }
+                    ?.let(fallbackArtists::add)
+            }
+            if (fallbackArtists.isNotEmpty()) {
+                for ((tasteKey, feat) in audioFeaturesByTaste) {
+                    val artistPart = tasteKey.substringBefore("::")
+                    if (artistPart in fallbackArtists) {
+                        val w = (feat.analyzedSeconds / 120f).coerceIn(0.35f, 1.5f)
+                        sumW += w
+                        sumEnergy += feat.energy * w
+                        sumCrest += feat.crestDb * w
+                        sumBass += feat.bassRatio * w
+                    }
+                }
+            }
+        }
         if (sumW <= 0f) return null
         return AcousticAnchorTarget(
             energy = sumEnergy / sumW,
@@ -1813,6 +1837,32 @@ internal object OurWaveRanker {
             bassRatio = sumBass / sumW,
             phaseScale = phaseScale,
         )
+    }
+
+    private fun collectSceneAcousticArtistKeys(context: MicroAiRankingContext): Set<String> {
+        val map = context.map ?: return emptySet()
+        val anchorSlots = context.positiveAnchorSlots
+        if (anchorSlots.isEmpty() || context.clusters.clusters.isEmpty()) return emptySet()
+        var bestCluster = context.clusters.clusters.firstOrNull()
+        var bestSim = -1f
+        for (cluster in context.clusters.clusters) {
+            for (aSlot in anchorSlots) {
+                val sim = map.localSimilarityToAnchor(aSlot, cluster.medoidSlot)
+                if (sim > bestSim) {
+                    bestSim = sim
+                    bestCluster = cluster
+                }
+            }
+        }
+        if (bestCluster == null || bestSim < 0.25f) return emptySet()
+        val keys = HashSet<String>(bestCluster.anchorSlots.size + 2)
+        normalizeTrackTastePart(map.displayName(bestCluster.medoidSlot)).takeIf { it.isNotEmpty() }?.let(keys::add)
+        for (slot in bestCluster.anchorSlots) {
+            if (slot in 0 until map.artistCount) {
+                normalizeTrackTastePart(map.displayName(slot)).takeIf { it.isNotEmpty() }?.let(keys::add)
+            }
+        }
+        return keys
     }
 
     internal fun scoreAcousticAlignment(

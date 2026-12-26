@@ -25,6 +25,7 @@ internal data class MicroAiRankingContext(
     val positiveAnchorArtists: List<String>,
     val dominantFamilyIds: Set<Int>,
     val anchorYears: IntArray,
+    val resolveTrackVector: ((String) -> FloatArray?)? = null,
 ) {
     companion object {
         fun build(
@@ -39,6 +40,7 @@ internal data class MicroAiRankingContext(
             recentArtistNames: List<String>,
             timeContext: LocalTimeContext,
             seedAnchorTracks: List<FullTrackInfo> = emptyList(),
+            resolveTrackVector: ((String) -> FloatArray?)? = null,
         ): MicroAiRankingContext {
             val effectiveAnchors = when {
                 sessionMood.positiveAnchors.isNotEmpty() -> sessionMood.positiveAnchors
@@ -94,6 +96,7 @@ internal data class MicroAiRankingContext(
                 positiveAnchorArtists = anchorArtists,
                 dominantFamilyIds = domFams,
                 anchorYears = years.distinct().toIntArray(),
+                resolveTrackVector = resolveTrackVector,
             )
         }
     }
@@ -320,6 +323,14 @@ internal object MicroAiRanker {
         val seasonal = MicroAiTextClassifier.seasonalAdjustment(track, context.timeContext)
         logit += seasonal
 
+        val tasteDirAdj = computeTasteDirectionAdjustment(
+            track = track,
+            candPrimary = candPrimary,
+            context = context,
+            phase = phase,
+        )
+        logit += tasteDirAdj
+
         return MicroAiScoreBreakdown(
             logit = logit,
             bias = context.aggregated.bias,
@@ -329,6 +340,34 @@ internal object MicroAiRanker {
             aiLevel = effectiveAiLevel,
             bestClusterIndex = bestClusterIdx,
             isOov = candSlots == null,
+            tasteDirAdj = tasteDirAdj,
         )
+    }
+
+    private fun computeTasteDirectionAdjustment(
+        track: FullTrackInfo,
+        candPrimary: Int,
+        context: MicroAiRankingContext,
+        phase: WaveMoodPhase,
+    ): Float {
+        val map = context.map ?: return 0f
+        val tasteVec = context.aggregated.tasteVector
+        if (tasteVec.size != ArtistVectorMap.DIM || context.aggregated.tasteVectorEpoch != map.basisEpoch) return 0f
+        val itemVec = context.resolveTrackVector?.invoke(track.id)?.takeIf { it.size == ArtistVectorMap.DIM }
+            ?: run {
+                if (candPrimary < 0) return 0f
+                val buf = FloatArray(ArtistVectorMap.DIM)
+                if (map.resolveTrackVectorInto(track.artists, track.artists.firstOrNull()?.name.orEmpty(), buf) != null) {
+                    buf
+                } else {
+                    map.decodeVector(candPrimary) ?: return 0f
+                }
+            }
+        var dot = 0f
+        for (i in 0 until ArtistVectorMap.DIM) {
+            dot += tasteVec[i] * itemVec[i]
+        }
+        val phaseScale = if (phase == WaveMoodPhase.EXPLORING) 0.50f else 1.0f
+        return (dot * 0.35f * phaseScale).coerceIn(-0.65f, 0.65f)
     }
 }

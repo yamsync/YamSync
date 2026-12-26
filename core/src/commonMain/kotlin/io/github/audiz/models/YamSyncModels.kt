@@ -152,6 +152,8 @@ data class YamSyncMicroAiReplica(
     val deltaBias: Float = 0f,
     val deltaWeights: List<Float> = emptyList(),
     val artistDeltas: Map<String, YamSyncMicroAiArtistDelta> = emptyMap(),
+    val tasteVectorEpoch: Int = 0,
+    val tasteVector: List<Float> = emptyList(),
 )
 
 @Serializable

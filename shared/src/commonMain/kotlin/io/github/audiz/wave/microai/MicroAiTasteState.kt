@@ -25,6 +25,8 @@ internal data class MicroAiDeviceReplica(
     val deltaBias: Float = 0f,
     val deltaWeights: List<Float> = List(MicroAiWeightSpec.FEATURE_COUNT) { 0f },
     val artistDeltas: Map<String, MicroAiArtistDelta> = emptyMap(),
+    val tasteVectorEpoch: Int = 0,
+    val tasteVector: List<Float> = emptyList(),
 )
 
 @Serializable
@@ -50,6 +52,8 @@ internal data class AggregatedTasteModel(
     val totalPlays: Long,
     val totalSkips: Long,
     val artistTaste: Map<String, AggregatedArtistTaste>,
+    val tasteVectorEpoch: Int = 0,
+    val tasteVector: FloatArray = FloatArray(0),
 ) {
     val userSkipRate: Float
         get() = ((totalSkips.toFloat() + 10f * 0.35f) / (totalPlays.toFloat() + 10f)).coerceIn(0.05f, 0.90f)
@@ -115,6 +119,7 @@ internal object MicroAiCrdt {
     const val CORE_CLUSTER_MIN_LIKES: Int = 2
     const val LEGACY_DUPLICATE_STORM_POS_THRESHOLD: Float = 15.0f
     internal const val MAX_SINGLE_ARTIST_POS_W: Float = 6.0f
+    internal const val MAX_TASTE_VECTOR_NORM: Float = 2.5f
     private const val MAX_CLUSTER_SAMPLE_EVIDENCE: Float = 8.0f
     private const val MAX_SINGLE_ARTIST_TRIAL_DELTA: Float = 4.0f
     private const val MAX_TRACKED_ARTISTS_PER_REPLICA: Int = 1_500
@@ -150,6 +155,16 @@ internal object MicroAiCrdt {
         } else {
             replica.artistDeltas.mapValues { sanitizeArtistDelta(it.value) }
         }
+        val fixedVecEpoch = replica.tasteVectorEpoch.coerceAtLeast(0)
+        val fixedVec = if (fixedVecEpoch > 0 && replica.tasteVector.size == ArtistVectorMap.DIM) {
+            val cleaned = FloatArray(ArtistVectorMap.DIM) { idx ->
+                replica.tasteVector[idx].takeIf { it.isFinite() } ?: 0f
+            }
+            clampVectorNormInPlace(cleaned, MAX_TASTE_VECTOR_NORM)
+            cleaned.toList()
+        } else {
+            emptyList()
+        }
         return replica.copy(
             seq = replica.seq.coerceAtLeast(0L),
             stepCount = replica.stepCount.coerceAtLeast(0L),
@@ -158,6 +173,8 @@ internal object MicroAiCrdt {
             deltaBias = fixedBias,
             deltaWeights = fixedW,
             artistDeltas = trimmedArtists,
+            tasteVectorEpoch = if (fixedVec.isNotEmpty()) fixedVecEpoch else 0,
+            tasteVector = fixedVec,
         )
     }
 
@@ -220,6 +237,24 @@ internal object MicroAiCrdt {
         for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
             sumW[k] = sumW[k].coerceIn(-MicroAiWeightSpec.MAX_DELTA_WEIGHT, MicroAiWeightSpec.MAX_DELTA_WEIGHT)
         }
+        val latestVecEpoch = replicas.values.maxOfOrNull { rep ->
+            if (rep.tasteVector.size == ArtistVectorMap.DIM) rep.tasteVectorEpoch else 0
+        } ?: 0
+        val aggTasteVec = if (latestVecEpoch > 0) {
+            val acc = FloatArray(ArtistVectorMap.DIM)
+            for (rep in replicas.values) {
+                if (rep.tasteVectorEpoch == latestVecEpoch && rep.tasteVector.size == ArtistVectorMap.DIM) {
+                    for (i in 0 until ArtistVectorMap.DIM) {
+                        val v = rep.tasteVector[i]
+                        if (v.isFinite()) acc[i] += v
+                    }
+                }
+            }
+            clampVectorNormInPlace(acc, MAX_TASTE_VECTOR_NORM)
+            acc
+        } else {
+            FloatArray(0)
+        }
         return AggregatedTasteModel(
             bias = clampedBias,
             deltaWeights = sumW,
@@ -227,7 +262,50 @@ internal object MicroAiCrdt {
             totalPlays = totalPlays,
             totalSkips = totalSkips,
             artistTaste = artistAcc,
+            tasteVectorEpoch = latestVecEpoch,
+            tasteVector = aggTasteVec,
         )
+    }
+
+    fun applyTasteVectorStep(
+        localReplica: MicroAiDeviceReplica,
+        aggregated: AggregatedTasteModel,
+        vectorEpoch: Int,
+        stepVec: FloatArray,
+    ): MicroAiDeviceReplica {
+        if (vectorEpoch <= 0 || stepVec.size != ArtistVectorMap.DIM) return localReplica
+        val resetEpoch = localReplica.tasteVectorEpoch != vectorEpoch ||
+            localReplica.tasteVector.size != ArtistVectorMap.DIM
+        val curAgg = if (aggregated.tasteVectorEpoch == vectorEpoch && aggregated.tasteVector.size == ArtistVectorMap.DIM) {
+            aggregated.tasteVector
+        } else {
+            FloatArray(ArtistVectorMap.DIM)
+        }
+        val targetAgg = FloatArray(ArtistVectorMap.DIM) { i ->
+            curAgg[i] + (stepVec[i].takeIf { it.isFinite() } ?: 0f)
+        }
+        clampVectorNormInPlace(targetAgg, MAX_TASTE_VECTOR_NORM)
+        val nextLocal = FloatArray(ArtistVectorMap.DIM) { i ->
+            val curLocal = if (resetEpoch) 0f else localReplica.tasteVector[i]
+            val applied = targetAgg[i] - curAgg[i]
+            curLocal + applied
+        }
+        clampVectorNormInPlace(nextLocal, MAX_TASTE_VECTOR_NORM)
+        return localReplica.copy(
+            seq = localReplica.seq + 1L,
+            tasteVectorEpoch = vectorEpoch,
+            tasteVector = nextLocal.toList(),
+        )
+    }
+
+    private fun clampVectorNormInPlace(vec: FloatArray, maxNorm: Float) {
+        var sumSq = 0.0
+        for (v in vec) sumSq += v.toDouble() * v.toDouble()
+        val norm = sqrt(sumSq).toFloat()
+        if (norm > maxNorm && norm > 1e-6f) {
+            val scale = maxNorm / norm
+            for (i in vec.indices) vec[i] *= scale
+        }
     }
 
     /**
@@ -299,6 +377,25 @@ internal object MicroAiCrdt {
                 )
             }
         }
+        val combinedVecEpoch: Int
+        val combinedVec: List<Float>
+        when {
+            pending.tasteVectorEpoch > 0 && pending.tasteVector.size == ArtistVectorMap.DIM &&
+                loaded.tasteVectorEpoch == pending.tasteVectorEpoch && loaded.tasteVector.size == ArtistVectorMap.DIM -> {
+                combinedVecEpoch = loaded.tasteVectorEpoch
+                val acc = FloatArray(ArtistVectorMap.DIM) { i -> loaded.tasteVector[i] + pending.tasteVector[i] }
+                clampVectorNormInPlace(acc, MAX_TASTE_VECTOR_NORM)
+                combinedVec = acc.toList()
+            }
+            pending.tasteVectorEpoch > 0 && pending.tasteVector.size == ArtistVectorMap.DIM -> {
+                combinedVecEpoch = pending.tasteVectorEpoch
+                combinedVec = pending.tasteVector
+            }
+            else -> {
+                combinedVecEpoch = loaded.tasteVectorEpoch
+                combinedVec = loaded.tasteVector
+            }
+        }
         return sanitizeReplica(
             MicroAiDeviceReplica(
                 seq = loaded.seq.coerceAtLeast(0L) + pending.seq.coerceAtLeast(0L),
@@ -309,6 +406,8 @@ internal object MicroAiCrdt {
                     .coerceIn(-MicroAiWeightSpec.MAX_BIAS, MicroAiWeightSpec.MAX_BIAS),
                 deltaWeights = combinedWeights,
                 artistDeltas = combinedArtists,
+                tasteVectorEpoch = combinedVecEpoch,
+                tasteVector = combinedVec,
             ),
         )
     }

@@ -255,4 +255,5 @@ internal data class MicroAiScoreBreakdown(
     val aiLevel: Int,
     val bestClusterIndex: Int,
     val isOov: Boolean,
+    val tasteDirAdj: Float = 0f,
 )

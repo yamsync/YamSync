@@ -25,6 +25,18 @@ internal data class MicroAiTrainingEvent(
     val seekForwardCount: Int,
     val replayCount: Int,
     val timeContext: LocalTimeContext,
+    val itemVector: FloatArray? = null,
+    val vectorEpoch: Int = 0,
+    val isLikedBeforePlay: Boolean = false,
+)
+
+internal data class SessionFeatureHistoryEntry(
+    val features: FloatArray,
+    val isPositive: Boolean,
+    val mode: OurWaveMode,
+    val phase: WaveMoodPhase,
+    val isFocusedArtist: Boolean,
+    val sampleWeight: Float,
 )
 
 internal data class SoftTarget(
@@ -43,7 +55,9 @@ internal data class MicroAiLearnResult(
 )
 
 internal object MicroAiLearner {
-    const val L2_LAMBDA: Float = 0.02f
+    const val L2_LAMBDA: Float = 0.008f
+    const val TASTE_VECTOR_L2_LAMBDA: Float = 0.03f
+    const val PAIRWISE_WEIGHT_SCALE: Float = 0.45f
     const val AUTOPLAY_DECAY_START: Int = 10
     const val AUTOPLAY_HEAVY_DECAY_START: Int = 15
 
@@ -120,6 +134,7 @@ internal object MicroAiLearner {
         repulsionRing: SessionRepulsionRing,
         autoplayStreakBefore: Int,
         rapidSkipBurstCount: Int = 0,
+        recentSessionOutcomes: List<SessionFeatureHistoryEntry> = emptyList(),
     ): MicroAiLearnResult {
         val nextAutoplayStreak = when {
             event.endReason == PlaybackEndReason.NATURAL_END &&
@@ -183,6 +198,24 @@ internal object MicroAiLearner {
             endReason = event.endReason,
         )
 
+        val existingTaste = aggregated.artistTaste[event.artistKey]
+        val existingPosW = existingTaste?.posW ?: 0f
+        val existingNegW = existingTaste?.negW ?: 0f
+        val isStrongPositiveArtist = event.isLikedBeforePlay ||
+            event.artistAffinityBeforePlay >= 0.45f ||
+            (existingPosW >= 2.0f && existingPosW >= existingNegW * 1.2f)
+        val isModeratePositiveArtist = !isStrongPositiveArtist && (
+            event.artistAffinityBeforePlay >= 0.20f ||
+                (existingPosW >= 1.0f && existingPosW > existingNegW)
+            )
+        // Dampen artist-level skip penalty for established favorites so a couple of bad tracks
+        // are handled at track level rather than poisoning the entire artist's affinity.
+        val artistSkipScale = when {
+            isStrongPositiveArtist -> 0.20f
+            isModeratePositiveArtist -> 0.45f
+            else -> 1.0f
+        }
+
         var replica = localReplica
         var enteredRing = false
         if (soft.isSkip) {
@@ -192,11 +225,13 @@ internal object MicroAiLearner {
                 artistAffinity = event.artistAffinityBeforePlay,
                 explicitNotInMood = false,
             )
+            val baseNegW = if (event.listenedMs < 15_000L) 0.50f else 0.25f
+            val baseBeta = if (event.listenedMs < 15_000L) 0.80f else 0.40f
             replica = MicroAiCrdt.updateArtistDelta(
                 localReplica = replica,
                 artistKey = event.artistKey,
-                addNegW = if (event.listenedMs < 15_000L) 0.50f else 0.25f,
-                addBeta = if (event.listenedMs < 15_000L) 0.80f else 0.40f,
+                addNegW = baseNegW * artistSkipScale,
+                addBeta = baseBeta * artistSkipScale,
                 addPlay = true,
                 addSkip = true,
             )
@@ -225,6 +260,49 @@ internal object MicroAiLearner {
             )
         }
 
+        val eta = learningRate(aggregated.totalSteps)
+        // Dampen rapid consecutive skip bursts (e.g. skipping 5 tracks in 10s while changing mood)
+        // so transient channel-surfing does not collapse global feature weights.
+        val burstDampen = if (soft.isSkip && rapidSkipBurstCount > 0) {
+            1.0f / (1.0f + 0.75f * rapidSkipBurstCount)
+        } else {
+            1.0f
+        }
+        val effectiveWeight = soft.sampleWeight * burstDampen
+
+        val itemVec = event.itemVector
+        if (itemVec != null &&
+            itemVec.size == ArtistVectorMap.DIM &&
+            event.vectorEpoch > 0 &&
+            event.phaseAtStart != WaveMoodPhase.EXPLORING &&
+            effectiveWeight > 1e-5f &&
+            !(soft.isSkip && isStrongPositiveArtist)
+        ) {
+            val curVec = if (
+                aggregated.tasteVectorEpoch == event.vectorEpoch &&
+                aggregated.tasteVector.size == ArtistVectorMap.DIM
+            ) {
+                aggregated.tasteVector
+            } else {
+                FloatArray(ArtistVectorMap.DIM)
+            }
+            var dot = 0f
+            for (i in 0 until ArtistVectorMap.DIM) {
+                dot += curVec[i] * itemVec[i]
+            }
+            val errV = sigmoid(dot) - soft.targetP
+            val etaV = (eta * 1.15f).coerceIn(0.015f, 0.08f)
+            val stepVec = FloatArray(ArtistVectorMap.DIM) { i ->
+                -etaV * effectiveWeight * errV * itemVec[i] - etaV * TASTE_VECTOR_L2_LAMBDA * curVec[i]
+            }
+            replica = MicroAiCrdt.applyTasteVectorStep(
+                localReplica = replica,
+                aggregated = aggregated,
+                vectorEpoch = event.vectorEpoch,
+                stepVec = stepVec,
+            )
+        }
+
         val x = event.featuresBeforePlay
         if (x == null || x.size != MicroAiWeightSpec.FEATURE_COUNT || soft.sampleWeight <= 1e-5f) {
             return MicroAiLearnResult(
@@ -239,30 +317,56 @@ internal object MicroAiLearner {
         val activeMask = BooleanArray(MicroAiWeightSpec.FEATURE_COUNT) { k ->
             MicroAiWeightSpec.isFeatureActive(k, event.mode, event.phaseAtStart, event.isFocusedArtist)
         }
+        val effWeights = FloatArray(MicroAiWeightSpec.FEATURE_COUNT) { k ->
+            if (!activeMask[k]) {
+                0f
+            } else {
+                MicroAiWeightSpec.effectiveWeight(
+                    index = k,
+                    mode = event.mode,
+                    phase = event.phaseAtStart,
+                    isFocusedArtist = event.isFocusedArtist,
+                    deltaW = aggregated.deltaWeights[k],
+                    featureValue = x[k],
+                )
+            }
+        }
         var z = MicroAiWeightSpec.PRIOR_BIAS + aggregated.bias
         for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
-            if (!activeMask[k]) continue
-            val wEff = MicroAiWeightSpec.effectiveWeight(
-                index = k,
-                mode = event.mode,
-                phase = event.phaseAtStart,
-                isFocusedArtist = event.isFocusedArtist,
-                deltaW = aggregated.deltaWeights[k],
-                featureValue = x[k],
-            )
-            z += wEff * x[k]
+            if (activeMask[k]) z += effWeights[k] * x[k]
         }
         val predP = sigmoid(z)
         val err = predP - soft.targetP
-        val eta = learningRate(aggregated.totalSteps)
-        // Dampen rapid consecutive skip bursts (e.g. skipping 5 tracks in 10s while changing mood)
-        // so transient channel-surfing does not collapse global feature weights.
-        val burstDampen = if (soft.isSkip && rapidSkipBurstCount > 0) {
-            1.0f / (1.0f + 0.75f * rapidSkipBurstCount)
-        } else {
-            1.0f
+
+        // Compare opposite outcomes within the same session to cancel out transient session mood shifts.
+        val pairwiseRawStep = FloatArray(MicroAiWeightSpec.FEATURE_COUNT)
+        if ((soft.isPositive || soft.isSkip) && recentSessionOutcomes.isNotEmpty()) {
+            var matchedPairs = 0
+            for (idx in recentSessionOutcomes.lastIndex downTo 0) {
+                val opp = recentSessionOutcomes[idx]
+                if (opp.mode != event.mode ||
+                    opp.phase != event.phaseAtStart ||
+                    opp.isFocusedArtist != event.isFocusedArtist ||
+                    opp.features.size != MicroAiWeightSpec.FEATURE_COUNT
+                ) continue
+                if (opp.isPositive == soft.isPositive) continue
+                val xPos = if (soft.isPositive) x else opp.features
+                val xNeg = if (soft.isPositive) opp.features else x
+                var deltaZ = 0f
+                for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
+                    if (activeMask[k]) deltaZ += effWeights[k] * (xPos[k] - xNeg[k])
+                }
+                val rankErr = sigmoid(deltaZ) - 1.0f
+                val pairWeight = PAIRWISE_WEIGHT_SCALE * minOf(soft.sampleWeight, opp.sampleWeight) * burstDampen
+                for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
+                    if (!activeMask[k]) continue
+                    if (k == MicroAiWeightSpec.IDX_SCRIPT_COMFORT && x[k] >= 0f) continue
+                    pairwiseRawStep[k] += -eta * pairWeight * rankErr * (xPos[k] - xNeg[k])
+                }
+                matchedPairs++
+                if (matchedPairs >= 2) break
+            }
         }
-        val effectiveWeight = soft.sampleWeight * burstDampen
 
         val biasSkipScale = if (event.phaseAtStart == WaveMoodPhase.EXPLORING && soft.isSkip) 0.25f else 1.0f
         val stepBias = -eta * effectiveWeight * err * biasSkipScale - eta * L2_LAMBDA * aggregated.bias
@@ -273,7 +377,7 @@ internal object MicroAiLearner {
             if (k == MicroAiWeightSpec.IDX_SCRIPT_COMFORT && x[k] >= 0f) continue
             // Project loss gradient at invariant clamp boundaries so dead-zone windup cannot accumulate,
             // while keeping the L2 spring gently pulling deltaW back toward prior.
-            val rawLossStep = -eta * effectiveWeight * err * x[k]
+            val rawLossStep = -eta * effectiveWeight * err * x[k] + pairwiseRawStep[k]
             val projectedLossStep = MicroAiWeightSpec.projectLossStep(
                 index = k,
                 mode = event.mode,

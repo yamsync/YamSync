@@ -130,6 +130,8 @@ internal class VectorCatalogPoolCollector(
         localCatalog: LocalTrackCatalog? = null,
         deadTrackIds: DeadTrackIdsStore? = null,
         trackStats: TrackPlayStatsView? = null,
+        tasteVector: FloatArray = FloatArray(0),
+        tasteVectorEpoch: Int = 0,
         random: Random = Random.Default,
     ): VectorCatalogCollectionResult {
         val allowYouTube = isYouTubeAvailable()
@@ -148,6 +150,8 @@ internal class VectorCatalogPoolCollector(
             similarityGraph = similarityGraph,
             preferYandexIds = hasYandexAccessToken,
             requireYandexId = hasYandexAccessToken && !allowYouTube,
+            tasteVector = tasteVector,
+            tasteVectorEpoch = tasteVectorEpoch,
             random = random,
         )
         if (plan.targets.isEmpty()) {
@@ -655,6 +659,8 @@ internal class VectorCatalogPoolCollector(
             preferYandexIds: Boolean = true,
             requireYandexId: Boolean = false,
             maxArtists: Int = DEFAULT_TARGET_ARTISTS,
+            tasteVector: FloatArray = FloatArray(0),
+            tasteVectorEpoch: Int = 0,
             random: Random = Random.Default,
         ): SelectedArtistsPlan {
             val excludeConfirmedAi = aiFilterMode == AiFilterMode.SKIP_IN_WAVE
@@ -881,7 +887,23 @@ internal class VectorCatalogPoolCollector(
                                 0f
                             }
                             val subRep = repulsionRing.evaluate(map, TrackSlotMatch(agg.slot), matchKey).subgenreRamp
-                            val score = agg.bestSim + graphBonus + famBonus + eraBonus + ymBonus + affinityBonus - suspectPenalty - subRep * 0.35f + random.nextFloat() * 0.06f
+                            val tasteDirBonus = if (
+                                !agg.isDirectAnchor &&
+                                tasteVector.size == ArtistVectorMap.DIM &&
+                                tasteVectorEpoch == map.basisEpoch
+                            ) {
+                                val slotVec = map.decodeVector(agg.slot)
+                                if (slotVec != null) {
+                                    var dot = 0f
+                                    for (i in 0 until ArtistVectorMap.DIM) dot += tasteVector[i] * slotVec[i]
+                                    (dot * 0.20f).coerceIn(-0.20f, 0.20f)
+                                } else {
+                                    0f
+                                }
+                            } else {
+                                0f
+                            }
+                            val score = agg.bestSim + graphBonus + famBonus + eraBonus + ymBonus + affinityBonus + tasteDirBonus - suspectPenalty - subRep * 0.35f + random.nextFloat() * 0.06f
                             agg to score
                         }
                         .sortedWith(

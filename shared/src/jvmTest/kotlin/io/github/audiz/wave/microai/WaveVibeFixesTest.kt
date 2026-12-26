@@ -1691,5 +1691,236 @@ class WaveVibeFixesTest {
         assertTrue(drivingAdj > 0.15f, "Matching high-energy track should get positive boost, got $drivingAdj")
         assertTrue(balladAdj < -0.15f, "Contrasting quiet ballad should get negative penalty, got $balladAdj")
         assertEquals(0f, unknownAdj, 1e-6f)
+
+        // Per-scene fallback: even when exact anchor track is unmeasured, scene artist tracks supply acoustic target.
+        val unmeasuredAnchor = makeTrack("a2", "Lazerpunk", "Brand New Track")
+        val lockedUnmeasured = OurWaveSessionSnapshot(phase = WaveMoodPhase.LOCKED, positiveAnchors = listOf(unmeasuredAnchor))
+        val sceneTarget = OurWaveRanker.buildAcousticTarget(lockedUnmeasured, features, sceneArtistKeys = setOf("lazerpunk"))
+        assertTrue(sceneTarget != null, "Expected scene-level acoustic fallback from measured tracks of anchor artist")
+        assertTrue(sceneTarget.energy > 0.80f)
+    }
+
+    @Test
+    fun `established favorite artist skips are dampened while unfamiliar skips keep full penalty`() {
+        val tc = LocalTimeContext(month = 12, dayOfMonth = 26, isWeekend = false, dayBucket = 3)
+        val initialReplica = MicroAiDeviceReplica(
+            artistDeltas = mapOf(
+                "roxette" to MicroAiArtistDelta(posW = 5.0f, negW = 0.5f, alpha = 5.0f, beta = 0.5f),
+            ),
+        )
+        val agg = MicroAiCrdt.aggregate(mapOf("dev" to initialReplica))
+
+        val favSkip = MicroAiLearner.processOutcome(
+            localReplica = initialReplica,
+            aggregated = agg,
+            event = MicroAiTrainingEvent(
+                artistKey = "roxette",
+                artistSlot = 1,
+                artistAffinityBeforePlay = 0.7f,
+                featuresBeforePlay = null,
+                mode = OurWaveMode.PERSONAL,
+                phaseAtStart = WaveMoodPhase.LOCKED,
+                isFocusedArtist = false,
+                endReason = PlaybackEndReason.USER_SKIP,
+                listenedMs = 4_000L,
+                durationMs = 210_000L,
+                completed = false,
+                liked = false,
+                isForeground = true,
+                seekBackCount = 0,
+                seekForwardCount = 0,
+                replayCount = 0,
+                timeContext = tc,
+                isLikedBeforePlay = true,
+            ),
+            repulsionRing = SessionRepulsionRing(),
+            autoplayStreakBefore = 0,
+        )
+        val unfamSkip = MicroAiLearner.processOutcome(
+            localReplica = initialReplica,
+            aggregated = agg,
+            event = MicroAiTrainingEvent(
+                artistKey = "unknown_artist",
+                artistSlot = 2,
+                artistAffinityBeforePlay = 0f,
+                featuresBeforePlay = null,
+                mode = OurWaveMode.PERSONAL,
+                phaseAtStart = WaveMoodPhase.LOCKED,
+                isFocusedArtist = false,
+                endReason = PlaybackEndReason.USER_SKIP,
+                listenedMs = 4_000L,
+                durationMs = 210_000L,
+                completed = false,
+                liked = false,
+                isForeground = true,
+                seekBackCount = 0,
+                seekForwardCount = 0,
+                replayCount = 0,
+                timeContext = tc,
+            ),
+            repulsionRing = SessionRepulsionRing(),
+            autoplayStreakBefore = 0,
+        )
+        val favAddedNeg = (favSkip.updatedReplica.artistDeltas["roxette"]?.negW ?: 0f) - 0.5f
+        val unfamAddedNeg = unfamSkip.updatedReplica.artistDeltas["unknown_artist"]?.negW ?: 0f
+        assertEquals(0.10f, favAddedNeg, 1e-4f)
+        assertEquals(0.50f, unfamAddedNeg, 1e-4f)
+    }
+
+    @Test
+    fun `pairwise session learning amplifies separating feature delta over pointwise alone`() {
+        val tc = LocalTimeContext(month = 12, dayOfMonth = 26, isWeekend = false, dayBucket = 3)
+        val baseRep = MicroAiDeviceReplica()
+        val agg = MicroAiCrdt.aggregate(emptyMap())
+        val posFeat = FloatArray(MicroAiWeightSpec.FEATURE_COUNT).apply {
+            this[MicroAiWeightSpec.IDX_COS_ACTIVE] = 0.85f
+            this[MicroAiWeightSpec.IDX_ERA_PROXIMITY] = 0.90f
+        }
+        val negFeat = FloatArray(MicroAiWeightSpec.FEATURE_COUNT).apply {
+            this[MicroAiWeightSpec.IDX_COS_ACTIVE] = 0.85f
+            this[MicroAiWeightSpec.IDX_ERA_PROXIMITY] = 0.10f
+        }
+        val event = MicroAiTrainingEvent(
+            artistKey = "enigma",
+            artistSlot = 1,
+            artistAffinityBeforePlay = 0.5f,
+            featuresBeforePlay = posFeat,
+            mode = OurWaveMode.PERSONAL,
+            phaseAtStart = WaveMoodPhase.LOCKED,
+            isFocusedArtist = false,
+            endReason = PlaybackEndReason.NATURAL_END,
+            listenedMs = 200_000L,
+            durationMs = 200_000L,
+            completed = true,
+            liked = false,
+            isForeground = true,
+            seekBackCount = 0,
+            seekForwardCount = 0,
+            replayCount = 0,
+            timeContext = tc,
+        )
+        val pointwise = MicroAiLearner.processOutcome(baseRep, agg, event, SessionRepulsionRing(), 0)
+        val withPair = MicroAiLearner.processOutcome(
+            localReplica = baseRep,
+            aggregated = agg,
+            event = event,
+            repulsionRing = SessionRepulsionRing(),
+            autoplayStreakBefore = 0,
+            recentSessionOutcomes = listOf(
+                SessionFeatureHistoryEntry(
+                    features = negFeat,
+                    isPositive = false,
+                    mode = OurWaveMode.PERSONAL,
+                    phase = WaveMoodPhase.LOCKED,
+                    isFocusedArtist = false,
+                    sampleWeight = 1.0f,
+                )
+            ),
+        )
+        val pwEra = pointwise.updatedReplica.deltaWeights[MicroAiWeightSpec.IDX_ERA_PROXIMITY]
+        val pairEra = withPair.updatedReplica.deltaWeights[MicroAiWeightSpec.IDX_ERA_PROXIMITY]
+        assertTrue(pairEra > pwEra, "Pairwise signal should boost separating era feature ($pairEra vs $pwEra)")
+    }
+
+    @Test
+    fun `taste direction vector learns, protects favorite skips, clamps norm, and influences ranker`() {
+        val map = loadBundledMap()
+        val enigmaSlot = map.findSlotByName("Enigma")
+        val nightwishSlot = map.findSlotByName("Nightwish")
+        assertTrue(enigmaSlot >= 0 && nightwishSlot >= 0)
+        val enigmaVec = map.decodeVector(enigmaSlot)!!
+        val tc = LocalTimeContext(month = 12, dayOfMonth = 26, isWeekend = false, dayBucket = 3)
+
+        var rep = MicroAiDeviceReplica()
+        repeat(6) {
+            val agg = MicroAiCrdt.aggregate(mapOf("d" to rep))
+            rep = MicroAiLearner.processOutcome(
+                localReplica = rep,
+                aggregated = agg,
+                event = MicroAiTrainingEvent(
+                    artistKey = "enigma",
+                    artistSlot = enigmaSlot,
+                    artistAffinityBeforePlay = 0.5f,
+                    featuresBeforePlay = null,
+                    mode = OurWaveMode.PERSONAL,
+                    phaseAtStart = WaveMoodPhase.LOCKED,
+                    isFocusedArtist = false,
+                    endReason = PlaybackEndReason.NATURAL_END,
+                    listenedMs = 200_000L,
+                    durationMs = 200_000L,
+                    completed = true,
+                    liked = true,
+                    isForeground = true,
+                    seekBackCount = 0,
+                    seekForwardCount = 0,
+                    replayCount = 0,
+                    timeContext = tc,
+                    itemVector = enigmaVec,
+                    vectorEpoch = map.basisEpoch,
+                ),
+                repulsionRing = SessionRepulsionRing(),
+                autoplayStreakBefore = 0,
+            ).updatedReplica
+        }
+        val afterPosAgg = MicroAiCrdt.aggregate(mapOf("d" to rep))
+        assertEquals(map.basisEpoch, afterPosAgg.tasteVectorEpoch)
+        assertEquals(ArtistVectorMap.DIM, afterPosAgg.tasteVector.size)
+        var normSq = 0.0
+        for (v in afterPosAgg.tasteVector) normSq += v * v
+        assertTrue(kotlin.math.sqrt(normSq) <= MicroAiCrdt.MAX_TASTE_VECTOR_NORM + 1e-4)
+
+        // Skipping a liked/established favorite must NOT alter tasteVector negatively.
+        val beforeSkipVec = rep.tasteVector.toList()
+        val afterFavSkip = MicroAiLearner.processOutcome(
+            localReplica = rep,
+            aggregated = afterPosAgg,
+            event = MicroAiTrainingEvent(
+                artistKey = "enigma",
+                artistSlot = enigmaSlot,
+                artistAffinityBeforePlay = 0.8f,
+                featuresBeforePlay = null,
+                mode = OurWaveMode.PERSONAL,
+                phaseAtStart = WaveMoodPhase.LOCKED,
+                isFocusedArtist = false,
+                endReason = PlaybackEndReason.USER_SKIP,
+                listenedMs = 3_000L,
+                durationMs = 200_000L,
+                completed = false,
+                liked = false,
+                isForeground = true,
+                seekBackCount = 0,
+                seekForwardCount = 0,
+                replayCount = 0,
+                timeContext = tc,
+                itemVector = enigmaVec,
+                vectorEpoch = map.basisEpoch,
+                isLikedBeforePlay = true,
+            ),
+            repulsionRing = SessionRepulsionRing(),
+            autoplayStreakBefore = 0,
+        ).updatedReplica
+        assertEquals(beforeSkipVec, afterFavSkip.tasteVector)
+
+        // Ranker scores track aligned with learned tasteVector positively, and prefers custom track vector when supplied.
+        val oppositeVec = FloatArray(ArtistVectorMap.DIM) { i -> -enigmaVec[i] }
+        val ctx = MicroAiRankingContext.build(
+            map = map,
+            aggregated = afterPosAgg,
+            clusters = TasteClusterSnapshot.EMPTY,
+            sessionMood = OurWaveSessionSnapshot(phase = WaveMoodPhase.LOCKED),
+            repulsionRing = SessionRepulsionRing(),
+            similarityGraph = ArtistSimilarityGraph.EMPTY,
+            mode = OurWaveMode.PERSONAL,
+            focusedArtist = null,
+            recentArtistNames = emptyList(),
+            timeContext = tc,
+            resolveTrackVector = { id -> if (id == "opp") oppositeVec else null },
+        )
+        val alignedTrack = makeTrack("al", "Enigma", "Sadeness")
+        val oppositeTrack = makeTrack("opp", "Enigma", "Opposite Mix")
+        val bdAligned = MicroAiRanker.scoreCandidate(alignedTrack, ctx, 0f, 0f, false, false, false)
+        val bdOpposite = MicroAiRanker.scoreCandidate(oppositeTrack, ctx, 0f, 0f, false, false, false)
+        assertTrue(bdAligned.tasteDirAdj > 0.05f, "Aligned track must get positive tasteDirAdj: ${bdAligned.tasteDirAdj}")
+        assertTrue(bdOpposite.tasteDirAdj < -0.05f, "Opposite track vector must get negative tasteDirAdj: ${bdOpposite.tasteDirAdj}")
     }
 }
