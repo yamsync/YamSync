@@ -130,10 +130,6 @@ internal class OurWaveRemoteBatchBuilder(
             }
         }
         for (h in hiddenArtists) addDislikedArtist(h, allowProtected = true)
-        for (cooled in sessionMood.cooledArtists) {
-            val display = vectorMap?.findSlotByName(cooled)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: cooled
-            addDislikedArtist(display)
-        }
         if (vectorMap != null) {
             for (slot in clusters.dislikedSlots) {
                 if (slot in 0 until vectorMap.artistCount) {
@@ -150,6 +146,19 @@ internal class OurWaveRemoteBatchBuilder(
                 addDislikedArtist(display)
             }
         val dislikedList = dislikedSet.toList()
+        // Keep temporary session skips out of disliked_artists so similar artists stay eligible.
+        val cooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 10 else 16
+        val cooledList = LinkedHashSet<String>(cooledCap).apply {
+            for (cooled in sessionMood.cooledArtists) {
+                if (size >= cooledCap) break
+                val norm = normalizeTrackTastePart(cooled)
+                if (norm.isEmpty() || norm in positiveAnchorArtistKeys) continue
+                val display = vectorMap?.findSlotByName(cooled)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: cooled
+                if (display.lowercase() !in dislikedLower) {
+                    add(display)
+                }
+            }
+        }.toList()
         val recentArtists = recentPastTracks
             .takeLast(6)
             .mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
@@ -207,11 +216,22 @@ internal class OurWaveRemoteBatchBuilder(
         }
 
         val exportedEvents = coordinator.exportSessionEvents(now)
-        val effectiveEvents = if (exportedEvents.isNotEmpty() || sessionMood.positiveAnchors.isEmpty()) {
+        val hasPositiveAnchorEvent = exportedEvents.any { ev ->
+            val evArtist = ev.artist?.let(::normalizeTrackTastePart).orEmpty()
+            evArtist in positiveAnchorArtistKeys &&
+                !ev.disliked &&
+                !ev.notInMood &&
+                (ev.manualPick || ev.endReason == "NATURAL_END" || ev.liked)
+        }
+        val effectiveEvents = if (
+            sessionMood.phase == WaveMoodPhase.EXPLORING ||
+            sessionMood.positiveAnchors.isEmpty() ||
+            hasPositiveAnchorEvent
+        ) {
             exportedEvents
         } else {
-            // Pre-seeded scene waves start locked before the first playback outcome; forward anchors as session events.
-            sessionMood.positiveAnchors.take(2).mapIndexed { idx, anc ->
+            // Ensure active pre-seeded or restored scene anchors stay present ahead of skips in session events.
+            val syntheticAnchors = sessionMood.positiveAnchors.take(2).mapIndexed { idx, anc ->
                 val primaryArt = anc.artists.firstOrNull()
                 RemotePlaybackEvent(
                     trackId = normalizeCanonicalTrackId(anc.id).takeIf { it.isNotBlank() && !it.startsWith("scene:") },
@@ -228,9 +248,10 @@ internal class OurWaveRemoteBatchBuilder(
                     durationMs = anc.durationMs.takeIf { it > 0L } ?: 210_000L,
                     manualPick = true,
                     phase = sessionMood.phase.name,
-                    tsAgoSec = (idx + 1) * 5L,
+                    tsAgoSec = ((exportedEvents.firstOrNull()?.tsAgoSec ?: 0L) + (idx + 1) * 30L),
                 )
             }
+            (syntheticAnchors + exportedEvents).takeLast(RecSysWaveClient.MAX_EVENTS)
         }
 
         val batchId = nextBatchId(now)
@@ -253,6 +274,7 @@ internal class OurWaveRemoteBatchBuilder(
             userSkipRate = aggTaste.userSkipRate,
             tasteArtists = tasteArtists,
             dislikedArtists = dislikedList,
+            cooledArtists = cooledList,
             recentArtists = recentArtists,
             excludeTrackIds = excludeIds,
             excludeBloomB64 = bloomB64,

@@ -645,6 +645,7 @@ internal class RecSysWaveClient(
             excludeTrackIds = trimmed.excludeTrackIds.take(50),
             events = trimmed.events.takeLast(12),
             dislikedArtists = trimmed.dislikedArtists.take(40),
+            cooledArtists = trimmed.cooledArtists.take(12),
         )
         serialized = json.encodeToString(RemoteNextRequest.serializer(), trimmed)
         if (serialized.encodeToByteArray().size <= SAFE_NEXT_BODY_BYTES) return serialized
@@ -666,6 +667,7 @@ internal class RecSysWaveClient(
         const val MAX_EVENTS: Int = 30
         const val MAX_TASTE_ARTISTS: Int = 50
         const val MAX_DISLIKED_ARTISTS: Int = 100
+        const val MAX_COOLED_ARTISTS: Int = 30
         const val MAX_EXCLUDE_TRACK_IDS: Int = 300
         const val MAX_UNPLAYABLE_TRACK_IDS: Int = 30
         const val MAX_NEXT_LIMIT: Int = 25

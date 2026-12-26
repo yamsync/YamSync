@@ -1178,21 +1178,46 @@ class WaveManager(
         preLockedMoodAction = null
         sessionReinforcedTrackKeys.clear()
         ourWaveSessionMood.reset()
-        if (sceneAnchorTracks.isNotEmpty()) {
-            for (anc in sceneAnchorTracks.take(2)) {
-                val dur = anc.durationMs.takeIf { it > 0L } ?: 210_000L
-                ourWaveSessionMood.onTrackOutcome(
-                    track = anc,
-                    listenedMs = dur,
-                    durationMs = dur,
-                    completed = true,
-                    familyId = sceneFamilyId,
-                )
-            }
-        }
         sessionRepulsionRing.reset()
         microAiTasteModelStore?.resetSessionLearningWindow()
         remoteWaveCoordinator?.resetSessionEvents()
+        val waveModeForSeed = OurWaveSeeds.modeForSeeds(seeds)
+        val initialAnchors: List<Pair<FullTrackInfo, Int>> = when {
+            sceneAnchorTracks.isNotEmpty() -> sceneAnchorTracks.take(2).map { it to sceneFamilyId }
+            restoredTrack != null &&
+                restoredTrack.artists.firstOrNull()?.name?.isNotBlank() == true &&
+                (waveModeForSeed == OurWaveMode.PERSONAL || waveModeForSeed == OurWaveMode.TRACK) -> {
+                val map = getArtistVectorMap()
+                val rawArtist = restoredTrack.artists.firstOrNull()?.name.orEmpty()
+                val slot = map?.resolveTrackSlots(restoredTrack.artists, rawArtist)?.primarySlot ?: -1
+                val fam = if (slot >= 0 && map != null) map.familyId(slot) else 0
+                listOf(restoredTrack to fam)
+            }
+            else -> emptyList()
+        }
+        for ((anc, ancFamilyId) in initialAnchors) {
+            val dur = anc.durationMs.takeIf { it > 0L } ?: 210_000L
+            ourWaveSessionMood.onTrackOutcome(
+                track = anc,
+                listenedMs = dur,
+                durationMs = dur,
+                completed = true,
+                familyId = ancFamilyId,
+            )
+            remoteWaveCoordinator?.recordSessionEvent(
+                track = anc,
+                endReason = PlaybackEndReason.NATURAL_END,
+                isForeground = true,
+                listenedMs = dur,
+                durationMs = dur,
+                replays = 0,
+                seekBack = 0,
+                seekForward = 0,
+                liked = false,
+                manualPick = true,
+                phase = WaveMoodPhase.LOCKED.name,
+            )
+        }
         lastEvaluatedOurWavePlayId = null
         ourWaveTraceLogger?.recordSessionStart(
             mode = OurWaveSeeds.modeForSeeds(seeds),

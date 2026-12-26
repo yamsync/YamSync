@@ -146,6 +146,7 @@ internal data class RemoteNextRequest(
     @SerialName("user_skip_rate") val userSkipRate: Float = 0.35f,
     @SerialName("taste_artists") val tasteArtists: List<RemoteTasteArtist> = emptyList(),
     @SerialName("disliked_artists") val dislikedArtists: List<String> = emptyList(),
+    @SerialName("cooled_artists") val cooledArtists: List<String> = emptyList(),
     @SerialName("recent_artists") val recentArtists: List<String> = emptyList(),
     @SerialName("exclude_track_ids") val excludeTrackIds: List<String> = emptyList(),
     @SerialName("exclude_bloom_b64") val excludeBloomB64: String? = null,

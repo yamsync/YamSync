@@ -1076,14 +1076,13 @@ class WaveVibeFixesTest {
         assertEquals(WaveMoodPhase.LOCKED, mood.phase)
         mood.recordActiveAnchorOrigins(listOf("anchor:10675"))
 
-        // Unrelated incompatible macro-family (electronic=1 vs rock=4) requests a tail update and puts d1 first
-        // while softening r1 instead of hard-wiping it immediately.
+        // Unrelated incompatible macro-family (electronic=1 vs rock=4) requests a tail update and focuses
+        // positiveAnchors cleanly on the newly chosen scene instead of mixing disparate vibes.
         val crossAct = mood.onTrackOutcome(danceTrack, listenedMs = 238_000L, durationMs = 244_000L, completed = true, familyId = 1)
         assertTrue(crossAct.shouldRebuildTail)
-        assertEquals("d1", mood.snapshot().positiveAnchors.first().id)
-        assertTrue("r1" in mood.snapshot().positiveAnchors.map { it.id })
+        assertEquals(listOf("d1"), mood.snapshot().positiveAnchors.map { it.id })
 
-        // Continuing in electronic lets the unconfirmed rock anchor fade out naturally.
+        // Continuing in electronic keeps focus inside the active scene.
         mood.onTrackOutcome(danceTrack2, listenedMs = 220_000L, durationMs = 230_000L, completed = true, familyId = 1)
         mood.onTrackOutcome(danceTrack3, listenedMs = 220_000L, durationMs = 230_000L, completed = true, familyId = 1)
         assertFalse("r1" in mood.snapshot().positiveAnchors.map { it.id })
@@ -1143,10 +1142,11 @@ class WaveVibeFixesTest {
     }
 
     @Test
-    fun `multimodal window preserves distinct coexisting scenes when one scene plays multiple artists`() {
+    fun `single scene focus switches cleanly to new incompatible vibe while combining up to 3 anchors inside one scene`() {
         val mood = OurWaveSessionMood()
-        val gregorian1 = makeTrack("g1", "Gregorian", "Moment of Peace")
-        val gregorian2 = makeTrack("g2", "Gregorian", "Voyage Voyage")
+        val gregorian = makeTrack("g1", "Gregorian", "Moment of Peace")
+        val enigma = makeTrack("e1", "Enigma", "Sadeness")
+        val schiller = makeTrack("s1", "Schiller", "Everything")
         val garbage = makeTrack("r1", "Garbage", "Milk")
         val placebo = makeTrack("r2", "Placebo", "Every You Every Me")
         val cranberries = makeTrack("r3", "The Cranberries", "Zombie")
@@ -1154,15 +1154,40 @@ class WaveVibeFixesTest {
         val rockGroup = setOf("Garbage", "Placebo", "The Cranberries")
         val rockMatcher: (FullTrackInfo) -> Boolean = { anc -> anc.artists.firstOrNull()?.name in rockGroup }
 
-        mood.onTrackOutcome(gregorian1, 200_000L, 210_000L, completed = true, familyId = 7)
-        mood.onTrackOutcome(gregorian2, 200_000L, 210_000L, completed = true, familyId = 7)
+        // Within one compatible scene (ambient/newage + electronic), up to 3 anchors reinforce the single vibe.
+        mood.onTrackOutcome(gregorian, 200_000L, 210_000L, completed = true, familyId = 7)
+        mood.onTrackOutcome(enigma, 200_000L, 210_000L, completed = true, familyId = 7)
+        mood.onTrackOutcome(schiller, 200_000L, 210_000L, completed = true, familyId = 1)
+        assertEquals(
+            setOf("Gregorian", "Enigma", "Schiller"),
+            mood.snapshot().positiveAnchors.map { it.artists.first().name }.toSet(),
+        )
+
+        // Switching to an incompatible rock scene focuses positiveAnchors exclusively on rock instead of blending.
         mood.onTrackOutcome(garbage, 200_000L, 210_000L, completed = true, familyId = 4, isRelatedAnchor = rockMatcher)
         mood.onTrackOutcome(placebo, 200_000L, 210_000L, completed = true, familyId = 4, isRelatedAnchor = rockMatcher)
         mood.onTrackOutcome(cranberries, 200_000L, 210_000L, completed = true, familyId = 4, isRelatedAnchor = rockMatcher)
 
         val anchorArtists = mood.snapshot().positiveAnchors.map { it.artists.first().name }
-        assertTrue("Gregorian" in anchorArtists, "Confirmed scene 1 must stay in multimodal positiveAnchors: $anchorArtists")
-        assertTrue(anchorArtists.any { it in rockGroup }, "Active scene 2 must coexist in positiveAnchors: $anchorArtists")
+        assertTrue(anchorArtists.all { it in rockGroup }, "Incompatible prior vibe must not blur active scene: $anchorArtists")
+        assertEquals(3, anchorArtists.size)
+    }
+
+    @Test
+    fun `exploring skips cap cooled artists window so favorite scenes never stay locked out for 20+ skips`() {
+        val mood = OurWaveSessionMood()
+        repeat(22) { idx ->
+            mood.onTrackOutcome(
+                makeTrack("exp_$idx", "Artist$idx", "Track $idx"),
+                listenedMs = 2_000L,
+                durationMs = 200_000L,
+                completed = false,
+            )
+        }
+        val cooled = mood.snapshot().cooledArtists
+        assertTrue(cooled.size <= 16, "Exploring cooledArtists must be capped to prevent scorching all scenes: $cooled")
+        assertFalse("artist0" in cooled, "Earliest exploring skip must have rotated out: $cooled")
+        assertTrue("artist21" in cooled, "Most recent exploring skip should still be cooled: $cooled")
     }
 
     @Test

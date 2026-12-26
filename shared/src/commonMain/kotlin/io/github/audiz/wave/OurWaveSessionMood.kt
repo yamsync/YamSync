@@ -92,6 +92,7 @@ internal class OurWaveSessionMood {
     private var _consecutiveMoodSkipWeight: Float = 0f
     private var _consecutiveAnchorSkipWeight: Float = 0f
     private var nextSceneId: Int = 1
+    private var activeSceneId: Int = 0
     // Непрерывная серия скипов до первого положительного/нейтрального трека (не сбрасывается на промежуточных rebuild).
     private var _totalSkipStreak: Int = 0
     private var skipStreakStartConfidence: Float = 0f
@@ -122,7 +123,7 @@ internal class OurWaveSessionMood {
     private val weightedAnchors = LinkedHashMap<String, WeightedAnchor>()
     private val sessionArtistScores = HashMap<String, Float>()
     private val genreWeights = HashMap<String, Float>()
-    private val cooledArtistWeights = HashMap<String, Float>()
+    private val cooledArtistWeights = LinkedHashMap<String, Float>()
     private val activeAnchorSkipCounts = HashMap<String, Int>()
     private val cooledFamilyWeights = HashMap<Int, Float>()
     private val weightedYears = ArrayList<WeightedYear>()
@@ -142,6 +143,7 @@ internal class OurWaveSessionMood {
         _consecutiveMoodSkipWeight = 0f
         _consecutiveAnchorSkipWeight = 0f
         nextSceneId = 1
+        activeSceneId = 0
         _totalSkipStreak = 0
         skipStreakStartConfidence = 0f
         weightedAnchors.clear()
@@ -196,6 +198,7 @@ internal class OurWaveSessionMood {
             _moodConfidence = 0f
             _shiftRatio = 0f
             nextSceneId = 1
+            activeSceneId = 0
             weightedAnchors.clear()
             sessionArtistScores.clear()
             activeAnchorSkipCounts.clear()
@@ -347,6 +350,9 @@ internal class OurWaveSessionMood {
                         familyId = familyId,
                         sceneId = matchedSceneId,
                     )
+                    if (activeSceneId == 0 && matchedSceneId > 0) {
+                        activeSceneId = matchedSceneId
+                    }
                 }
                 val newlyLocked = prevPhase == WaveMoodPhase.EXPLORING && currentPhaseLocked() == WaveMoodPhase.LOCKED
                 if (newlyLocked) {
@@ -457,7 +463,14 @@ internal class OurWaveSessionMood {
                     }
                 }
                 if (primaryArtist.isNotEmpty() && !isTrackOnlyAnchorSkip) {
-                    cooledArtistWeights[primaryArtist] = ((cooledArtistWeights[primaryArtist] ?: 0f) + 1.0f).coerceAtMost(2.5f)
+                    val nextCool = ((cooledArtistWeights.remove(primaryArtist) ?: 0f) + 1.0f).coerceAtMost(2.5f)
+                    cooledArtistWeights[primaryArtist] = nextCool
+                    if (!wasLockedOrShifting) {
+                        while (cooledArtistWeights.size > MAX_EXPLORING_COOLED_ARTISTS) {
+                            val oldest = cooledArtistWeights.keys.firstOrNull() ?: break
+                            cooledArtistWeights.remove(oldest)
+                        }
+                    }
                 }
                 val genre = track.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart).orEmpty()
                 if (genre.isNotEmpty() && !isTrackOnlyAnchorSkip) {
@@ -513,6 +526,7 @@ internal class OurWaveSessionMood {
                     _consecutiveMoodSkipWeight = 0f
                     _consecutiveAnchorSkipWeight = 0f
                     nextSceneId = 1
+                    activeSceneId = 0
                     skipStreakStartConfidence = 0f
                     SessionMoodAction(
                         shouldRebuildTail = true,
@@ -593,26 +607,14 @@ internal class OurWaveSessionMood {
         } else {
             eligible
         }
-        if (pool.size <= MAX_POSITIVE_ANCHORS) return pool
-
-        // Pick one leader per distinct active scene first so 2-3 coexisting moods are not crowded out by one scene.
-        val selected = ArrayList<WeightedAnchor>(MAX_POSITIVE_ANCHORS)
-        val seenScenes = HashSet<Int>(MAX_POSITIVE_ANCHORS)
-        val selectedIds = HashSet<String>(MAX_POSITIVE_ANCHORS)
-        for (anc in pool) {
-            if (selected.size >= MAX_POSITIVE_ANCHORS) break
-            if (anc.sceneId <= 0 || seenScenes.add(anc.sceneId)) {
-                selected.add(anc)
-                selectedIds.add(anc.track.id)
-            }
+        // Keep active positive anchors focused on the single active vibe/scene instead of blending
+        // multiple disparate genres simultaneously.
+        val focusedPool = if (activeSceneId > 0) {
+            pool.filter { it.sceneId == activeSceneId }.ifEmpty { pool }
+        } else {
+            pool
         }
-        for (anc in pool) {
-            if (selected.size >= MAX_POSITIVE_ANCHORS) break
-            if (selectedIds.add(anc.track.id)) {
-                selected.add(anc)
-            }
-        }
-        return selected
+        return focusedPool.take(MAX_POSITIVE_ANCHORS)
     }
 
     private fun resolveSceneIdLocked(
@@ -628,7 +630,8 @@ internal class OurWaveSessionMood {
             val ancArtist = anc.track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart).orEmpty()
             if (primaryArtist.isNotEmpty() && ancArtist == primaryArtist) return anc.sceneId
             if (isRelatedAnchor != null && isRelatedAnchor(anc.track)) return anc.sceneId
-            if (isRelatedAnchor == null && familyId > 0 && anc.familyId > 0 && familyId == anc.familyId) return anc.sceneId
+            if (familyId > 0 && anc.familyId > 0 && areCompatibleSessionFamilies(familyId, anc.familyId)) return anc.sceneId
+            if (isRelatedAnchor == null && (familyId <= 0 || anc.familyId <= 0)) return anc.sceneId
             if (isFromActiveAnchorOrigin && trackOrigin != null && normalizeCanonicalTrackId(anc.track.id) == normalizeCanonicalTrackId(trackOrigin)) {
                 return anc.sceneId
             }
@@ -764,10 +767,15 @@ internal class OurWaveSessionMood {
                 addedCrossSceneDirection = !isFromActiveAnchorOrigin &&
                     !matchedAnyRelatedAnchor &&
                     hasIncompatibleExistingAnchor
+                if (addedCrossSceneDirection) {
+                    genreWeights.entries.removeAll { it.value > 0f }
+                    sessionArtistScores.clear()
+                }
             } else {
                 decayAll(anchorFactor = STEP_DECAY, positiveGenreFactor = GENRE_STEP_DECAY)
             }
         }
+        activeSceneId = sceneId
         _shiftRatio = 0f
         _consecutiveMoodSkips = 0
         _consecutiveAnchorSkips = 0
@@ -953,8 +961,9 @@ internal class OurWaveSessionMood {
         const val SHIFT_RATIO_LOW = 0.35f
         const val SHIFT_RATIO_HIGH = 0.65f
         const val EXPLORING_SKIPS_TO_SHIFT = 4
+        const val MAX_EXPLORING_COOLED_ARTISTS = 16
         const val STEP_DECAY = 0.84f
-        const val CROSS_SCENE_DECAY = 0.72f
+        const val CROSS_SCENE_DECAY = 0.30f
         const val GENRE_STEP_DECAY = 0.55f
         const val NEUTRAL_DECAY = 0.82f
         const val SKIP_DECAY = 0.65f
@@ -980,10 +989,8 @@ internal class OurWaveSessionMood {
             familyPairKey(1, 2), // electronic <-> pop
             familyPairKey(1, 7), // electronic <-> ambient/newage
             familyPairKey(2, 4), // pop <-> rock
-            familyPairKey(2, 7), // pop <-> ambient/newage
             familyPairKey(2, 8), // pop <-> jazz/blues
             familyPairKey(4, 5), // rock <-> metal
-            familyPairKey(4, 7), // rock/dreampop <-> ambient/newage
             familyPairKey(4, 10), // rock <-> country
             familyPairKey(6, 7), // folk/classical <-> ambient/newage
             familyPairKey(6, 13), // folk/classical <-> world
