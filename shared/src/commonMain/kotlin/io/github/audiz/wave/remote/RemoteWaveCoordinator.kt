@@ -189,6 +189,15 @@ internal class RemoteWaveCoordinator(
     }
 
     fun exportSessionEvents(now: Long = nowMs()): List<RemotePlaybackEvent> = synchronized(lock) {
+        // Drop stale events from earlier listening hours so old one-off plays cannot hijack active session state.
+        while (sessionEvents.isNotEmpty()) {
+            val head = sessionEvents.first()
+            if (head.recordedAtMs <= now && now - head.recordedAtMs > SESSION_EVENT_MAX_AGE_MS) {
+                sessionEvents.removeFirst()
+            } else {
+                break
+            }
+        }
         sessionEvents.map { ev ->
             RemotePlaybackEvent(
                 trackId = ev.trackId.takeIf { it.isNotBlank() },
@@ -514,6 +523,7 @@ internal class RemoteWaveCoordinator(
     companion object {
         private const val TAG = "RemoteWaveCoordinator"
         private const val MAX_SESSION_EVENTS = 30
+        internal const val SESSION_EVENT_MAX_AGE_MS = 90L * 60_000L
         private const val MAX_RECENT_REMOTE_TRACKS = 2_500
         private const val MAX_TRACK_VECTOR_CACHE = 512
         private const val MAX_REASON_CACHE = 512

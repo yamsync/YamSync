@@ -451,6 +451,48 @@ class RemoteWaveClientTest {
             assertFalse(client.isReadyForRequests(), "Circuit breaker must open after 3 consecutive 5xx errors")
             fakeNow += 120_000L
             assertTrue(client.isReadyForRequests(), "Circuit breaker must close again after cooldown")
+
+            // 6. Stale session events older than 90 minutes are pruned before sending to server
+            val oldTrack = FullTrackInfo(
+                id = "990001",
+                title = "Old Play",
+                artists = listOf(FullArtistInfo(id = 1L, name = "Old Artist")),
+                durationMs = 200_000L,
+            )
+            val freshTrack = FullTrackInfo(
+                id = "990002",
+                title = "Fresh Play",
+                artists = listOf(FullArtistInfo(id = 2L, name = "Fresh Artist")),
+                durationMs = 200_000L,
+            )
+            coordinator.resetSessionEvents()
+            coordinator.recordSessionEvent(
+                track = oldTrack,
+                endReason = PlaybackEndReason.NATURAL_END,
+                isForeground = true,
+                listenedMs = 200_000L,
+                durationMs = 200_000L,
+                replays = 0,
+                seekBack = 0,
+                seekForward = 0,
+                liked = false,
+                phase = "LOCKED",
+            )
+            fakeNow += RemoteWaveCoordinator.SESSION_EVENT_MAX_AGE_MS + 60_000L
+            coordinator.recordSessionEvent(
+                track = freshTrack,
+                endReason = PlaybackEndReason.NATURAL_END,
+                isForeground = true,
+                listenedMs = 200_000L,
+                durationMs = 200_000L,
+                replays = 0,
+                seekBack = 0,
+                seekForward = 0,
+                liked = false,
+                phase = "LOCKED",
+            )
+            val exported = coordinator.exportSessionEvents(fakeNow)
+            assertEquals(listOf("Fresh Artist"), exported.map { it.artist })
         } finally {
             scope.cancel()
             server.stop(0)

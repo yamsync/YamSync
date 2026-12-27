@@ -67,7 +67,7 @@ internal class OurWaveRemoteBatchBuilder(
         deadTrackIdsStore = deadTrackIdsStore,
     )
 
-    private data class RemoteSuppressionLists(
+    internal data class RemoteSuppressionLists(
         val dislikedArtists: List<String>,
         val cooledArtists: List<String>,
     )
@@ -75,7 +75,10 @@ internal class OurWaveRemoteBatchBuilder(
     private data class ScoredRemoteTrack(
         val track: FullTrackInfo,
         val clientScore: Float,
+        val localScore: Float,
         val isLiked: Boolean,
+        val isActiveAnchor: Boolean,
+        val hardRejected: Boolean,
         val frozenFeatures: List<Float>,
         val priorScore: Float,
         val personalOffset: Float,
@@ -123,6 +126,7 @@ internal class OurWaveRemoteBatchBuilder(
             aggTaste = aggTaste,
             sessionMood = sessionMood,
             vectorMap = vectorMap,
+            repulsionRing = getSessionRepulsionRing(),
         )
         val recentArtists = recentPastTracks
             .takeLast(6)
@@ -303,93 +307,16 @@ internal class OurWaveRemoteBatchBuilder(
         aggTaste: AggregatedTasteModel,
         sessionMood: OurWaveSessionSnapshot,
         vectorMap: ArtistVectorMap?,
-    ): RemoteSuppressionLists {
-        val positiveAnchorArtistKeys = sessionMood.positiveAnchors
-            .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart)?.takeIf { n -> n.isNotEmpty() } }
-            .toHashSet()
-        val likedArtistKeys = HashSet<String>(likes.size * 2).apply {
-            for (entry in likes) {
-                for (rawArt in entry.artist.split(",")) {
-                    val norm = normalizeTrackTastePart(rawArt)
-                    if (norm.isNotEmpty()) add(norm)
-                }
-            }
-        }
-
-        val dislikedSet = LinkedHashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS)
-        val dislikedLower = HashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS * 2)
-        fun addDislikedArtist(rawName: String, allowProtected: Boolean = false) {
-            val trimmed = rawName.trim()
-            if (trimmed.isEmpty() || dislikedSet.size >= RecSysWaveClient.MAX_DISLIKED_ARTISTS) return
-            val norm = normalizeTrackTastePart(trimmed)
-            if (!allowProtected && norm in positiveAnchorArtistKeys) return
-            if (dislikedLower.add(trimmed.lowercase())) {
-                dislikedSet.add(trimmed)
-            }
-        }
-
-        // Reserve disliked_artists for explicit hides and severe zero-listen rejections so
-        // ordinary skips never suppress nearby scenes the user still wants.
-        for (h in hiddenArtists) addDislikedArtist(h, allowProtected = true)
-        val sortedArtistTasteNeg = aggTaste.artistTaste.entries
-            .asSequence()
-            .filter { it.key.isNotBlank() && it.value.negW >= 1.5f }
-            .sortedByDescending { it.value.negW }
-            .toList()
-        for ((normName, at) in sortedArtistTasteNeg) {
-            if (normName in likedArtistKeys) continue
-            if (at.negW >= 4.0f && at.posW <= 0.01f) {
-                val display = vectorMap?.findSlotByName(normName)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: normName
-                addDislikedArtist(display)
-            }
-        }
-
-        // Suppress session-skipped and chronically skipped exact artists via cooled_artists
-        // without penalizing neighboring artists in the active scene.
-        val sessionCooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 12 else 20
-        val totalCooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 48 else RecSysWaveClient.MAX_COOLED_ARTISTS
-        val cooledSet = LinkedHashSet<String>(totalCooledCap)
-        val cooledLower = HashSet<String>(totalCooledCap * 2)
-        fun addCooledArtist(rawName: String, cap: Int = totalCooledCap) {
-            if (cooledSet.size >= cap) return
-            val trimmed = rawName.trim()
-            val norm = normalizeTrackTastePart(trimmed)
-            if (norm.isEmpty() || norm in positiveAnchorArtistKeys) return
-            val display = vectorMap?.findSlotByName(norm)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: trimmed
-            val key = display.lowercase()
-            if (key !in dislikedLower && cooledLower.add(key)) {
-                cooledSet.add(display)
-            }
-        }
-        for (cooled in sessionMood.cooledArtists) {
-            addCooledArtist(cooled, cap = sessionCooledCap)
-        }
-        for ((normName, at) in sortedArtistTasteNeg) {
-            if (cooledSet.size >= totalCooledCap) break
-            if (normName in likedArtistKeys) continue
-            val strictZeroListenSkip = at.negW >= 1.5f && at.posW <= 0.01f
-            val persistentRejection = at.negW >= 2.75f && at.negW >= at.posW * 1.8f
-            if (strictZeroListenSkip || persistentRejection) {
-                addCooledArtist(normName)
-            }
-        }
-        profile.artistWeights.entries
-            .asSequence()
-            .filter { it.key.isNotBlank() && it.value <= -1.2f }
-            .sortedBy { it.value }
-            .forEach { (normName, _) ->
-                if (cooledSet.size >= totalCooledCap) return@forEach
-                if (normName in likedArtistKeys) return@forEach
-                val existingPos = aggTaste.artistTaste[normName]?.posW ?: 0f
-                if (existingPos <= 0.05f) {
-                    addCooledArtist(normName)
-                }
-            }
-        return RemoteSuppressionLists(
-            dislikedArtists = dislikedSet.toList(),
-            cooledArtists = cooledSet.toList(),
-        )
-    }
+        repulsionRing: SessionRepulsionRing? = null,
+    ): RemoteSuppressionLists = Companion.buildSuppressionLists(
+        hiddenArtists = hiddenArtists,
+        likes = likes,
+        profile = profile,
+        aggTaste = aggTaste,
+        sessionMood = sessionMood,
+        vectorMap = vectorMap,
+        repulsionRing = repulsionRing,
+    )
 
     private fun buildExcludeBloom(
         mode: OurWaveMode,
@@ -613,6 +540,9 @@ internal class OurWaveRemoteBatchBuilder(
         } else {
             1f
         }
+        val activeAnchorArtistKeys = sessionMood.positiveAnchors
+            .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart)?.takeIf { n -> n.isNotEmpty() } }
+            .toHashSet()
         val audioFeatures = getAudioFeaturesByTaste()
         val acousticTarget = OurWaveRanker.buildAcousticTarget(sessionMood, audioFeatures)
         val scored = filtered.mapIndexed { idx, track ->
@@ -623,6 +553,7 @@ internal class OurWaveRemoteBatchBuilder(
             val freshAdj = statsView.freshnessAdjustment(keys, now, isOffline = false)
             val isLiked = keys.any { it in profile.likedKeys }
             val isSoft = keys.any { it in profile.softLikedKeys }
+            val isActiveAnchorArtist = normArt.isNotEmpty() && normArt in activeAnchorArtistKeys
             val bd = MicroAiRanker.scoreCandidate(
                 track = track,
                 context = rankingCtx,
@@ -632,10 +563,6 @@ internal class OurWaveRemoteBatchBuilder(
                 isLiked = isLiked,
                 isSoftLiked = isSoft,
             )
-            var deltaDot = 0f
-            for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
-                deltaDot += aggTaste.deltaWeights[k] * bd.features[k]
-            }
             val acousticOffset = if (acousticTarget != null) {
                 OurWaveRanker.scoreAcousticAlignmentOrNull(keys, acousticTarget, audioFeatures)
             } else {
@@ -643,17 +570,21 @@ internal class OurWaveRemoteBatchBuilder(
             }
             val zRank = (meanRank - idx) / stdRank
             val negArtistPen = if (rawArtW <= -0.5f) -1.5f else 0f
-            val clientScore = zRank +
-                0.35f * deltaDot.coerceIn(-4f, 4f) +
-                0.50f * bd.tasteDirAdj +
-                0.25f * freshAdj.coerceIn(-2f, 2f) +
+            val clientScore = REMOTE_RANK_WEIGHT * zRank +
+                LOCAL_SCORE_WEIGHT * bd.logit.coerceIn(-4f, 4f) +
                 (acousticOffset ?: 0f) +
                 negArtistPen
+            val hardRejected = !isLiked && !isActiveAnchorArtist &&
+                (bd.features[MicroAiWeightSpec.IDX_DISLIKE_SIM] >= HARD_REJECT_SIGNAL_THRESHOLD ||
+                    bd.features[MicroAiWeightSpec.IDX_REPULSION_TWIN] >= HARD_REJECT_SIGNAL_THRESHOLD)
             val dto = findRemoteDto(track)
             ScoredRemoteTrack(
                 track = track,
                 clientScore = clientScore,
+                localScore = bd.logit,
                 isLiked = isLiked,
+                isActiveAnchor = isActiveAnchorArtist,
+                hardRejected = hardRejected,
                 frozenFeatures = bd.features.map { v ->
                     val clean = if (v.isFinite()) v.coerceIn(-10f, 10f) else 0f
                     round4(clean)
@@ -664,11 +595,17 @@ internal class OurWaveRemoteBatchBuilder(
                 reasonCode = dto?.reasonCode?.takeIf { it.isNotBlank() },
                 itemVerifyToken = dto?.itemVerifyToken,
             )
-        }.sortedByDescending { it.clientScore }
+        }
 
-        val spaced = spaceConsecutiveSameArtist(
-            items = scored,
-            limit = batchSize,
+        val spaced = selectRerankedRemoteItems(
+            scored = scored,
+            phase = sessionMood.phase,
+            mode = mode,
+            batchSize = batchSize,
+            scoreOf = { it.clientScore },
+            localScoreOf = { it.localScore },
+            isHardRejected = { it.hardRejected },
+            isProtected = { it.isLiked || it.isActiveAnchor },
             primaryArtistKey = { item ->
                 normalizeTrackTastePart(item.track.artists.firstOrNull()?.name.orEmpty())
             },
@@ -761,6 +698,147 @@ internal class OurWaveRemoteBatchBuilder(
 
     companion object {
         private const val REMOTE_ENRICH_HEADROOM = 8
+        internal const val REMOTE_RANK_WEIGHT = 0.65f
+        internal const val LOCAL_SCORE_WEIGHT = 0.55f
+        internal const val HARD_REJECT_SIGNAL_THRESHOLD = 0.85f
+        internal const val LOCKED_TAIL_MIN_SCORE = -1.2f
+        internal const val MIN_LOCKED_REMOTE_BATCH = 6
+
+        internal fun buildSuppressionLists(
+            hiddenArtists: Set<String>,
+            likes: List<LikedTrackEntry>,
+            profile: OurWaveTasteProfile,
+            aggTaste: AggregatedTasteModel,
+            sessionMood: OurWaveSessionSnapshot,
+            vectorMap: ArtistVectorMap?,
+            repulsionRing: SessionRepulsionRing? = null,
+        ): RemoteSuppressionLists {
+            val positiveAnchorArtistKeys = sessionMood.positiveAnchors
+                .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart)?.takeIf { n -> n.isNotEmpty() } }
+                .toHashSet()
+            val likedArtistKeys = HashSet<String>(likes.size * 2).apply {
+                for (entry in likes) {
+                    for (rawArt in entry.artist.split(",")) {
+                        val norm = normalizeTrackTastePart(rawArt)
+                        if (norm.isNotEmpty()) add(norm)
+                    }
+                }
+            }
+
+            val dislikedSet = LinkedHashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS)
+            val dislikedLower = HashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS * 2)
+            fun addDislikedArtist(rawName: String, allowProtected: Boolean = false) {
+                val trimmed = rawName.trim()
+                if (trimmed.isEmpty() || dislikedSet.size >= RecSysWaveClient.MAX_DISLIKED_ARTISTS) return
+                val norm = normalizeTrackTastePart(trimmed)
+                if (!allowProtected && norm in positiveAnchorArtistKeys) return
+                if (dislikedLower.add(trimmed.lowercase())) {
+                    dislikedSet.add(trimmed)
+                }
+            }
+
+            // Reserve disliked_artists for explicit hides and severe zero-listen rejections so
+            // ordinary skips never suppress nearby scenes the user still wants.
+            for (h in hiddenArtists) addDislikedArtist(h, allowProtected = true)
+            val sortedArtistTasteNeg = aggTaste.artistTaste.entries
+                .asSequence()
+                .filter { it.key.isNotBlank() && it.value.negW >= 1.5f }
+                .sortedByDescending { it.value.negW }
+                .toList()
+            for ((normName, at) in sortedArtistTasteNeg) {
+                if (normName in likedArtistKeys) continue
+                if (at.negW >= 4.0f && at.posW <= 0.01f) {
+                    val display = vectorMap?.findSlotByName(normName)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: normName
+                    addDislikedArtist(display)
+                }
+            }
+
+            // Suppress session-skipped and chronically skipped exact artists via cooled_artists
+            // without penalizing neighboring artists in the active scene.
+            val sessionCooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 16 else 24
+            val totalCooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 48 else RecSysWaveClient.MAX_COOLED_ARTISTS
+            val cooledSet = LinkedHashSet<String>(totalCooledCap)
+            val cooledLower = HashSet<String>(totalCooledCap * 2)
+            fun addCooledArtist(rawName: String, cap: Int = totalCooledCap) {
+                if (cooledSet.size >= cap) return
+                val trimmed = rawName.trim()
+                val norm = normalizeTrackTastePart(trimmed)
+                if (norm.isEmpty() || norm in positiveAnchorArtistKeys) return
+                val display = vectorMap?.findSlotByName(norm)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: trimmed
+                val key = display.lowercase()
+                if (key !in dislikedLower && cooledLower.add(key)) {
+                    cooledSet.add(display)
+                }
+            }
+            for (cooled in sessionMood.cooledArtists) {
+                addCooledArtist(cooled, cap = sessionCooledCap)
+            }
+            if (repulsionRing != null) {
+                for (entry in repulsionRing.activeEntriesNewestFirst()) {
+                    val name = when {
+                        entry.slot >= 0 && vectorMap != null -> vectorMap.displayName(entry.slot)
+                        else -> entry.artistKey
+                    }
+                    addCooledArtist(name, cap = sessionCooledCap)
+                }
+            }
+            for ((normName, at) in sortedArtistTasteNeg) {
+                if (cooledSet.size >= totalCooledCap) break
+                if (normName in likedArtistKeys) continue
+                val strictZeroListenSkip = at.negW >= 1.5f && at.posW <= 0.01f
+                // Match local taste cluster dislike thresholds so rejected artists do not leak back from the server.
+                val persistentRejection = at.negW >= 2.0f && at.negW > at.posW * 1.5f
+                if (strictZeroListenSkip || persistentRejection) {
+                    addCooledArtist(normName)
+                }
+            }
+            profile.artistWeights.entries
+                .asSequence()
+                .filter { it.key.isNotBlank() && it.value <= -1.2f }
+                .sortedBy { it.value }
+                .forEach { (normName, _) ->
+                    if (cooledSet.size >= totalCooledCap) return@forEach
+                    if (normName in likedArtistKeys) return@forEach
+                    val existingPos = aggTaste.artistTaste[normName]?.posW ?: 0f
+                    if (existingPos <= 0.05f) {
+                        addCooledArtist(normName)
+                    }
+                }
+            return RemoteSuppressionLists(
+                dislikedArtists = dislikedSet.toList(),
+                cooledArtists = cooledSet.toList(),
+            )
+        }
+
+        internal fun <T> selectRerankedRemoteItems(
+            scored: List<T>,
+            phase: WaveMoodPhase,
+            mode: OurWaveMode,
+            batchSize: Int,
+            scoreOf: (T) -> Float,
+            localScoreOf: (T) -> Float,
+            isHardRejected: (T) -> Boolean,
+            isProtected: (T) -> Boolean,
+            primaryArtistKey: (T) -> String,
+        ): List<T> {
+            if (scored.isEmpty() || batchSize <= 0) return emptyList()
+            val withoutRejected = scored.filterNot(isHardRejected).ifEmpty { scored }
+            val sorted = withoutRejected.sortedByDescending(scoreOf)
+            val trimmed = if (phase == WaveMoodPhase.LOCKED && mode != OurWaveMode.DISCOVER) {
+                val minKeep = minOf(MIN_LOCKED_REMOTE_BATCH, batchSize, sorted.size)
+                val eligible = sorted.filter { item ->
+                    isProtected(item) || localScoreOf(item) >= LOCKED_TAIL_MIN_SCORE
+                }
+                if (eligible.size >= minKeep) eligible else sorted.take(minKeep)
+            } else {
+                sorted
+            }
+            return spaceConsecutiveSameArtist(
+                items = trimmed,
+                limit = batchSize,
+                primaryArtistKey = primaryArtistKey,
+            )
+        }
 
         internal fun syncActiveAnchorEvents(
             exportedEvents: List<RemotePlaybackEvent>,

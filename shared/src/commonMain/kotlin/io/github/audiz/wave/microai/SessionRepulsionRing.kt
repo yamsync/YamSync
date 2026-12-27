@@ -84,6 +84,20 @@ internal class SessionRepulsionRing(
         entries.toList() to stepCounter
     }
 
+    fun activeEntriesNewestFirst(minDecay: Float = 0.10f): List<RepulsionEntry> = synchronized(lock) {
+        if (entries.isEmpty()) return@synchronized emptyList()
+        val out = ArrayList<RepulsionEntry>(entries.size)
+        for (idx in entries.lastIndex downTo 0) {
+            val entry = entries[idx]
+            val age = (stepCounter - entry.addedStep).coerceAtLeast(0)
+            val decay = DECAY_BASE.pow(age) * entry.strength
+            if (decay >= minDecay) {
+                out.add(entry)
+            }
+        }
+        out
+    }
+
     fun evaluate(
         map: ArtistVectorMap?,
         candSlots: TrackSlotMatch?,
