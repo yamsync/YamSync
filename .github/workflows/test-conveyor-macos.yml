@@ -53,14 +53,18 @@ jobs:
         env:
           CONVEYOR_AGREE_TO_LICENSE: "1"
         run: |
-          conveyor --output-dir=output -Kapp.machines=mac.aarch64 make mac-zip
-          conveyor --output-dir=output -Kapp.machines=mac.amd64 make mac-zip
+          set -euo pipefail
+          mkdir -p release-macos
+          conveyor --console=plain --show-log=error -Kapp.machines=[mac.aarch64] make mac-zip
+          cp output/*.zip release-macos/
+          conveyor --console=plain --show-log=error -Kapp.machines=[mac.amd64] make mac-zip
+          cp output/*.zip release-macos/
 
       - name: Verify generated macOS packages
         run: |
           set -euo pipefail
-          ls -lh output/
-          for zip in output/*.zip; do
+          ls -lh release-macos/
+          for zip in release-macos/*.zip; do
             echo "=== Checking $zip ==="
             TMPDIR=$(mktemp -d)
             unzip -q "$zip" -d "$TMPDIR"
@@ -72,4 +76,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: conveyor-macos-test
-          path: output/*.zip
+          path: release-macos/*.zip
