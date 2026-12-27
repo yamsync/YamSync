@@ -124,9 +124,10 @@ internal fun PlaylistTrackRow(
         )
         .pointerHoverIcon(PointerIcon.Hand)
 
-    val sourceWatermark = remember(track.id, track.realId) {
+    val isOverridden = LocalTrackOverrideCatalog.current?.hasAudioOverride(track.id) == true
+    val sourceWatermark = remember(track.id, track.realId, isOverridden) {
         val isLocal = isLocalTrackId(track.id) || isLocalTrackId(track.realId)
-        resolveTrackSourceShortLabel(track.id, isLocal)
+        resolveTrackSourceShortLabel(track.id, isLocal, isOverridden = isOverridden)
             ?.takeIf { it != "ЯМ" }
             ?.uppercase()
     }

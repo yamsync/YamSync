@@ -38,6 +38,7 @@ data class PlayerUiState(
     val isQueueOpen: Boolean = false,
     val upNextCount: Int = 0,
     val isLocalTrack: Boolean = false,
+    val isOverriddenStream: Boolean = false,
     val trackId: String? = null,
     val trackArtists: List<FullArtistInfo> = emptyList(),
     val isSpectrumVisualizerEnabled: Boolean = true,
@@ -55,7 +56,7 @@ data class PlayerUiState(
         get() = waveSource.badgeLabel.takeIf { isWave }
 
     val trackSourceLabel: String?
-        get() = resolveTrackSourceShortLabel(trackId, isLocalTrack)
+        get() = resolveTrackSourceShortLabel(trackId, isLocalTrack, isOverridden = isOverriddenStream)
 
     val contextLabel: String
         get() = when {

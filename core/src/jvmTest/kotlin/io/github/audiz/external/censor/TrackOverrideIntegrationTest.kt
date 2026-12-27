@@ -86,12 +86,14 @@ class TrackOverrideIntegrationTest {
         assertEquals("mp3", meta.codec)
         assertEquals(fakeMp3.size.toLong(), meta.totalSizeBytes)
         assertEquals(0, meta.aesKey.size)
+        assertTrue(meta.isExternalOverride)
 
         val chunk = mediaClient.fetchEncryptedRange(meta.directUrl, 100L, 199L)
         assertContentEquals(fakeMp3.copyOfRange(100, 200), chunk)
 
         val downloaded = mediaClient.downloadTrackAudio("777:99999", quality = "2")
         assertEquals("mp3", downloaded.codec)
+        assertTrue(downloaded.isExternalOverride)
         assertContentEquals(fakeMp3, downloaded.result)
 
         val batch = mediaClient.getBatchTrackDownloadInfo(listOf("777:99999"), quality = "1")

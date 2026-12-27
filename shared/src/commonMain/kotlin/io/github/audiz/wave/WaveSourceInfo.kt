@@ -24,13 +24,18 @@ fun resolveWaveEngineSource(seeds: List<String>): WaveEngineSource {
     }
 }
 
-fun resolveTrackSourceShortLabel(trackId: String?, isLocalTrack: Boolean): String? {
+fun resolveTrackSourceShortLabel(
+    trackId: String?,
+    isLocalTrack: Boolean,
+    isOverridden: Boolean = false,
+): String? {
     val trimmed = trackId?.trim().orEmpty()
     if (trimmed.isEmpty()) return null
     return when {
         isLocalTrack || trimmed.startsWith("local:") -> "Диск"
         isYouTubeTrackId(trimmed) -> "YT"
         isSoundCloudTrackId(trimmed) -> "SC"
+        isOverridden -> "FckCensor"
         trimmed.startsWith("liked:") -> null
         else -> "ЯМ"
     }

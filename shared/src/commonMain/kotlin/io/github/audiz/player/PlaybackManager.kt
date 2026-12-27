@@ -282,6 +282,7 @@ class PlaybackManager(
         currentPlayingSizeBytes = null
         bitrate = null
         isCurrentTrackHQ = false
+        isCurrentStreamOverridden = false
         // Оставляем состояние PAUSED на время переключения, чтобы не гасить Android foreground service между треками.
         systemMediaControls.updatePlaybackState(false, true, 0L)
     }
@@ -403,6 +404,18 @@ class PlaybackManager(
         private set
     var bitrate by mutableStateOf<Int?>(null)
         private set
+    var isCurrentStreamOverridden by mutableStateOf(false)
+        private set
+    private data class ResolvedStreamInfo(
+        val isExternalOverride: Boolean,
+        val totalSizeBytes: Long,
+        val bitrate: Int?,
+    )
+    private val resolvedStreamInfoByTrackId = LinkedHashMap<String, ResolvedStreamInfo>()
+
+    fun clearResolvedStreamMetaCache() {
+        resolvedStreamInfoByTrackId.clear()
+    }
     var coverUri by mutableStateOf<String?>(null)
         private set
     var volume by mutableStateOf(loadAppConfig(AppConfigKeys.PLAYER_VOLUME)?.toFloatOrNull() ?: 1f)
@@ -750,38 +763,70 @@ class PlaybackManager(
         }
         val loudnessDb = meta.loudnessDb
         val metaDurationMs = meta.durationMs?.takeIf { it > 0L }
-        if ((loudnessDb != null && loudnessDb.isFinite()) || metaDurationMs != null) {
-            scope.launch {
-                if (loudnessDb != null && loudnessDb.isFinite()) {
-                    rememberLoudnessDb(resolvedTrackId, loudnessDb)
-                    if (trackId == resolvedTrackId) {
-                        applyTrackNormalizationGain(resolvedTrackId, loudnessDb)
-                    }
-                }
-                if (metaDurationMs != null) {
-                    rememberDurationMs(resolvedTrackId, metaDurationMs)
-                    if (trackId == resolvedTrackId) {
-                        authoritativeDurationMs = metaDurationMs
-                        if (durationMs != metaDurationMs) {
-                            durationMs = metaDurationMs
-                            if (confirmedPlayTrackId == resolvedTrackId) {
-                                confirmedPlayDurationMs = metaDurationMs
-                            }
-                            findTrackInfo(resolvedTrackId)?.copy(durationMs = metaDurationMs)
-                                ?.let { onTrackMetadataChanged?.invoke(it) }
-                            systemMediaControls.updateMetadata(
-                                title = trackTitle,
-                                artist = artistName,
-                                album = "",
-                                durationMs = durationMs,
-                                trackId = trackId,
-                                coverUri = coverUri,
-                                isLiked = isTrackLiked?.invoke(trackId) == true
-                            )
-                        }
-                    }
+        val streamInfo = ResolvedStreamInfo(
+            isExternalOverride = meta.isExternalOverride,
+            totalSizeBytes = meta.totalSizeBytes,
+            bitrate = meta.bitrate,
+        )
+        scope.launch {
+            val cacheKey = resolvedTrackId.substringBefore(':')
+            if (resolvedStreamInfoByTrackId.size >= 16) {
+                resolvedStreamInfoByTrackId.entries.firstOrNull()?.let { resolvedStreamInfoByTrackId.remove(it.key) }
+            }
+            resolvedStreamInfoByTrackId[cacheKey] = streamInfo
+
+            val isCurrentTrack = PlaybackQueueManager.isSameTrackId(trackId, resolvedTrackId)
+            if (isCurrentTrack) {
+                applyResolvedStreamInfo(streamInfo, metaDurationMs)
+            }
+            if (loudnessDb != null && loudnessDb.isFinite()) {
+                rememberLoudnessDb(resolvedTrackId, loudnessDb)
+                if (isCurrentTrack) {
+                    applyTrackNormalizationGain(resolvedTrackId, loudnessDb)
                 }
             }
+            if (metaDurationMs != null) {
+                rememberDurationMs(resolvedTrackId, metaDurationMs)
+                if (isCurrentTrack) {
+                    authoritativeDurationMs = metaDurationMs
+                    if (durationMs != metaDurationMs) {
+                        durationMs = metaDurationMs
+                        if (confirmedPlayTrackId == resolvedTrackId) {
+                            confirmedPlayDurationMs = metaDurationMs
+                        }
+                        findTrackInfo(resolvedTrackId)?.copy(durationMs = metaDurationMs)
+                            ?.let { onTrackMetadataChanged?.invoke(it) }
+                        systemMediaControls.updateMetadata(
+                            title = trackTitle,
+                            artist = artistName,
+                            album = "",
+                            durationMs = durationMs,
+                            trackId = trackId,
+                            coverUri = coverUri,
+                            isLiked = isTrackLiked?.invoke(trackId) == true
+                        )
+                    }
+                    applyResolvedStreamInfo(streamInfo, metaDurationMs)
+                }
+            }
+        }
+    }
+
+    private fun applyResolvedStreamInfo(info: ResolvedStreamInfo, knownDurationMs: Long? = null) {
+        isCurrentStreamOverridden = info.isExternalOverride
+        if (info.totalSizeBytes > 0L) {
+            currentPlayingSizeBytes = info.totalSizeBytes
+        }
+        val effectiveDuration = knownDurationMs?.takeIf { it > 0L } ?: durationMs.takeIf { it > 0L }
+        val resolvedBitrate = info.bitrate?.takeIf { it > 0 }
+            ?: if (info.totalSizeBytes > 0L && effectiveDuration != null) {
+                DownloadedAudioWriter.bitrateFromSize(info.totalSizeBytes, effectiveDuration)
+            } else {
+                null
+            }
+        if (resolvedBitrate != null && resolvedBitrate > 0) {
+            bitrate = resolvedBitrate
+            isCurrentTrackHQ = resolvedBitrate >= 256
         }
     }
 
@@ -899,6 +944,7 @@ class PlaybackManager(
         currentPlayingFilePath = null
         currentPlayingSizeBytes = null
         isCurrentTrackHQ = false
+        isCurrentStreamOverridden = false
         preloader.reset()
         queueManager.clearAll()
         systemMediaControls.clear()
@@ -1149,6 +1195,7 @@ class PlaybackManager(
                     currentPlayingFilePath = existingFilePath
                     currentPlayingSizeBytes = withContext(DispatcherIO) { getFileSize(existingFilePath).takeIf { it > 0 } }
                     isCurrentTrackHQ = (selectedQuality == "2") && existingFilePath.contains("HQ", ignoreCase = true)
+                    isCurrentStreamOverridden = false
                     val knownDuration = resolveKnownDurationMs(targetTrackId)
                     positionMs = 0L
                     durationMs = knownDuration
@@ -1244,8 +1291,12 @@ class PlaybackManager(
                     authoritativeDurationMs = knownDuration
                     bitrate = DownloadedAudioWriter.defaultBitrate(selectedQuality)
                     isCurrentTrackHQ = (selectedQuality == "2")
+                    isCurrentStreamOverridden = false
                     currentPlayingFilePath = null
                     currentPlayingSizeBytes = null
+                    resolvedStreamInfoByTrackId[effectiveTrackId.substringBefore(':')]?.let { cachedMeta ->
+                        applyResolvedStreamInfo(cachedMeta, knownDuration)
+                    }
 
                     if (lastStreamWarningTrackId == effectiveTrackId) {
                         LocalStreamProxy.invalidateSession(effectiveTrackId)
@@ -1417,6 +1468,7 @@ class PlaybackManager(
                     trackTitle = cleanTitle
                     artistName = cleanArtist
                     currentPlayingFilePath = existingFilePath
+                    isCurrentStreamOverridden = false
                     positionMs = 0L
                     durationMs = knownDuration
                     authoritativeDurationMs = knownDuration
@@ -1446,8 +1498,12 @@ class PlaybackManager(
                     authoritativeDurationMs = knownDuration
                     bitrate = 192
                     isCurrentTrackHQ = false
+                    isCurrentStreamOverridden = false
                     currentPlayingFilePath = null
                     currentPlayingSizeBytes = null
+                    resolvedStreamInfoByTrackId[targetTrackId.substringBefore(':')]?.let { cachedMeta ->
+                        applyResolvedStreamInfo(cachedMeta, knownDuration)
+                    }
 
                     if (lastStreamWarningTrackId == targetTrackId) {
                         LocalStreamProxy.invalidateSession(targetTrackId)
@@ -2114,6 +2170,7 @@ class PlaybackManager(
         currentPlayingSizeBytes = audio.result.size.toLong()
         bitrate = DownloadedAudioWriter.resolveBitrate(audio, durationMs) ?: DownloadedAudioWriter.defaultBitrate(quality)
         isCurrentTrackHQ = (quality == "2")
+        isCurrentStreamOverridden = audio.isExternalOverride
     }
 
     /** Длительность кроссфейда с учётом ограничения в 35% длины трека. */

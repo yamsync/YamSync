@@ -741,6 +741,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             getStorageBasePath = { settingsManager.musicStoragePath },
             onCatalogChanged = {
                 io.github.audiz.stream.LocalStreamProxy.invalidateAllSessions()
+                playbackManager.clearResolvedStreamMetaCache()
             },
         )
     }
@@ -1711,6 +1712,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             softFavoriteLevel = if (isCurrentTrackLiked) 0f else currentTrackSoftLikeLevel(target),
             isDisliked = !isLocal && isCurrentTrackDisliked,
             isLocalTrack = isLocal,
+            isOverriddenStream = !isLocal && playbackManager.isCurrentStreamOverridden,
             canSaveTrack = trackId != null && !isLocal,
             isSavedToDisk = !isLocal && library?.savedToDisk == true,
             isSavingToDisk = !isLocal && isCurrentTrackSavingToDisk,

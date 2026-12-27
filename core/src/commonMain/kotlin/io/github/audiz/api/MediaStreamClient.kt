@@ -89,7 +89,7 @@ class MediaStreamClient(
         }
         if (!bypassOverride) {
             resolveOverrideAudioUrl(trackId)?.let { overrideUrl ->
-                downloadOverrideTrackAudio(overrideUrl)?.let { return it }
+                downloadOverrideTrackAudio(trackId, overrideUrl)?.let { return it }
             }
         }
         val timestamp = customTimestamp ?: (io.ktor.util.date.getTimeMillis() / 1000).toString()
@@ -178,7 +178,7 @@ class MediaStreamClient(
             return soundCloudClient.getTrackStreamMeta(scId)
         }
         resolveOverrideAudioUrl(trackId)?.let { overrideUrl ->
-            fetchOverrideTrackStreamMeta(overrideUrl)?.let { return it }
+            fetchOverrideTrackStreamMeta(trackId, overrideUrl)?.let { return it }
         }
         val timestamp = customTimestamp ?: (io.ktor.util.date.getTimeMillis() / 1000).toString()
         var fileInfoUrl = context.trackSigner.signTrackUrl(trackId, quality, timestamp)
@@ -432,7 +432,7 @@ class MediaStreamClient(
 
     suspend fun downloadTrackAudioFromInfo(info: BatchTrackDownloadInfo): DownloadedTrackAudio {
         if (info.key.isBlank()) {
-            downloadOverrideTrackAudio(info.url)?.let { return it }
+            downloadOverrideTrackAudio(info.trackId, info.url)?.let { return it }
             return downloadTrackAudio(info.trackId, bypassOverride = true)
         }
         val streamBytes: ByteArray = client.get(info.url).bodyAsBytes()
@@ -440,7 +440,7 @@ class MediaStreamClient(
         return DownloadedTrackAudio(processedAudio, info.codec, info.bitrate)
     }
 
-    private suspend fun fetchOverrideTrackStreamMeta(overrideUrl: String): TrackStreamMeta? {
+    private suspend fun fetchOverrideTrackStreamMeta(trackId: String, overrideUrl: String): TrackStreamMeta? {
         return try {
             val response = getExternalClient().get(overrideUrl) {
                 header("Range", "bytes=0-31")
@@ -451,7 +451,7 @@ class MediaStreamClient(
                 }
             }
             if (!response.status.isSuccess()) {
-                CoreLogger.w("MediaStreamClient", "Внешняя замена недоступна (HTTP ${response.status.value}), возврат к штатному потоку")
+                CoreLogger.w("FckCensor", "Внешняя замена недоступна (HTTP ${response.status.value}) для $trackId, возврат к штатному потоку")
                 return null
             }
             val totalSizeBytes = when (response.status) {
@@ -464,22 +464,24 @@ class MediaStreamClient(
             val resolvedSize = totalSizeBytes ?: headBytes.size.toLong()
             if (resolvedSize <= 0L) return null
             val detected = detectAudioContainerFromHeader(headBytes)
+            CoreLogger.i("FckCensor", "Поток через замену: trackId=$trackId, codec=${detected.codec}, size=$resolvedSize")
             TrackStreamMeta(
                 directUrl = overrideUrl,
                 aesKey = ByteArray(0),
                 codec = detected.codec,
                 bitrate = null,
                 totalSizeBytes = resolvedSize,
+                isExternalOverride = true,
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            CoreLogger.w("MediaStreamClient", "Ошибка внешней замены (${e.message}), возврат к штатному потоку")
+            CoreLogger.w("FckCensor", "Ошибка внешней замены для $trackId (${e.message}), возврат к штатному потоку")
             null
         }
     }
 
-    private suspend fun downloadOverrideTrackAudio(overrideUrl: String): DownloadedTrackAudio? {
+    private suspend fun downloadOverrideTrackAudio(trackId: String, overrideUrl: String): DownloadedTrackAudio? {
         return try {
             val response = getExternalClient().get(overrideUrl) {
                 timeout {
@@ -489,17 +491,18 @@ class MediaStreamClient(
                 }
             }
             if (!response.status.isSuccess()) {
-                CoreLogger.w("MediaStreamClient", "Внешняя замена недоступна при скачивании (HTTP ${response.status.value})")
+                CoreLogger.w("FckCensor", "Внешняя замена недоступна при скачивании (HTTP ${response.status.value}) для $trackId")
                 return null
             }
             val bytes = response.bodyAsBytes()
             if (bytes.isEmpty()) return null
             val detected = detectAudioContainerFromHeader(bytes)
-            DownloadedTrackAudio(bytes, detected.codec, bitrate = null)
+            CoreLogger.i("FckCensor", "Скачивание через замену: trackId=$trackId, codec=${detected.codec}, size=${bytes.size}")
+            DownloadedTrackAudio(bytes, detected.codec, bitrate = null, isExternalOverride = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            CoreLogger.w("MediaStreamClient", "Ошибка скачивания внешней замены (${e.message}), возврат к штатному потоку")
+            CoreLogger.w("FckCensor", "Ошибка скачивания внешней замены для $trackId (${e.message}), возврат к штатному потоку")
             null
         }
     }
