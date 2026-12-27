@@ -52,7 +52,8 @@ jobs:
       - name: Build macOS packages with Conveyor
         env:
           CONVEYOR_AGREE_TO_LICENSE: "1"
-        run: conveyor make site
+          CONVEYOR_TEST_PASSPHRASE: "test-passphrase-for-ci"
+        run: conveyor --passphrase=env:CONVEYOR_TEST_PASSPHRASE make site
 
       - name: Verify generated macOS packages
         run: |
