@@ -131,6 +131,8 @@ class TrackOverrideCoordinator(
     private val getHttpClient: () -> HttpClient,
     private val getStorageBasePath: () -> String,
     private val onCatalogChanged: () -> Unit = {},
+    private val loadRawConfig: () -> String? = { loadAppConfig(AppConfigKeys.TRACK_OVERRIDE_SETTINGS) },
+    private val saveRawConfig: (String) -> Unit = { saveAppConfig(AppConfigKeys.TRACK_OVERRIDE_SETTINGS, it) },
 ) : TrackOverrideProvider {
 
     private val json = Json {
@@ -203,7 +205,7 @@ class TrackOverrideCoordinator(
         val updated = uiState.settings.copy(enabled = enabled)
         enabledFlag = enabled
         uiState = uiState.copy(settings = updated, lastError = if (enabled) uiState.lastError else null)
-        persistSettingsAsync(updated)
+        persistSettingsAsync()
 
         if (!enabled) {
             refreshJob?.cancel()
@@ -333,7 +335,7 @@ class TrackOverrideCoordinator(
 
     private fun updateSources(updated: TrackOverrideSettings) {
         uiState = uiState.copy(settings = updated)
-        persistSettingsAsync(updated)
+        persistSettingsAsync()
         if (updated.enabled) {
             refresh(force = true)
         }
@@ -428,7 +430,7 @@ class TrackOverrideCoordinator(
     }
 
     private fun loadSavedSettings(): TrackOverrideSettings {
-        val raw = loadAppConfig(AppConfigKeys.TRACK_OVERRIDE_SETTINGS) ?: return TrackOverrideSettings()
+        val raw = loadRawConfig() ?: return TrackOverrideSettings()
         return try {
             json.decodeFromString<TrackOverrideSettings>(raw)
         } catch (e: Exception) {
@@ -437,14 +439,14 @@ class TrackOverrideCoordinator(
         }
     }
 
-    private fun persistSettingsAsync(settings: TrackOverrideSettings) {
+    private fun persistSettingsAsync() {
         scope.launch {
             settingsMutex.withLock {
+                val latest = uiState.settings
                 withContext(DispatcherIO) {
                     try {
-                        saveAppConfig(
-                            AppConfigKeys.TRACK_OVERRIDE_SETTINGS,
-                            json.encodeToString(TrackOverrideSettings.serializer(), settings),
+                        saveRawConfig(
+                            json.encodeToString(TrackOverrideSettings.serializer(), latest),
                         )
                     } catch (e: Exception) {
                         AppLogger.e(TAG, "Не удалось сохранить настройки дополнения: ${e.message}", e)
