@@ -87,6 +87,7 @@ import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.sync.YamSyncConnectionState
 import io.github.audiz.ui.playlists.formatTrackPlural
+import io.github.audiz.wave.TasteSceneKind
 import io.github.audiz.wave.TasteSceneWave
 import io.github.audiz.wave.WaveDisplayInfo
 import io.github.audiz.wave.WaveEngineSource
@@ -683,18 +684,36 @@ private fun HomeTasteScenesPanel(
                             .clickable(role = Role.Button, onClick = { onStartTasteSceneWave(scene) })
                             .pointerHoverIcon(PointerIcon.Hand),
                     ) {
+                        val chipIcon = when (scene.kind) {
+                            TasteSceneKind.LIBRARY_ONLY -> Icons.Filled.LibraryMusic
+                            TasteSceneKind.LIBRARY_PLUS_ONE -> Icons.Filled.AutoAwesome
+                            TasteSceneKind.TASTE_SCENE -> null
+                        }
                         Column(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
-                            Text(
-                                text = scene.title,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isActiveScene) accent else colors.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (chipIcon != null) {
+                                    Icon(
+                                        imageVector = chipIcon,
+                                        contentDescription = null,
+                                        tint = if (isActiveScene) accent else colors.primary.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                                Text(
+                                    text = scene.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isActiveScene) accent else colors.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             if (scene.subtitle.isNotBlank()) {
                                 Text(
                                     text = scene.subtitle,

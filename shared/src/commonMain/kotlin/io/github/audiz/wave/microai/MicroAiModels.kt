@@ -133,7 +133,7 @@ internal object MicroAiWeightSpec {
         isFocusedArtist: Boolean,
     ): Boolean = when (index) {
         IDX_COS_ACTIVE -> phase != WaveMoodPhase.EXPLORING || mode == OurWaveMode.TRACK
-        IDX_ANCHOR_ORIGIN -> phase != WaveMoodPhase.EXPLORING && mode != OurWaveMode.OFFLINE
+        IDX_ANCHOR_ORIGIN -> phase != WaveMoodPhase.EXPLORING && mode != OurWaveMode.OFFLINE && mode != OurWaveMode.LIBRARY
         IDX_SESSION_COOLDOWN -> !isFocusedArtist
         else -> true
     }
@@ -158,8 +158,8 @@ internal object MicroAiWeightSpec {
         IDX_REPULSION_SUBGENRE -> -2.30f
         IDX_DISLIKE_SIM -> -2.80f
         IDX_DIRECT_GRAPH_POS -> 1.40f
-        IDX_ANCHOR_ORIGIN -> if (phase != WaveMoodPhase.EXPLORING && mode != OurWaveMode.OFFLINE) 0.65f else 0f
-        IDX_FAMILY_MATCH -> if (mode == OurWaveMode.OFFLINE) 1.10f else 0.75f
+        IDX_ANCHOR_ORIGIN -> if (phase != WaveMoodPhase.EXPLORING && mode != OurWaveMode.OFFLINE && mode != OurWaveMode.LIBRARY) 0.65f else 0f
+        IDX_FAMILY_MATCH -> if (mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY) 1.10f else 0.75f
         IDX_ERA_PROXIMITY -> 0.55f
         IDX_SCRIPT_COMFORT -> 0.85f
         IDX_ARTIST_AFFINITY -> if (mode == OurWaveMode.DISCOVER && featureValue > 0f) -0.85f else 1.25f
@@ -167,7 +167,7 @@ internal object MicroAiWeightSpec {
         IDX_SESSION_COOLDOWN -> -2.20f
         IDX_IS_FAMILIAR_LIKE -> when (mode) {
             OurWaveMode.DISCOVER -> -4.50f
-            OurWaveMode.OFFLINE -> 1.20f
+            OurWaveMode.OFFLINE, OurWaveMode.LIBRARY -> 1.20f
             else -> 0.45f
         }
         IDX_AI_LEVEL_NORM -> -0.85f

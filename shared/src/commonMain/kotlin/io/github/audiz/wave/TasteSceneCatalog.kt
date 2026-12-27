@@ -7,6 +7,12 @@ import io.github.audiz.wave.microai.TasteCluster
 import io.github.audiz.wave.microai.TasteClusterSnapshot
 import kotlin.math.roundToInt
 
+enum class TasteSceneKind {
+    TASTE_SCENE,
+    LIBRARY_ONLY,
+    LIBRARY_PLUS_ONE,
+}
+
 data class TasteSceneWave(
     val id: String,
     val title: String,
@@ -16,12 +22,39 @@ data class TasteSceneWave(
     val medoidSlot: Int,
     val anchorArtistNames: List<String>,
     val timeMatchBoost: Float = 0f,
+    val kind: TasteSceneKind = TasteSceneKind.TASTE_SCENE,
 )
 
 internal object TasteSceneCatalog {
     private const val MIN_CLUSTER_WEIGHT = 1.0f
     private const val MAX_SCENE_PAIR_COSINE = 0.72f
     private const val UNIFORM_HOUR_SHARE = 1f / MicroAiCrdt.HOUR_HIST_BUCKETS.toFloat()
+
+    fun buildLibraryVibes(hasLibraryTracks: Boolean): List<TasteSceneWave> {
+        if (!hasLibraryTracks) return emptyList()
+        return listOf(
+            TasteSceneWave(
+                id = "library_only",
+                title = "Только моё",
+                subtitle = "Любимые, плейлисты и диск",
+                seed = OurWaveSeeds.LIBRARY,
+                familyId = 0,
+                medoidSlot = -1,
+                anchorArtistNames = emptyList(),
+                kind = TasteSceneKind.LIBRARY_ONLY,
+            ),
+            TasteSceneWave(
+                id = "library_plus_one",
+                title = "Моё +1",
+                subtitle = "Моя музыка и близкие треки",
+                seed = OurWaveSeeds.LIBRARY_PLUS_ONE,
+                familyId = 0,
+                medoidSlot = -1,
+                anchorArtistNames = emptyList(),
+                kind = TasteSceneKind.LIBRARY_PLUS_ONE,
+            ),
+        )
+    }
 
     fun buildDailyScenes(
         map: ArtistVectorMap,

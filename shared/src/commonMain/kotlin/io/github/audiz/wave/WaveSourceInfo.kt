@@ -19,6 +19,7 @@ fun resolveWaveEngineSource(seeds: List<String>): WaveEngineSource {
     if (!OurWaveSeeds.isOurWaveSeeds(seeds)) return WaveEngineSource.YANDEX
     return when (OurWaveSeeds.modeForSeeds(seeds)) {
         OurWaveMode.OFFLINE -> WaveEngineSource.OUR_OFFLINE
+        OurWaveMode.LIBRARY, OurWaveMode.LIBRARY_PLUS_ONE -> WaveEngineSource.OUR_MICROAI
         OurWaveMode.PERSONAL, OurWaveMode.DISCOVER, OurWaveMode.TRACK -> WaveEngineSource.OUR_YOUTUBE
     }
 }

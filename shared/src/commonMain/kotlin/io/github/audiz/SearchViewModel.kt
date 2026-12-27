@@ -1182,35 +1182,56 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         private set
 
     fun refreshDailyTasteScenes() {
-        val map = artistVectorMap ?: return
         launchSafe {
             playlistManager.awaitLikedStoreLoaded()
+            val map = artistVectorMap
+            val localPlaylistsSnap = localPlaylists.toList()
+            val userPlaylistsSnap = userPlaylists.toList()
+            val customSourcesSnap = localMediaManager.customSources.toList()
+            val storagePath = settingsManager.musicStoragePath
             val scenes = withContext(DispatcherIO) {
                 val likes = playlistManager.likedTracksStore.allEntriesUnorderedSnapshot().second
-                val hidden = playlistManager.hiddenRecommendationsStore.allHiddenArtists().mapTo(HashSet()) { it.name }
-                val clusters = tasteModelStore.clustersFor(
-                    map = map,
-                    likesVersion = playlistManager.likedTracksStore.currentMutationVersion,
-                    getLikes = { likes },
-                    hiddenVersion = playlistManager.hiddenRecommendationsStore.revision,
-                    getHiddenArtists = { hidden },
-                )
-                val timeCtx = io.github.audiz.wave.microai.LocalTimeContext.fromEpochMs(
-                    currentTimeMillis(),
-                    localTimezoneOffsetMs(),
-                )
-                io.github.audiz.wave.TasteSceneCatalog.buildDailyScenes(
-                    map = map,
-                    clusters = clusters,
-                    timeContext = timeCtx,
-                    limit = 4,
-                )
+                val hasLibraryTracks = likes.isNotEmpty() ||
+                    localPlaylistsSnap.any { !it.sourceKey.equals("history", ignoreCase = true) && it.trackPaths.isNotEmpty() } ||
+                    userPlaylistsSnap.any { it.trackCount > 0 } ||
+                    customSourcesSnap.any { it.trackCount > 0 } ||
+                    (storagePath.isNotBlank() && scanDownloadedTrackPaths(storagePath).isNotEmpty())
+                val libraryVibes = io.github.audiz.wave.TasteSceneCatalog.buildLibraryVibes(hasLibraryTracks)
+                val dynamicScenes = if (map != null) {
+                    val hidden = playlistManager.hiddenRecommendationsStore.allHiddenArtists().mapTo(HashSet()) { it.name }
+                    val clusters = tasteModelStore.clustersFor(
+                        map = map,
+                        likesVersion = playlistManager.likedTracksStore.currentMutationVersion,
+                        getLikes = { likes },
+                        hiddenVersion = playlistManager.hiddenRecommendationsStore.revision,
+                        getHiddenArtists = { hidden },
+                    )
+                    val timeCtx = io.github.audiz.wave.microai.LocalTimeContext.fromEpochMs(
+                        currentTimeMillis(),
+                        localTimezoneOffsetMs(),
+                    )
+                    io.github.audiz.wave.TasteSceneCatalog.buildDailyScenes(
+                        map = map,
+                        clusters = clusters,
+                        timeContext = timeCtx,
+                        limit = 4,
+                    )
+                } else {
+                    emptyList()
+                }
+                libraryVibes + dynamicScenes
             }
             dailyTasteScenes = scenes
         }
     }
 
     fun startTasteSceneWave(scene: io.github.audiz.wave.TasteSceneWave) {
+        if (scene.kind == io.github.audiz.wave.TasteSceneKind.LIBRARY_ONLY ||
+            scene.kind == io.github.audiz.wave.TasteSceneKind.LIBRARY_PLUS_ONE
+        ) {
+            waveManager.startTasteSceneWave(scene, emptyList())
+            return
+        }
         launchSafe {
             playlistManager.awaitLikedStoreLoaded()
             val anchors = withContext(DispatcherIO) {
@@ -1274,6 +1295,25 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         )
     }
 
+    private val userLibraryPoolCollector: io.github.audiz.wave.UserLibraryPoolCollector by lazy {
+        io.github.audiz.wave.UserLibraryPoolCollector(
+            repository = repository,
+            getMusicStoragePath = { settingsManager.musicStoragePath },
+            getDownloadedTracks = { scanDownloadedTracks(settingsManager.musicStoragePath) },
+            getLocalPlaylists = { localPlaylists.toList() },
+            getCustomMediaSources = { localMediaManager.customSources.toList() },
+            getCustomSourceTracks = { source -> localMediaManager.getTracksForSource(source) },
+            getUserPlaylists = { userPlaylists.toList() },
+            getUserPlaylistTrackIds = { userPlaylistsTrackIds.toMap() },
+            getLibraryVersionSignature = {
+                val customSig = localMediaManager.customSources.joinToString(",") { "${it.id}:${it.path}:${it.trackCount}" }
+                val userPlSig = userPlaylists.joinToString(",") { "${it.uid}:${it.kind}:${it.trackCount}" }
+                "${playlistManager.likedTracksStore.currentMutationVersion}|${playlistManager.playlistsVersion}|${downloadManager.downloadVersion}|${settingsManager.musicStoragePath}|$customSig|$userPlSig"
+            },
+            backgroundScope = viewModelScope,
+        )
+    }
+
     private val ourWaveEngine: io.github.audiz.wave.OurWaveEngine by lazy {
         io.github.audiz.wave.OurWaveEngine(
             repository = repository,
@@ -1310,6 +1350,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 }
             },
             getAudioFeaturesByTaste = { trackLoudnessStore.featuresByTasteSnapshot() },
+            userLibraryPoolCollector = userLibraryPoolCollector,
         )
     }
 
@@ -1445,7 +1486,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             val playbackOrigin = when {
                 !waveManager.isWaveMode -> io.github.audiz.player.PlaybackHistoryOrigin.USER
                 isLocalTrackId(trackId) ||
-                    io.github.audiz.wave.OurWaveSeeds.modeForSeeds(waveManager.currentWaveSeeds) == io.github.audiz.wave.OurWaveMode.OFFLINE ->
+                    io.github.audiz.wave.OurWaveSeeds.modeForSeeds(waveManager.currentWaveSeeds) == io.github.audiz.wave.OurWaveMode.OFFLINE ||
+                    io.github.audiz.wave.OurWaveSeeds.modeForSeeds(waveManager.currentWaveSeeds) == io.github.audiz.wave.OurWaveMode.LIBRARY ->
                     io.github.audiz.player.PlaybackHistoryOrigin.OFFLINE_WAVE
                 else -> io.github.audiz.player.PlaybackHistoryOrigin.ONLINE_WAVE
             }
@@ -1715,6 +1757,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
         playlistManager.onLocalPlaylistsChanged = {
             invalidateLocalManifestAndRefresh()
+            refreshDailyTasteScenes()
         }
     }
 
@@ -1955,7 +1998,6 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 val loaded = microAiAssetLoader.loadAssets()
                 artistVectorMap = loaded.vectorMap
                 seedCatalog = loaded.seedCatalog
-                refreshDailyTasteScenes()
                 AppLogger.i(
                     "WaveAssets",
                     "Загружены данные рекомендаций (артистов=${loaded.vectorMap.artistCount}, " +
@@ -1965,6 +2007,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 throw e
             } catch (e: Exception) {
                 AppLogger.w("WaveAssets", "Не удалось загрузить локальные данные рекомендаций: ${e.message}")
+            } finally {
+                refreshDailyTasteScenes()
             }
         }
         io.github.audiz.ui.CoverImageLoader.repository = repository
@@ -2757,11 +2801,14 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     }
 
     fun addCustomSource(path: String, customName: String? = null): CustomMediaSource? {
-        return localMediaManager.addSource(path, customName)
+        return localMediaManager.addSource(path, customName)?.also {
+            refreshDailyTasteScenes()
+        }
     }
 
     fun removeCustomSource(id: String) {
         localMediaManager.removeSource(id)
+        refreshDailyTasteScenes()
     }
 
     fun openCustomSource(source: CustomMediaSource, restoreTrackId: String? = null) {

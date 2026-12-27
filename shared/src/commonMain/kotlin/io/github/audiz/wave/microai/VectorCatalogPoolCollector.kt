@@ -168,7 +168,463 @@ internal class VectorCatalogPoolCollector(
         }
 
         val now = nowMs()
-        val tracksBySlot = LinkedHashMap<Int, List<FullTrackInfo>>(plan.targets.size)
+        val fetched = fetchTracksForTargets(
+            map = map,
+            targets = plan.targets,
+            mode = mode,
+            hasYandexAccessToken = hasYandexAccessToken,
+            allowYouTube = allowYouTube,
+            localCatalog = localCatalog,
+            now = now,
+        )
+        val tracksBySlot = fetched.tracksBySlot
+        val cacheHits = fetched.cacheHits
+        val networkFetches = fetched.networkFetches
+        val lastError = fetched.lastError
+
+        val selectionContext = buildTrackSelectionContext(
+            sessionMood = sessionMood,
+            mode = mode,
+            anchorTrack = anchorTrack,
+            map = map,
+        )
+        val candidates = ArrayList<Pair<String, FullTrackInfo>>(plan.targets.size * DEFAULT_PER_ARTIST_LIMIT + 4)
+        val seenIds = HashSet<String>(excludedNormalizedIds.size + 48)
+        val seenTaste = HashSet<String>(excludedTasteKeys.size + 48)
+        val seenArtistBaseSongs = HashSet<String>(plan.targets.size * DEFAULT_PER_ARTIST_LIMIT + 16)
+        var ymTracks = 0
+        var ytTracks = 0
+
+        for (target in plan.targets) {
+            val perArtistLimit = if (
+                target.isDirectAnchor &&
+                sessionMood.phase != WaveMoodPhase.EXPLORING &&
+                mode == OurWaveMode.PERSONAL
+            ) {
+                LOCKED_ANCHOR_TRACK_LIMIT
+            } else {
+                DEFAULT_PER_ARTIST_LIMIT
+            }
+            val rawList = tracksBySlot[target.slot].orEmpty()
+            if (rawList.isEmpty()) continue
+            val usable = rawList.filter { track ->
+                val normId = normalizeCanonicalTrackId(track.id)
+                if (normId.isBlank() || normId in excludedNormalizedIds || normId in seenIds) return@filter false
+                if (deadTrackIds?.isDead(track.id) == true) return@filter false
+                val keys = OurWaveRanker.trackTasteKeys(track)
+                if (keys.any { it in excludedTasteKeys || it in seenTaste }) return@filter false
+                val artistSongKey = artistBaseSongKey(track)
+                if (artistSongKey.isNotEmpty() && artistSongKey in seenArtistBaseSongs) return@filter false
+                if (isTrackDisliked(track) || shouldSkipTrack(track) || isRecentRepeat(track)) return@filter false
+                val isLikedTrack = keys.any { it in profile.likedKeys }
+                if (mode == OurWaveMode.DISCOVER && isLikedTrack) return@filter false
+                if (!isLikedTrack &&
+                    (OurWaveRanker.isShortNonMusicClip(track) ||
+                        OurWaveRanker.isLowQualityUpload(track) ||
+                        OurWaveRanker.isLivePerformanceTrack(track) ||
+                        MicroAiTextClassifier.isWinterHolidayTrack(track))
+                ) {
+                    return@filter false
+                }
+                if (!isLikedTrack && hasMismatchedCollaboration(track, target.slot, map)) return@filter false
+                true
+            }
+            if (usable.isEmpty()) continue
+
+            val picked = selectTracksForArtist(
+                usable = usable,
+                perArtistLimit = perArtistLimit,
+                context = selectionContext,
+                profile = profile,
+                trackStats = trackStats,
+                nowMs = now,
+                random = random,
+            )
+
+            for (track in picked) {
+                val normId = normalizeCanonicalTrackId(track.id)
+                val primaryKey = OurWaveRanker.trackTasteKeys(track).firstOrNull() ?: normId
+                val artistSongKey = artistBaseSongKey(track)
+                if (seenIds.add(normId) && seenTaste.add(primaryKey)) {
+                    if (artistSongKey.isNotEmpty()) seenArtistBaseSongs.add(artistSongKey)
+                    candidates.add(target.originSeed to track)
+                    if (track.id.startsWith("yt:")) ytTracks++ else ymTracks++
+                }
+            }
+        }
+
+        AppLogger.i(
+            TAG,
+            "Каталог рекомендаций (${mode.name}/${sessionMood.phase.name}): " +
+                "артистов=${plan.targets.size} (cache=$cacheHits, net=$networkFetches), " +
+                "кандидатов=${candidates.size} (YM=$ymTracks, YT=$ytTracks)",
+        )
+        return VectorCatalogCollectionResult(
+            candidates = candidates,
+            anchorOriginSeedKeys = plan.anchorOriginSeedKeys,
+            selectedArtists = plan.targets,
+            yandexTrackCount = ymTracks,
+            youtubeTrackCount = ytTracks,
+            cacheHitArtists = cacheHits,
+            networkFetchedArtists = networkFetches,
+            exploredClusterKeys = plan.exploredClusterKeys,
+            failureReason = if (candidates.isEmpty()) lastError else null,
+        )
+    }
+
+    internal suspend fun collectPlusOneForLibrary(
+        map: ArtistVectorMap,
+        clusters: TasteClusterSnapshot,
+        repulsionRing: SessionRepulsionRing,
+        sessionMood: OurWaveSessionSnapshot,
+        profile: OurWaveTasteProfile,
+        referenceTracks: List<FullTrackInfo>,
+        libraryTrackIds: Set<String>,
+        libraryTasteKeys: Set<String>,
+        recentArtistNames: List<String>,
+        hiddenArtists: Set<String>,
+        excludedNormalizedIds: Set<String>,
+        excludedTasteKeys: Set<String>,
+        isTrackDisliked: (FullTrackInfo) -> Boolean,
+        shouldSkipTrack: (FullTrackInfo) -> Boolean,
+        isRecentRepeat: (FullTrackInfo) -> Boolean,
+        hasYandexAccessToken: Boolean,
+        isYouTubeAvailable: suspend () -> Boolean,
+        aiFilterMode: AiFilterMode,
+        similarityGraph: ArtistSimilarityGraph = ArtistSimilarityGraph.EMPTY,
+        localCatalog: LocalTrackCatalog? = null,
+        deadTrackIds: DeadTrackIdsStore? = null,
+        trackStats: TrackPlayStatsView? = null,
+        maxArtists: Int = 10,
+        random: Random = Random.Default,
+    ): VectorCatalogCollectionResult {
+        val allowYouTube = isYouTubeAvailable()
+        if (!hasYandexAccessToken && !allowYouTube) {
+            return VectorCatalogCollectionResult(
+                candidates = emptyList(),
+                anchorOriginSeedKeys = emptySet(),
+                selectedArtists = emptyList(),
+                yandexTrackCount = 0,
+                youtubeTrackCount = 0,
+                cacheHitArtists = 0,
+                networkFetchedArtists = 0,
+            )
+        }
+        val plan = selectPlusOneTargetArtists(
+            map = map,
+            clusters = clusters,
+            repulsionRing = repulsionRing,
+            sessionMood = sessionMood,
+            profile = profile,
+            referenceTracks = referenceTracks,
+            recentArtistNames = recentArtistNames,
+            hiddenArtists = hiddenArtists,
+            aiFilterMode = aiFilterMode,
+            similarityGraph = similarityGraph,
+            requireYandexId = hasYandexAccessToken && !allowYouTube,
+            maxArtists = maxArtists,
+        )
+        if (plan.targets.isEmpty()) {
+            return VectorCatalogCollectionResult(
+                candidates = emptyList(),
+                anchorOriginSeedKeys = plan.anchorOriginSeedKeys,
+                selectedArtists = emptyList(),
+                yandexTrackCount = 0,
+                youtubeTrackCount = 0,
+                cacheHitArtists = 0,
+                networkFetchedArtists = 0,
+            )
+        }
+
+        val now = nowMs()
+        val fetched = fetchTracksForTargets(
+            map = map,
+            targets = plan.targets,
+            // Pass DISCOVER to localCatalog so it skips disk/likes already present in the user's library.
+            mode = OurWaveMode.DISCOVER,
+            hasYandexAccessToken = hasYandexAccessToken,
+            allowYouTube = allowYouTube,
+            localCatalog = localCatalog,
+            now = now,
+        )
+
+        val selectionContext = buildTrackSelectionContext(
+            sessionMood = sessionMood,
+            mode = OurWaveMode.DISCOVER,
+            anchorTrack = referenceTracks.firstOrNull(),
+            map = map,
+        )
+        val candidates = ArrayList<Pair<String, FullTrackInfo>>(plan.targets.size * DEFAULT_PER_ARTIST_LIMIT + 4)
+        val seenIds = HashSet<String>(excludedNormalizedIds.size + 48)
+        val seenTaste = HashSet<String>(excludedTasteKeys.size + 48)
+        val seenArtistBaseSongs = HashSet<String>(plan.targets.size * DEFAULT_PER_ARTIST_LIMIT + 16)
+        var ymTracks = 0
+        var ytTracks = 0
+
+        for (target in plan.targets) {
+            val rawList = fetched.tracksBySlot[target.slot].orEmpty()
+            if (rawList.isEmpty()) continue
+            val usable = rawList.filter { track ->
+                val normId = normalizeCanonicalTrackId(track.id)
+                if (normId.isBlank() || normId in excludedNormalizedIds || normId in seenIds || normId in libraryTrackIds) {
+                    return@filter false
+                }
+                val realNorm = track.realId?.let(::normalizeCanonicalTrackId).orEmpty()
+                if (realNorm.isNotEmpty() && realNorm in libraryTrackIds) return@filter false
+                if (deadTrackIds?.isDead(track.id) == true) return@filter false
+                val keys = OurWaveRanker.trackTasteKeys(track)
+                if (keys.any { it in excludedTasteKeys || it in seenTaste || it in libraryTasteKeys }) return@filter false
+                val artistSongKey = artistBaseSongKey(track)
+                if (artistSongKey.isNotEmpty() && artistSongKey in seenArtistBaseSongs) return@filter false
+                if (isTrackDisliked(track) || shouldSkipTrack(track) || isRecentRepeat(track)) return@filter false
+                if (OurWaveRanker.isShortNonMusicClip(track) ||
+                    OurWaveRanker.isLowQualityUpload(track) ||
+                    OurWaveRanker.isLivePerformanceTrack(track) ||
+                    MicroAiTextClassifier.isWinterHolidayTrack(track)
+                ) {
+                    return@filter false
+                }
+                if (hasMismatchedCollaboration(track, target.slot, map)) return@filter false
+                true
+            }
+            if (usable.isEmpty()) continue
+
+            val picked = selectTracksForArtist(
+                usable = usable,
+                perArtistLimit = DEFAULT_PER_ARTIST_LIMIT,
+                context = selectionContext,
+                profile = profile,
+                trackStats = trackStats,
+                nowMs = now,
+                random = random,
+            )
+
+            for (track in picked) {
+                val normId = normalizeCanonicalTrackId(track.id)
+                val primaryKey = OurWaveRanker.trackTasteKeys(track).firstOrNull() ?: normId
+                val artistSongKey = artistBaseSongKey(track)
+                if (seenIds.add(normId) && seenTaste.add(primaryKey)) {
+                    if (artistSongKey.isNotEmpty()) seenArtistBaseSongs.add(artistSongKey)
+                    candidates.add(target.originSeed to track)
+                    if (track.id.startsWith("yt:")) ytTracks++ else ymTracks++
+                }
+            }
+        }
+
+        return VectorCatalogCollectionResult(
+            candidates = candidates,
+            anchorOriginSeedKeys = plan.anchorOriginSeedKeys,
+            selectedArtists = plan.targets,
+            yandexTrackCount = ymTracks,
+            youtubeTrackCount = ytTracks,
+            cacheHitArtists = fetched.cacheHits,
+            networkFetchedArtists = fetched.networkFetches,
+            failureReason = if (candidates.isEmpty()) fetched.lastError else null,
+        )
+    }
+
+    private fun selectPlusOneTargetArtists(
+        map: ArtistVectorMap,
+        clusters: TasteClusterSnapshot,
+        repulsionRing: SessionRepulsionRing,
+        sessionMood: OurWaveSessionSnapshot,
+        profile: OurWaveTasteProfile,
+        referenceTracks: List<FullTrackInfo>,
+        recentArtistNames: List<String>,
+        hiddenArtists: Set<String>,
+        aiFilterMode: AiFilterMode,
+        similarityGraph: ArtistSimilarityGraph,
+        requireYandexId: Boolean,
+        maxArtists: Int,
+    ): SelectedArtistsPlan {
+        val excludeConfirmedAi = aiFilterMode == AiFilterMode.SKIP_IN_WAVE
+        val hiddenKeys = hiddenArtists.mapTo(HashSet()) { ArtistNameNormalizer.normalizeArtistMatchKey(it) }
+        val cooledTaste = sessionMood.cooledArtists
+        val recentCooldownTaste = recentArtistNames
+            .takeLast(6)
+            .map(::normalizeTrackTastePart)
+            .filterTo(HashSet()) { it.isNotEmpty() }
+        val dislikedSlotSet = clusters.dislikedSlots.toHashSet()
+
+        val anchorSlots = LinkedHashSet<Int>(6)
+        val anchorFamilies = HashSet<Int>(6)
+        val orderedRefs = if (sessionMood.phase != WaveMoodPhase.EXPLORING && sessionMood.positiveAnchors.isNotEmpty()) {
+            sessionMood.positiveAnchors.take(3) + referenceTracks
+        } else {
+            referenceTracks
+        }
+        for (track in orderedRefs) {
+            if (anchorSlots.size >= 6) break
+            val rawName = track.artists.firstOrNull()?.name.orEmpty()
+            val slot = map.resolveAnchorSlotForSession(track.artists, rawName, anchorFamilies)
+            if (slot < 0) continue
+            if (anchorSlots.add(slot)) {
+                val fam = map.familyId(slot)
+                if (fam > 0) anchorFamilies.add(fam)
+            }
+        }
+        if (anchorSlots.isEmpty()) {
+            return SelectedArtistsPlan(emptyList(), emptySet(), emptyList())
+        }
+
+        fun isBlocked(slot: Int, isSameLibraryArtist: Boolean): Boolean {
+            if (slot < 0 || slot >= map.artistCount) return true
+            if (excludeConfirmedAi && map.aiLevel(slot) >= 2) return true
+            if (requireYandexId && map.ymArtistId(slot) <= 0L) return true
+            val display = map.displayName(slot)
+            if (display.isBlank()) return true
+            if (!isSameLibraryArtist && OurWaveRanker.isLowQualityArtistName(display)) return true
+            val matchKey = ArtistNameNormalizer.normalizeArtistMatchKey(display)
+            val tasteKey = normalizeTrackTastePart(display)
+            if (matchKey in hiddenKeys || tasteKey in cooledTaste || tasteKey in profile.highSkipArtists) return true
+            if (!isSameLibraryArtist && tasteKey in recentCooldownTaste) return true
+            if (slot in dislikedSlotSet) return true
+            val rep = repulsionRing.evaluate(
+                map = map,
+                candSlots = TrackSlotMatch(slot),
+                candArtistKey = matchKey,
+                protectedSlots = if (isSameLibraryArtist) setOf(slot) else emptySet(),
+                protectedArtistKeys = if (isSameLibraryArtist) setOf(matchKey) else emptySet(),
+            )
+            if (rep.twinHit > 0f) return true
+            if (!isSameLibraryArtist) {
+                for (dSlot in clusters.dislikedSlots) {
+                    if (map.localSimilarityToAnchor(slot, dSlot) >= ArtistVectorMap.LOCAL_TWIN_THRESHOLD) return true
+                }
+            }
+            return false
+        }
+
+        fun makeTarget(slot: Int, originSeed: String, similarity: Float, isDirectAnchor: Boolean): CatalogTargetArtist {
+            val display = map.displayName(slot)
+            return CatalogTargetArtist(
+                slot = slot,
+                displayName = display,
+                matchKey = ArtistNameNormalizer.normalizeArtistMatchKey(display),
+                ymArtistId = map.ymArtistId(slot),
+                originSeed = originSeed,
+                similarity = similarity,
+                isDirectAnchor = isDirectAnchor,
+            )
+        }
+
+        val anchorOriginKeys = LinkedHashSet<String>(anchorSlots.size)
+        val level1Targets = ArrayList<CatalogTargetArtist>(4)
+        val selectedAliases = ArrayList<Pair<Int, String>>(maxArtists)
+        val usedSlots = HashSet<Int>(maxArtists * 2)
+
+        data class NeighborAgg(
+            val slot: Int,
+            var bestSim: Float,
+            var bestGraphWeight: Float,
+            var bestOrigin: String,
+        )
+        val neighborsBySlot = LinkedHashMap<Int, NeighborAgg>()
+
+        for (aSlot in anchorSlots) {
+            val origin = "anchor:$aSlot"
+            anchorOriginKeys.add(origin)
+            val anchorFam = map.familyId(aSlot)
+            val anchorFamSet = if (anchorFam > 0) setOf(anchorFam) else emptySet()
+
+            // Level 1: other unsaved tracks by active artists from the user's library.
+            if (level1Targets.size < 4 && !isBlocked(aSlot, isSameLibraryArtist = true) && usedSlots.add(aSlot)) {
+                val target = makeTarget(aSlot, origin, DIRECT_ANCHOR_SCORE, isDirectAnchor = true)
+                level1Targets.add(target)
+                selectedAliases.add(aSlot to target.matchKey)
+            }
+
+            // Level 2: closest 1-hop neighbor artists within the same subgenre radius.
+            val topNeighbors = map.topKLocalNeighborsOfSlot(aSlot, k = 16, excludeConfirmedAi = excludeConfirmedAi)
+            for (nbr in topNeighbors) {
+                if (nbr.slot in anchorSlots) continue
+                if (nbr.score < ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD) continue
+                if (nbr.score < ArtistVectorMap.LOCAL_TWIN_THRESHOLD &&
+                    hasHardFamilyConflict(map.familyId(nbr.slot), anchorFamSet)
+                ) {
+                    continue
+                }
+                if (isBlocked(nbr.slot, isSameLibraryArtist = false)) continue
+                val prev = neighborsBySlot[nbr.slot]
+                if (prev == null || nbr.score > prev.bestSim) {
+                    neighborsBySlot[nbr.slot] = NeighborAgg(
+                        slot = nbr.slot,
+                        bestSim = nbr.score,
+                        bestGraphWeight = prev?.bestGraphWeight ?: 0f,
+                        bestOrigin = origin,
+                    )
+                }
+            }
+
+            if (!similarityGraph.isEmpty()) {
+                val anchorName = map.displayName(aSlot)
+                val graphNeighbors = similarityGraph.topSimilarArtists(
+                    artist = anchorName,
+                    limit = 6,
+                    minWeight = 0.45f,
+                )
+                for (gName in graphNeighbors) {
+                    val gSlot = map.findSlotByName(gName)
+                    if (gSlot < 0 || gSlot in anchorSlots || isBlocked(gSlot, isSameLibraryArtist = false)) continue
+                    val gWeight = similarityGraph.directSimilarity(anchorName, gName)
+                    val localSim = map.localSimilarityToAnchor(gSlot, aSlot)
+                    val gFam = map.familyId(gSlot)
+                    if (hasHardFamilyConflict(gFam, anchorFamSet)) continue
+                    val sameFam = anchorFam > 0 && gFam == anchorFam
+                    if (localSim < ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD &&
+                        !(sameFam && localSim >= MIN_SAME_FAMILY_GRAPH_LOCAL_SIM)
+                    ) {
+                        continue
+                    }
+                    val prev = neighborsBySlot[gSlot]
+                    if (prev == null) {
+                        neighborsBySlot[gSlot] = NeighborAgg(
+                            slot = gSlot,
+                            bestSim = localSim,
+                            bestGraphWeight = gWeight,
+                            bestOrigin = origin,
+                        )
+                    } else if (gWeight > prev.bestGraphWeight) {
+                        prev.bestGraphWeight = gWeight
+                    }
+                }
+            }
+        }
+
+        val sortedNeighbors = neighborsBySlot.values.sortedByDescending {
+            it.bestSim + it.bestGraphWeight * GRAPH_NEIGHBOR_BONUS_SCALE
+        }
+        val combined = ArrayList<CatalogTargetArtist>(maxArtists)
+        combined.addAll(level1Targets)
+        for (cand in sortedNeighbors) {
+            if (combined.size >= maxArtists) break
+            if (cand.slot in usedSlots) continue
+            val canonName = ArtistNameNormalizer.normalizeArtistMatchKey(map.displayName(cand.slot))
+            if (isAliasOfSelected(cand.slot, canonName, selectedAliases, map)) continue
+            usedSlots.add(cand.slot)
+            selectedAliases.add(cand.slot to canonName)
+            combined.add(makeTarget(cand.slot, cand.bestOrigin, cand.bestSim, isDirectAnchor = false))
+        }
+        return SelectedArtistsPlan(combined, anchorOriginKeys, emptyList())
+    }
+
+    private data class FetchedTargetTracks(
+        val tracksBySlot: LinkedHashMap<Int, List<FullTrackInfo>>,
+        val cacheHits: Int,
+        val networkFetches: Int,
+        val lastError: String?,
+    )
+
+    private suspend fun fetchTracksForTargets(
+        map: ArtistVectorMap,
+        targets: List<CatalogTargetArtist>,
+        mode: OurWaveMode,
+        hasYandexAccessToken: Boolean,
+        allowYouTube: Boolean,
+        localCatalog: LocalTrackCatalog?,
+        now: Long,
+    ): FetchedTargetTracks {
+        val tracksBySlot = LinkedHashMap<Int, List<FullTrackInfo>>(targets.size)
         var cacheHits = 0
         var networkFetches = 0
         var lastError: String? = null
@@ -177,7 +633,7 @@ internal class VectorCatalogPoolCollector(
         val needYouTubeCheck = ArrayList<CatalogTargetArtist>()
 
         if (hasYandexAccessToken) {
-            for (target in plan.targets) {
+            for (target in targets) {
                 if (target.ymArtistId > 0L) {
                     val cached = getCachedYandex(target.ymArtistId, now)
                     if (cached != null) {
@@ -193,10 +649,9 @@ internal class VectorCatalogPoolCollector(
                 }
             }
         } else {
-            needYouTubeCheck.addAll(plan.targets)
+            needYouTubeCheck.addAll(targets)
         }
 
-        // Step A: bounded-concurrency Yandex track-ids + single batched details fetch (no N+1).
         if (needYandexFetch.isNotEmpty()) {
             val semaphore = Semaphore(YANDEX_FETCH_CONCURRENCY)
             val idLists = coroutineScope {
@@ -276,7 +731,6 @@ internal class VectorCatalogPoolCollector(
                         if (tracks.isNotEmpty()) {
                             tracksBySlot[target.slot] = tracks
                         }
-                        // Region-locked or sparse Yandex artist -> let YouTube catalog supplement it.
                         markYandexUnavailable(target.ymArtistId, now)
                         needYouTubeCheck.add(target)
                     }
@@ -369,7 +823,7 @@ internal class VectorCatalogPoolCollector(
             }
         }
         if (localCatalog != null) {
-            for (target in plan.targets) {
+            for (target in targets) {
                 if ((tracksBySlot[target.slot]?.size ?: 0) >= MIN_USABLE_TRACKS_PER_ARTIST) continue
                 val localTracks = localCatalog.tracksForArtistSlot(
                     artistSlot = target.slot,
@@ -387,94 +841,11 @@ internal class VectorCatalogPoolCollector(
                 }
             }
         }
-
-        val selectionContext = buildTrackSelectionContext(
-            sessionMood = sessionMood,
-            mode = mode,
-            anchorTrack = anchorTrack,
-            map = map,
-        )
-        val candidates = ArrayList<Pair<String, FullTrackInfo>>(plan.targets.size * DEFAULT_PER_ARTIST_LIMIT + 4)
-        val seenIds = HashSet<String>(excludedNormalizedIds.size + 48)
-        val seenTaste = HashSet<String>(excludedTasteKeys.size + 48)
-        val seenArtistBaseSongs = HashSet<String>(plan.targets.size * DEFAULT_PER_ARTIST_LIMIT + 16)
-        var ymTracks = 0
-        var ytTracks = 0
-
-        for (target in plan.targets) {
-            val perArtistLimit = if (
-                target.isDirectAnchor &&
-                sessionMood.phase != WaveMoodPhase.EXPLORING &&
-                mode == OurWaveMode.PERSONAL
-            ) {
-                LOCKED_ANCHOR_TRACK_LIMIT
-            } else {
-                DEFAULT_PER_ARTIST_LIMIT
-            }
-            val rawList = tracksBySlot[target.slot].orEmpty()
-            if (rawList.isEmpty()) continue
-            val usable = rawList.filter { track ->
-                val normId = normalizeCanonicalTrackId(track.id)
-                if (normId.isBlank() || normId in excludedNormalizedIds || normId in seenIds) return@filter false
-                if (deadTrackIds?.isDead(track.id) == true) return@filter false
-                val keys = OurWaveRanker.trackTasteKeys(track)
-                if (keys.any { it in excludedTasteKeys || it in seenTaste }) return@filter false
-                val artistSongKey = artistBaseSongKey(track)
-                if (artistSongKey.isNotEmpty() && artistSongKey in seenArtistBaseSongs) return@filter false
-                if (isTrackDisliked(track) || shouldSkipTrack(track) || isRecentRepeat(track)) return@filter false
-                val isLikedTrack = keys.any { it in profile.likedKeys }
-                if (mode == OurWaveMode.DISCOVER && isLikedTrack) return@filter false
-                if (!isLikedTrack &&
-                    (OurWaveRanker.isShortNonMusicClip(track) ||
-                        OurWaveRanker.isLowQualityUpload(track) ||
-                        OurWaveRanker.isLivePerformanceTrack(track) ||
-                        MicroAiTextClassifier.isWinterHolidayTrack(track))
-                ) {
-                    return@filter false
-                }
-                if (!isLikedTrack && hasMismatchedCollaboration(track, target.slot, map)) return@filter false
-                true
-            }
-            if (usable.isEmpty()) continue
-
-            val picked = selectTracksForArtist(
-                usable = usable,
-                perArtistLimit = perArtistLimit,
-                context = selectionContext,
-                profile = profile,
-                trackStats = trackStats,
-                nowMs = now,
-                random = random,
-            )
-
-            for (track in picked) {
-                val normId = normalizeCanonicalTrackId(track.id)
-                val primaryKey = OurWaveRanker.trackTasteKeys(track).firstOrNull() ?: normId
-                val artistSongKey = artistBaseSongKey(track)
-                if (seenIds.add(normId) && seenTaste.add(primaryKey)) {
-                    if (artistSongKey.isNotEmpty()) seenArtistBaseSongs.add(artistSongKey)
-                    candidates.add(target.originSeed to track)
-                    if (track.id.startsWith("yt:")) ytTracks++ else ymTracks++
-                }
-            }
-        }
-
-        AppLogger.i(
-            TAG,
-            "Каталог рекомендаций (${mode.name}/${sessionMood.phase.name}): " +
-                "артистов=${plan.targets.size} (cache=$cacheHits, net=$networkFetches), " +
-                "кандидатов=${candidates.size} (YM=$ymTracks, YT=$ytTracks)",
-        )
-        return VectorCatalogCollectionResult(
-            candidates = candidates,
-            anchorOriginSeedKeys = plan.anchorOriginSeedKeys,
-            selectedArtists = plan.targets,
-            yandexTrackCount = ymTracks,
-            youtubeTrackCount = ytTracks,
-            cacheHitArtists = cacheHits,
-            networkFetchedArtists = networkFetches,
-            exploredClusterKeys = plan.exploredClusterKeys,
-            failureReason = if (candidates.isEmpty()) lastError else null,
+        return FetchedTargetTracks(
+            tracksBySlot = tracksBySlot,
+            cacheHits = cacheHits,
+            networkFetches = networkFetches,
+            lastError = lastError,
         )
     }
 

@@ -88,7 +88,7 @@ internal class WaveSwitchbackController(
         remoteServerAvailable: Boolean = false,
         remoteAbTestEnabled: Boolean = true,
     ): SwitchbackAssignment {
-        if (mode == OurWaveMode.OFFLINE) {
+        if (mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY || mode == OurWaveMode.LIBRARY_PLUS_ONE) {
             return SwitchbackAssignment(
                 experimentName = null,
                 arm = WavePoolArm.LEGACY_RADIO,

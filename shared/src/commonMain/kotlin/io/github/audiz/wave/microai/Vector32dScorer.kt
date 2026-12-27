@@ -50,7 +50,7 @@ internal class Vector32dScoringContext private constructor(
         val fallbackName = track.artists.firstOrNull()?.name ?: primaryArtistKey
         val candSlots = map.resolveTrackSlots(track.artists, fallbackName) ?: return Vector32dBreakdown.ZERO
         val candPrimary = candSlots.primarySlot
-        val isOffline = mode == OurWaveMode.OFFLINE
+        val isOffline = mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY
 
         var maxPosSim = 0f
         for (anchorSlot in positiveAnchorSlots) {

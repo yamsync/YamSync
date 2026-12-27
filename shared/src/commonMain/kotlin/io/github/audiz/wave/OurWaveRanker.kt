@@ -30,6 +30,8 @@ enum class OurWaveMode {
     DISCOVER,
     OFFLINE,
     TRACK,
+    LIBRARY,
+    LIBRARY_PLUS_ONE,
 }
 
 object OurWaveSeeds {
@@ -37,6 +39,8 @@ object OurWaveSeeds {
     const val PERSONAL = "our:personal"
     const val DISCOVER = "our:discover"
     const val OFFLINE = "our:offline"
+    const val LIBRARY = "our:library"
+    const val LIBRARY_PLUS_ONE = "our:library_plus_one"
     const val TRACK_PREFIX = "our:track:"
     const val SCENE_PREFIX = "our:scene:"
 
@@ -48,6 +52,15 @@ object OurWaveSeeds {
 
     fun isOurWaveSeeds(seeds: List<String>): Boolean =
         seeds.any { it.startsWith(PREFIX) }
+
+    fun isLibraryMode(mode: OurWaveMode): Boolean =
+        mode == OurWaveMode.LIBRARY || mode == OurWaveMode.LIBRARY_PLUS_ONE
+
+    fun isLibrarySeeds(seeds: List<String>): Boolean =
+        seeds.any { it == LIBRARY || it == LIBRARY_PLUS_ONE }
+
+    fun isEphemeralVibeSeeds(seeds: List<String>): Boolean =
+        extractSceneMedoidSlot(seeds) != null || isLibrarySeeds(seeds)
 
     fun trackSeed(trackId: String): String = "$TRACK_PREFIX$trackId"
 
@@ -64,6 +77,8 @@ object OurWaveSeeds {
         return when {
             first == OFFLINE -> OurWaveMode.OFFLINE
             first == DISCOVER -> OurWaveMode.DISCOVER
+            first == LIBRARY -> OurWaveMode.LIBRARY
+            first == LIBRARY_PLUS_ONE -> OurWaveMode.LIBRARY_PLUS_ONE
             first.startsWith(TRACK_PREFIX) -> OurWaveMode.TRACK
             else -> OurWaveMode.PERSONAL
         }
@@ -702,20 +717,20 @@ internal object OurWaveRanker {
 
         val maxPerArtistInBatch = when (mode) {
             OurWaveMode.DISCOVER -> 1
-            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> 2
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.LIBRARY, OurWaveMode.LIBRARY_PLUS_ONE -> 2
         }
-        val hardMaxPerArtist: Int? = if (focusedArtist != null || mode == OurWaveMode.OFFLINE) {
+        val hardMaxPerArtist: Int? = if (focusedArtist != null || mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY) {
             null
         } else {
             when (mode) {
                 OurWaveMode.DISCOVER -> 1
-                OurWaveMode.PERSONAL, OurWaveMode.TRACK -> 2
-                OurWaveMode.OFFLINE -> null
+                OurWaveMode.PERSONAL, OurWaveMode.TRACK, OurWaveMode.LIBRARY_PLUS_ONE -> 2
+                OurWaveMode.OFFLINE, OurWaveMode.LIBRARY -> null
             }
         }
         val minArtistSpacing = when (mode) {
             OurWaveMode.DISCOVER -> 10
-            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> 6
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.LIBRARY, OurWaveMode.LIBRARY_PLUS_ONE -> 6
         }
         val sessionCooldownArtists = recentArtistNames
             .takeLast(SESSION_COOLDOWN_WINDOW)
@@ -759,7 +774,7 @@ internal object OurWaveRanker {
             val rawGenreScore = if (normGenre.isNotEmpty()) profile.genreWeights[normGenre] ?: 0f else 0f
             // В онлайн-режиме YouTube-кандидаты почти не имеют тега жанра: уменьшаем вес жанра,
             // чтобы подмешанные знакомые лайки с жанром не получали несправедливый перекос.
-            val genreMultiplier = if (mode == OurWaveMode.OFFLINE) 0.45f else 0.15f
+            val genreMultiplier = if (mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY) 0.45f else 0.15f
             val genreContribution = if (rawGenreScore > 0f) ln(1.0 + rawGenreScore.toDouble()).toFloat() * genreMultiplier else 0f
             val moodBreakdown = computeMoodAdjustment(
                 track = track,
@@ -777,7 +792,7 @@ internal object OurWaveRanker {
                     rawArtistScore == 0f -> 0.9f
                     else -> 0.25f * minOf(rawArtistScore, 2.0f)
                 }
-                OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> {
+                OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.LIBRARY, OurWaveMode.LIBRARY_PLUS_ONE -> {
                     val posMult = if (isNonAnchorInLocked) 0.7f else 1.1f
                     if (rawArtistScore > 0f) ln(1.0 + rawArtistScore.toDouble()).toFloat() * posMult
                     else rawArtistScore * 1.2f
@@ -799,18 +814,20 @@ internal object OurWaveRanker {
                     else -> 0.5f
                 }
                 OurWaveMode.OFFLINE -> if (isLiked) 1.2f else 0.2f
-                OurWaveMode.PERSONAL -> when {
+                OurWaveMode.LIBRARY -> if (isLiked) 1.2f else 0.4f
+                OurWaveMode.PERSONAL, OurWaveMode.LIBRARY_PLUS_ONE -> when {
                     isVibeMatchedLike -> 0.85f
                     isLiked -> 0.35f
                     else -> 0.4f
                 }
                 OurWaveMode.TRACK -> 0.2f
             }
+            val isClosedLibraryMode = mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY
             val freshnessAdjustment = when {
                 nowMs > 0L && !trackStats.isEmpty() -> {
-                    trackStats.freshnessAdjustment(tasteKeys, nowMs, isOffline = mode == OurWaveMode.OFFLINE)
+                    trackStats.freshnessAdjustment(tasteKeys, nowMs, isOffline = isClosedLibraryMode)
                 }
-                mode == OurWaveMode.OFFLINE && nowMs > 0L && lastPlayedAtByTasteKey.isNotEmpty() -> {
+                isClosedLibraryMode && nowMs > 0L && lastPlayedAtByTasteKey.isNotEmpty() -> {
                     computeOfflineFreshness(tasteKeys, lastPlayedAtByTasteKey, nowMs)
                 }
                 else -> 0f
@@ -1045,20 +1062,20 @@ internal object OurWaveRanker {
         val safeEpsilon = explorationEpsilon.coerceIn(0f, 0.5f)
         val maxPerArtistInBatch = when (mode) {
             OurWaveMode.DISCOVER -> 1
-            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> 2
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.LIBRARY, OurWaveMode.LIBRARY_PLUS_ONE -> 2
         }
-        val hardMaxPerArtist: Int? = if (focusedArtist != null || mode == OurWaveMode.OFFLINE) {
+        val hardMaxPerArtist: Int? = if (focusedArtist != null || mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY) {
             null
         } else {
             when (mode) {
                 OurWaveMode.DISCOVER -> 1
-                OurWaveMode.PERSONAL, OurWaveMode.TRACK -> 2
-                OurWaveMode.OFFLINE -> null
+                OurWaveMode.PERSONAL, OurWaveMode.TRACK, OurWaveMode.LIBRARY_PLUS_ONE -> 2
+                OurWaveMode.OFFLINE, OurWaveMode.LIBRARY -> null
             }
         }
         val minArtistSpacing = minArtistSpacingOverride ?: when (mode) {
             OurWaveMode.DISCOVER -> 10
-            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK -> 6
+            OurWaveMode.PERSONAL, OurWaveMode.OFFLINE, OurWaveMode.TRACK, OurWaveMode.LIBRARY, OurWaveMode.LIBRARY_PLUS_ONE -> 6
         }
         val knownBatchArtists = HashSet<String>(candidates.size + recentArtistNames.size).apply {
             for (c in candidates) {
@@ -1095,10 +1112,11 @@ internal object OurWaveRanker {
                 sessionMood.phase != WaveMoodPhase.EXPLORING -> WaveHookSource.NEIGHBOR.traceKey
                 else -> null
             }
+            val isClosedLibraryMode = mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY
             val freshnessAdjustment = when {
                 nowMs > 0L && !trackStats.isEmpty() ->
-                    trackStats.freshnessAdjustment(tasteKeys, nowMs, isOffline = mode == OurWaveMode.OFFLINE)
-                mode == OurWaveMode.OFFLINE && nowMs > 0L && lastPlayedAtByTasteKey.isNotEmpty() ->
+                    trackStats.freshnessAdjustment(tasteKeys, nowMs, isOffline = isClosedLibraryMode)
+                isClosedLibraryMode && nowMs > 0L && lastPlayedAtByTasteKey.isNotEmpty() ->
                     computeOfflineFreshness(tasteKeys, lastPlayedAtByTasteKey, nowMs)
                 else -> 0f
             }
@@ -1341,7 +1359,7 @@ internal object OurWaveRanker {
                 } else {
                     recentWindow.count { it == artist }
                 }
-                val familiarSpacingOk = isFocused || !(cand.isFamiliar || cand.isHook) || mode == OurWaveMode.OFFLINE || tracksSinceLastFamiliar >= effectiveFamiliarSpacing
+                val familiarSpacingOk = isFocused || !(cand.isFamiliar || cand.isHook) || mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY || tracksSinceLastFamiliar >= effectiveFamiliarSpacing
                 val satisfiesStrict = isFocused || ((artist.isEmpty() || (batchCount < effectiveMaxInBatch && recentOccurrences == 0)) && familiarSpacingOk)
                 val clusterBonus = if (interleaveClusters && cand.originSeed != null) {
                     val originCount = originCountsInBatch[cand.originSeed] ?: 0
@@ -1482,7 +1500,7 @@ internal object OurWaveRanker {
         var moodOther = 0f
         var graphPos = 0f
         var graphCool = 0f
-        val isOffline = mode == OurWaveMode.OFFLINE
+        val isOffline = mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY
         if (normGenre.isNotEmpty()) {
             if (sessionMood.phase == WaveMoodPhase.LOCKED && normGenre in sessionMood.lockedGenres) {
                 moodOther += if (isOffline) 1.5f else 0.7f

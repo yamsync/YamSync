@@ -73,7 +73,7 @@ internal class WaveTrackStartSnapshot(
 internal object WaveSessionOutcomeReporter {
 
     fun resolveTelemetryMode(currentWaveSeeds: List<String>): String =
-        if (OurWaveSeeds.extractSceneMedoidSlot(currentWaveSeeds) != null) {
+        if (OurWaveSeeds.isEphemeralVibeSeeds(currentWaveSeeds)) {
             "SCENE"
         } else {
             OurWaveSeeds.modeForSeeds(currentWaveSeeds).name

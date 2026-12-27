@@ -430,7 +430,7 @@ class WaveManager(
         ourWaveEngine?.clearYouTubeFailureCaches()
         if (!isWaveMode || !isOurWaveActive) return
         val mode = OurWaveSeeds.modeForSeeds(currentWaveSeeds)
-        if (mode == OurWaveMode.OFFLINE) return
+        if (mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY) return
         val current = currentWaveTrack ?: return
         val hasNextRecommended = recommendedIndex(waveCurrentIndex + 1, current.id) != null
         val needsYouTubeRecovery = effectiveWaveSource != WaveEngineSource.OUR_YOUTUBE &&
@@ -811,7 +811,7 @@ class WaveManager(
         sceneFamilyId: Int = 0,
     ) {
         val engine = ourWaveEngine ?: return
-        val isSceneSeed = OurWaveSeeds.extractSceneMedoidSlot(seeds) != null
+        val isEphemeralVibe = OurWaveSeeds.isEphemeralVibeSeeds(seeds)
         val cleanTitle = title?.takeIf { it.isNotBlank() } ?: "Наша Волна"
         currentWaveTitle = cleanTitle
         currentWaveSeeds = seeds
@@ -819,8 +819,8 @@ class WaveManager(
         ourWaveAnchorTrack = anchorTrack ?: ourWaveAnchorTrack?.takeIf {
             OurWaveSeeds.extractAnchorTrackId(seeds) == it.id
         } ?: restoredTrack
-        if (isSceneSeed) {
-            // Эфемерный контекст сцены живёт в рамках сессии, не перезаписываем им LAST_WAVE_STYLE.
+        if (isEphemeralVibe) {
+            // Эфемерный контекст вайба живёт в рамках сессии, не перезаписываем им LAST_WAVE_STYLE.
         } else if (!OurWaveSeeds.extractAnchorTrackId(seeds).isNullOrBlank()) {
             recordThematicWave(cleanTitle, seeds)
         } else {
@@ -928,12 +928,16 @@ class WaveManager(
                 recordBatchMoodFeedback(result)
                 if (generated.isEmpty() && restoredTrack == null) {
                     val mode = OurWaveSeeds.modeForSeeds(seeds)
-                    val msg = if (mode == OurWaveMode.OFFLINE) {
-                        "Для офлайн-волны нет подходящих треков на диске"
-                    } else {
-                        result.failureReason?.takeIf { it.isNotBlank() }?.let {
-                            "Не удалось подобрать треки для Нашей Волны: $it"
-                        } ?: "Не удалось подобрать треки для Нашей Волны"
+                    val msg = when {
+                        mode == OurWaveMode.OFFLINE ->
+                            "Для офлайн-волны нет подходящих треков на диске"
+                        OurWaveSeeds.isLibraryMode(mode) ->
+                            result.failureReason?.takeIf { it.isNotBlank() }
+                                ?: "В любимых, плейлистах и на диске нет доступных треков"
+                        else ->
+                            result.failureReason?.takeIf { it.isNotBlank() }?.let {
+                                "Не удалось подобрать треки для Нашей Волны: $it"
+                            } ?: "Не удалось подобрать треки для Нашей Волны"
                     }
                     onError?.invoke(msg)
                     if (autoPlay || pendingAutoAdvanceSource != null) {

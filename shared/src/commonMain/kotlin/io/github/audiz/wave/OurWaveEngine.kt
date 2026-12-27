@@ -111,8 +111,16 @@ class OurWaveEngine internal constructor(
     private val getAudioFeaturesByTaste: () -> Map<String, TrackAudioFeatures> = { emptyMap() },
     private val catalogGateway: ArtistCatalogGateway = RepositoryArtistCatalogGateway(repository),
     private val rankerExperimentMode: () -> WaveRankerExperimentMode = { WaveRankerExperimentMode.TEAM_DRAFT_INTERLEAVING },
+    private val userLibraryPoolCollector: UserLibraryPoolCollector? = null,
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
+    private val effectiveLibraryCollector: UserLibraryPoolCollector by lazy {
+        userLibraryPoolCollector ?: UserLibraryPoolCollector(
+            getDownloadedTracks = getDownloadedTracks,
+            getLocalPlaylists = getLocalPlaylists,
+            nowMs = nowMs,
+        )
+    }
     private val vectorCatalogCollector = VectorCatalogPoolCollector(
         gateway = catalogGateway,
         nowMs = nowMs,
@@ -137,7 +145,19 @@ class OurWaveEngine internal constructor(
         getAudioFeaturesByTaste = getAudioFeaturesByTaste,
         nextBatchId = ::newBatchId,
         formatTraceTrack = ::formatTraceTrack,
-        filterBatchCandidates = ::filterCandidates,
+        filterBatchCandidates = { candidates, exIds, exKeys, lk, lowQ, hol, enf, ym, yt ->
+            filterCandidates(
+                candidates = candidates,
+                excludedNormalizedIds = exIds,
+                excludedTasteKeys = exKeys,
+                likedKeys = lk,
+                filterLowQualityUploads = lowQ,
+                filterHolidayTracks = hol,
+                enforceOnlineSources = enf,
+                allowYandex = ym,
+                allowYouTube = yt,
+            )
+        },
     )
     private val hookHistoryLock = Any()
     private val recentShownHookIds = LinkedHashSet<String>()
@@ -210,6 +230,28 @@ class OurWaveEngine internal constructor(
             softLikedEntries = softLikedEntries,
             recentHighSkipArtists = recentHighSkipArtists,
         )
+        val excludedNormalized = excludedIds.mapTo(HashSet()) { normalizeCanonicalTrackId(it) }
+        val excludedTasteKeys = HashSet<String>(recentPastTracks.size * 2)
+        for (past in recentPastTracks) {
+            excludedNormalized.add(normalizeCanonicalTrackId(past.id))
+            excludedTasteKeys.addAll(OurWaveRanker.trackTasteKeys(past))
+        }
+
+        if (OurWaveSeeds.isLibraryMode(mode)) {
+            return generateLibraryWaveBatch(
+                mode = mode,
+                likes = likes,
+                profile = profile,
+                statsView = statsView,
+                excludedNormalized = excludedNormalized,
+                excludedTasteKeys = excludedTasteKeys,
+                recentPastTracks = recentPastTracks,
+                sessionMood = sessionMood,
+                batchSize = batchSize,
+                now = now,
+            )
+        }
+
         val downloaded = withContext(DispatcherIO) {
             try {
                 getDownloadedTracks()
@@ -219,12 +261,6 @@ class OurWaveEngine internal constructor(
                 AppLogger.w(TAG, "Не удалось просканировать офлайн-библиотеку: ${e.message}")
                 emptyList()
             }
-        }
-        val excludedNormalized = excludedIds.mapTo(HashSet()) { normalizeCanonicalTrackId(it) }
-        val excludedTasteKeys = HashSet<String>(recentPastTracks.size * 2)
-        for (past in recentPastTracks) {
-            excludedNormalized.add(normalizeCanonicalTrackId(past.id))
-            excludedTasteKeys.addAll(OurWaveRanker.trackTasteKeys(past))
         }
 
         if (mode == OurWaveMode.OFFLINE) {
@@ -1425,6 +1461,506 @@ class OurWaveEngine internal constructor(
         )
     }
 
+    private suspend fun generateLibraryWaveBatch(
+        mode: OurWaveMode,
+        likes: List<LikedTrackEntry>,
+        profile: OurWaveTasteProfile,
+        statsView: TrackPlayStatsView,
+        excludedNormalized: Set<String>,
+        excludedTasteKeys: Set<String>,
+        recentPastTracks: List<FullTrackInfo>,
+        sessionMood: OurWaveSessionSnapshot,
+        batchSize: Int,
+        now: Long,
+    ): OurWaveBatchResult {
+        val allowYmNow = hasYandexAccessToken()
+        val youtubeAvailable = checkYouTubeAvailable()
+        val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst()
+        val snapshot = effectiveLibraryCollector.collectSnapshot(
+            likes = likes,
+            historyTracks = historyTracks,
+            allowYandex = allowYmNow,
+            allowYouTube = youtubeAvailable,
+        )
+        if (snapshot.tracks.isEmpty()) {
+            return OurWaveBatchResult(
+                tracks = emptyList(),
+                effectiveSource = if (allowYmNow || youtubeAvailable) WaveEngineSource.OUR_MICROAI else WaveEngineSource.OUR_OFFLINE,
+                failureReason = "В любимых, плейлистах и на диске не найдено доступных треков",
+                batchPhase = sessionMood.phase,
+                batchShiftRatio = sessionMood.shiftRatio,
+            )
+        }
+
+        val historyEdges = OfflineWaveMetadataTools.buildHistoryCoListeningEdges(
+            pairs = recentPlaybackHistory.coListenedArtistPairs(),
+        )
+        val combinedGraph = (artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY)
+            .mergedWith(snapshot.playlistCoOccurrenceEdges)
+            .mergedWith(historyEdges)
+        val lastPlayedAt = recentPlaybackHistory.lastPlayedAtByTasteKey()
+        val recentArtists = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
+
+        var eligibleLibrary = filterCandidates(
+            candidates = snapshot.tracks,
+            excludedNormalizedIds = excludedNormalized,
+            excludedTasteKeys = excludedTasteKeys,
+            likedKeys = profile.likedKeys,
+            filterLowQualityUploads = false,
+            filterHolidayTracks = false,
+            enforceOnlineSources = true,
+            allowYandex = allowYmNow,
+            allowYouTube = youtubeAvailable,
+        )
+        if (eligibleLibrary.isEmpty()) {
+            val recentTailLimit = minOf(8, (snapshot.tracks.size - 1).coerceAtLeast(0))
+            val softPast = recentPastTracks.takeLast(recentTailLimit)
+            val softExcludedIds = softPast.mapTo(HashSet()) { normalizeCanonicalTrackId(it.id) }
+            val softExcludedKeys = HashSet<String>(softPast.size * 2).apply {
+                for (p in softPast) addAll(OurWaveRanker.trackTasteKeys(p))
+            }
+            eligibleLibrary = filterCandidates(
+                candidates = snapshot.tracks,
+                excludedNormalizedIds = softExcludedIds,
+                excludedTasteKeys = softExcludedKeys,
+                likedKeys = profile.likedKeys,
+                filterLowQualityUploads = false,
+                filterHolidayTracks = false,
+                enforceOnlineSources = true,
+                allowYandex = allowYmNow,
+                allowYouTube = youtubeAvailable,
+            )
+            if (eligibleLibrary.isEmpty()) {
+                eligibleLibrary = filterCandidates(
+                    candidates = snapshot.tracks,
+                    excludedNormalizedIds = softExcludedIds,
+                    excludedTasteKeys = softExcludedKeys,
+                    likedKeys = profile.likedKeys,
+                    filterLowQualityUploads = false,
+                    filterHolidayTracks = false,
+                    enforceOnlineSources = true,
+                    allowYandex = allowYmNow,
+                    allowYouTube = youtubeAvailable,
+                    ignoreRecentRepeat = true,
+                )
+            }
+        }
+
+        val vectorMap = getArtistVectorMap()
+        val hidden = getHiddenArtists()
+        val aggTaste = tasteModelStore?.snapshotAggregated() ?: MicroAiCrdt.aggregate(emptyMap())
+        val repulsionRing = getSessionRepulsionRing() ?: SessionRepulsionRing()
+        val baseClusters = if (vectorMap != null) {
+            tasteModelStore?.clustersFor(
+                map = vectorMap,
+                likesVersion = getLikedTracksVersion(),
+                getLikes = { likes },
+                hiddenVersion = getHiddenArtistsVersion(),
+                getHiddenArtists = { hidden },
+            ) ?: MicroAiCrdt.rebuildClusters(vectorMap, aggTaste, likes, hidden, now)
+        } else {
+            io.github.audiz.wave.microai.TasteClusterSnapshot.EMPTY
+        }
+        val localPlaylistsSnapshot = try {
+            getLocalPlaylists().filterNot { it.sourceKey.equals("history", ignoreCase = true) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+        val coreOrigins: Map<String, String>
+        var coreAnchorOriginKeys: Set<String> = emptySet()
+        val coreRanked = if (vectorMap != null) {
+            val libraryPlan = OfflineWaveEngine32d.buildOfflinePlan(
+                eligibleTracks = eligibleLibrary,
+                localPlaylists = localPlaylistsSnapshot,
+                map = vectorMap,
+                clusters = baseClusters,
+                sessionMood = sessionMood,
+                repulsionRing = repulsionRing,
+            )
+            coreOrigins = libraryPlan.originSeedsByTrackId
+            coreAnchorOriginKeys = libraryPlan.anchorOriginSeedKeys
+            val timeCtx = LocalTimeContext.fromEpochMs(now, localTimezoneOffsetMs())
+            val microAiCtx = MicroAiRankingContext.build(
+                map = vectorMap,
+                aggregated = aggTaste,
+                clusters = libraryPlan.effectiveClusters,
+                sessionMood = sessionMood,
+                repulsionRing = repulsionRing,
+                similarityGraph = combinedGraph,
+                mode = OurWaveMode.LIBRARY,
+                focusedArtist = null,
+                recentArtistNames = recentArtists,
+                timeContext = timeCtx,
+                resolveTrackVector = remoteWaveCoordinator?.let { rc -> { id -> rc.trackVectorFor(id) } },
+            )
+            OurWaveRanker.rankAndDiversifyWithMicroAi(
+                candidates = libraryPlan.candidates,
+                profile = profile,
+                rankingContext = microAiCtx,
+                mode = OurWaveMode.LIBRARY,
+                limit = batchSize,
+                recentArtistNames = recentArtists,
+                sessionMood = sessionMood,
+                originSeedsByTrackId = libraryPlan.originSeedsByTrackId,
+                anchorOriginSeedKeys = libraryPlan.anchorOriginSeedKeys,
+                lastPlayedAtByTasteKey = lastPlayedAt,
+                trackStats = statsView,
+                nowMs = now,
+                explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+                experimentLabel = "library_wave",
+                minArtistSpacingOverride = libraryPlan.dynamicMinArtistSpacing,
+                audioFeaturesByTaste = getAudioFeaturesByTaste(),
+            )
+        } else {
+            coreOrigins = emptyMap()
+            OurWaveRanker.rankAndDiversifyDetailed(
+                candidates = eligibleLibrary,
+                profile = profile,
+                mode = OurWaveMode.LIBRARY,
+                limit = batchSize,
+                recentArtistNames = recentArtists,
+                sessionMood = sessionMood,
+                similarityGraph = combinedGraph,
+                lastPlayedAtByTasteKey = lastPlayedAt,
+                trackStats = statsView,
+                nowMs = now,
+                explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+                artistVectorMap = null,
+                experimentMode = rankerExperimentMode(),
+                audioFeaturesByTaste = getAudioFeaturesByTaste(),
+            )
+        }
+
+        if (mode == OurWaveMode.LIBRARY) {
+            val effectiveSource = if (coreRanked.tracks.isNotEmpty() && coreRanked.tracks.all { it.id.startsWith("local:") }) {
+                WaveEngineSource.OUR_OFFLINE
+            } else {
+                WaveEngineSource.OUR_MICROAI
+            }
+            return finalizeLibraryBatchResult(
+                mode = OurWaveMode.LIBRARY,
+                finalTracks = coreRanked.tracks,
+                origins = coreOrigins,
+                anchorOriginKeys = coreAnchorOriginKeys,
+                traceItems = coreRanked.traceItems,
+                topPoolCandidates = coreRanked.topPoolCandidates,
+                poolSize = eligibleLibrary.size,
+                explorationEpsilon = coreRanked.explorationEpsilon,
+                experimentName = coreRanked.experimentName,
+                effectiveSource = effectiveSource,
+                sessionMood = sessionMood,
+                now = now,
+            )
+        }
+
+        // LIBRARY_PLUS_ONE: keep ~70% from user's library and weave ~30% strict close +1 tracks outside the library.
+        val plusOneTarget = LibraryPlusOneInterleaver.computePlusOneTargetCount(
+            batchSize = batchSize,
+            ratio = LibraryPlusOneInterleaver.DEFAULT_PLUS_ONE_RATIO,
+        )
+        val coreIds = coreRanked.tracks.mapTo(HashSet()) { normalizeCanonicalTrackId(it.id) }
+        val coreTasteKeys = HashSet<String>(coreRanked.tracks.size * 2).apply {
+            for (t in coreRanked.tracks) addAll(OurWaveRanker.trackTasteKeys(t))
+        }
+        val plusOneExcludedIds = excludedNormalized + coreIds
+        val plusOneExcludedTaste = excludedTasteKeys + coreTasteKeys
+
+        val rawPlusOneCandidates = ArrayList<Pair<String, FullTrackInfo>>()
+        val plusOneAnchorOriginKeys = LinkedHashSet<String>(coreAnchorOriginKeys)
+        var usedYouTubeRadioFallback = false
+
+        if (plusOneTarget > 0 && coreRanked.tracks.isNotEmpty() && (allowYmNow || youtubeAvailable)) {
+            if (vectorMap != null) {
+                val localCatalog = LocalTrackCatalog(
+                    map = vectorMap,
+                    seedCatalog = getSeedCatalog(),
+                    downloadedTracks = emptyList(),
+                    likes = emptyList(),
+                    trackStats = statsView,
+                    deadTrackIds = deadTrackIdsStore,
+                    personalPack = remoteWaveCoordinator?.currentPersonalPack(),
+                    recentRemoteTracks = remoteWaveCoordinator?.recentTracksSnapshot().orEmpty(),
+                )
+                val vecPlusOne = vectorCatalogCollector.collectPlusOneForLibrary(
+                    map = vectorMap,
+                    clusters = baseClusters,
+                    repulsionRing = repulsionRing,
+                    sessionMood = sessionMood,
+                    profile = profile,
+                    referenceTracks = coreRanked.tracks.take(10),
+                    libraryTrackIds = snapshot.allLibraryTrackIds,
+                    libraryTasteKeys = snapshot.allLibraryTasteKeys,
+                    recentArtistNames = recentArtists,
+                    hiddenArtists = hidden,
+                    excludedNormalizedIds = plusOneExcludedIds,
+                    excludedTasteKeys = plusOneExcludedTaste,
+                    isTrackDisliked = isTrackDisliked,
+                    shouldSkipTrack = shouldSkipTrack,
+                    isRecentRepeat = isRecentRepeat,
+                    hasYandexAccessToken = allowYmNow,
+                    isYouTubeAvailable = { youtubeAvailable },
+                    aiFilterMode = getAiFilterMode(),
+                    similarityGraph = combinedGraph,
+                    localCatalog = localCatalog,
+                    deadTrackIds = deadTrackIdsStore,
+                    trackStats = statsView,
+                )
+                rawPlusOneCandidates.addAll(vecPlusOne.candidates)
+                plusOneAnchorOriginKeys.addAll(vecPlusOne.anchorOriginSeedKeys)
+            }
+
+            if (rawPlusOneCandidates.size < plusOneTarget && youtubeAvailable) {
+                val radioSeeds = if (sessionMood.phase != WaveMoodPhase.EXPLORING && sessionMood.positiveAnchors.isNotEmpty()) {
+                    sessionMood.positiveAnchors.take(2)
+                } else {
+                    coreRanked.tracks.take(2)
+                }
+                val (userLikesCyrillicRatio, _) = OurWaveRanker.computeScriptRatios(likes)
+                val ytRadio = radioCollector.collectYouTubeRadioCandidates(
+                    seedTracks = radioSeeds,
+                    userLikesCyrillicRatio = userLikesCyrillicRatio,
+                    maxSeeds = 2,
+                    limitPerSeed = 12,
+                    targetCandidates = 20,
+                    maxPerArtistPerSeed = 2,
+                )
+                val refSlots = if (vectorMap != null) {
+                    (sessionMood.positiveAnchors.take(3) + coreRanked.tracks.take(8)).mapNotNullTo(HashSet()) { t ->
+                        vectorMap.resolveTrackSlots(t.artists, t.artists.firstOrNull()?.name.orEmpty())?.primarySlot
+                    }
+                } else {
+                    emptySet()
+                }
+                val beforeSize = rawPlusOneCandidates.size
+                for ((origin, track) in ytRadio.candidates) {
+                    if (LibraryPlusOneInterleaver.isTrackInUserLibrary(track, snapshot)) continue
+                    if (vectorMap != null && refSlots.isNotEmpty()) {
+                        val candSlots = vectorMap.resolveTrackSlots(track.artists, track.artists.firstOrNull()?.name.orEmpty())
+                        val closeEnough = candSlots != null && refSlots.any { aSlot ->
+                            candSlots.primarySlot == aSlot ||
+                                vectorMap.trackToAnchorLocalSimilarity(candSlots, aSlot) >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD
+                        }
+                        if (!closeEnough) continue
+                    }
+                    rawPlusOneCandidates.add(origin to track)
+                }
+                if (rawPlusOneCandidates.size > beforeSize) {
+                    usedYouTubeRadioFallback = true
+                }
+            }
+        }
+
+        val plusOneOrigins = HashMap<String, String>(rawPlusOneCandidates.size * 2)
+        val plusOneRawTracks = ArrayList<FullTrackInfo>(rawPlusOneCandidates.size)
+        for ((origin, track) in rawPlusOneCandidates) {
+            if (LibraryPlusOneInterleaver.isTrackInUserLibrary(track, snapshot)) continue
+            val normId = normalizeCanonicalTrackId(track.id)
+            if (normId.isNotEmpty() && normId !in plusOneOrigins) {
+                plusOneOrigins[normId] = origin
+            }
+            plusOneRawTracks.add(track)
+        }
+        val filteredPlusOne = filterCandidates(
+            candidates = plusOneRawTracks,
+            excludedNormalizedIds = plusOneExcludedIds,
+            excludedTasteKeys = plusOneExcludedTaste,
+            likedKeys = profile.likedKeys,
+            filterLowQualityUploads = true,
+            filterHolidayTracks = true,
+            enforceOnlineSources = true,
+            allowYandex = allowYmNow,
+            allowYouTube = youtubeAvailable,
+        ).filterNot { LibraryPlusOneInterleaver.isTrackInUserLibrary(it, snapshot) }
+
+        val plusOneRanked = if (filteredPlusOne.isNotEmpty() && plusOneTarget > 0) {
+            val plusLimit = (plusOneTarget * 2).coerceAtLeast(plusOneTarget)
+            if (vectorMap != null) {
+                val timeCtx = LocalTimeContext.fromEpochMs(now, localTimezoneOffsetMs())
+                val plusCtx = MicroAiRankingContext.build(
+                    map = vectorMap,
+                    aggregated = aggTaste,
+                    clusters = baseClusters,
+                    sessionMood = sessionMood,
+                    repulsionRing = repulsionRing,
+                    similarityGraph = combinedGraph,
+                    mode = OurWaveMode.LIBRARY_PLUS_ONE,
+                    focusedArtist = null,
+                    recentArtistNames = recentArtists,
+                    timeContext = timeCtx,
+                    resolveTrackVector = remoteWaveCoordinator?.let { rc -> { id -> rc.trackVectorFor(id) } },
+                )
+                OurWaveRanker.rankAndDiversifyWithMicroAi(
+                    candidates = filteredPlusOne,
+                    profile = profile,
+                    rankingContext = plusCtx,
+                    mode = OurWaveMode.LIBRARY_PLUS_ONE,
+                    limit = plusLimit,
+                    recentArtistNames = recentArtists,
+                    sessionMood = sessionMood,
+                    originSeedsByTrackId = plusOneOrigins,
+                    anchorOriginSeedKeys = plusOneAnchorOriginKeys,
+                    lastPlayedAtByTasteKey = lastPlayedAt,
+                    trackStats = statsView,
+                    nowMs = now,
+                    explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+                    experimentLabel = "library_plus_one",
+                    audioFeaturesByTaste = getAudioFeaturesByTaste(),
+                )
+            } else {
+                OurWaveRanker.rankAndDiversifyDetailed(
+                    candidates = filteredPlusOne,
+                    profile = profile,
+                    mode = OurWaveMode.LIBRARY_PLUS_ONE,
+                    limit = plusLimit,
+                    recentArtistNames = recentArtists,
+                    sessionMood = sessionMood,
+                    similarityGraph = combinedGraph,
+                    originSeedsByTrackId = plusOneOrigins,
+                    anchorOriginSeedKeys = plusOneAnchorOriginKeys,
+                    lastPlayedAtByTasteKey = lastPlayedAt,
+                    trackStats = statsView,
+                    nowMs = now,
+                    explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+                    artistVectorMap = null,
+                    experimentMode = rankerExperimentMode(),
+                    audioFeaturesByTaste = getAudioFeaturesByTaste(),
+                )
+            }
+        } else {
+            OurWaveRanker.RankedWaveResult(emptyList(), emptyList())
+        }
+
+        val finalTracks = LibraryPlusOneInterleaver.interleave(
+            coreTracks = coreRanked.tracks,
+            plusOneCandidates = plusOneRanked.tracks,
+            batchSize = batchSize,
+            ratio = LibraryPlusOneInterleaver.DEFAULT_PLUS_ONE_RATIO,
+            similarityBetween = { prevCore, candPlusOne ->
+                computeLibraryTrackSimilarity(prevCore, candPlusOne, vectorMap, combinedGraph)
+            },
+        )
+        val mergedOrigins = HashMap<String, String>(coreOrigins.size + plusOneOrigins.size).apply {
+            putAll(coreOrigins)
+            putAll(plusOneOrigins)
+        }
+        val traceByNormId = HashMap<String, WaveScoreTraceItem>(coreRanked.traceItems.size + plusOneRanked.traceItems.size).apply {
+            for (item in coreRanked.traceItems) put(normalizeCanonicalTrackId(item.id), item)
+            for (item in plusOneRanked.traceItems) put(normalizeCanonicalTrackId(item.id), item)
+        }
+        val finalTraceItems = finalTracks.mapNotNull { traceByNormId[normalizeCanonicalTrackId(it.id)] }
+        val effectiveSource = when {
+            finalTracks.isNotEmpty() && finalTracks.all { it.id.startsWith("local:") } -> WaveEngineSource.OUR_OFFLINE
+            usedYouTubeRadioFallback && vectorMap == null -> WaveEngineSource.OUR_YOUTUBE
+            else -> WaveEngineSource.OUR_MICROAI
+        }
+        return finalizeLibraryBatchResult(
+            mode = OurWaveMode.LIBRARY_PLUS_ONE,
+            finalTracks = finalTracks,
+            origins = mergedOrigins,
+            anchorOriginKeys = plusOneAnchorOriginKeys,
+            traceItems = finalTraceItems,
+            topPoolCandidates = coreRanked.topPoolCandidates,
+            poolSize = eligibleLibrary.size + filteredPlusOne.size,
+            explorationEpsilon = coreRanked.explorationEpsilon,
+            experimentName = "library_plus_one",
+            effectiveSource = effectiveSource,
+            sessionMood = sessionMood,
+            now = now,
+        )
+    }
+
+    private fun computeLibraryTrackSimilarity(
+        prevCore: FullTrackInfo,
+        candPlusOne: FullTrackInfo,
+        vectorMap: ArtistVectorMap?,
+        similarityGraph: ArtistSimilarityGraph,
+    ): Float {
+        val prevArtist = normalizeTrackTastePart(prevCore.artists.firstOrNull()?.name.orEmpty())
+        val candArtist = normalizeTrackTastePart(candPlusOne.artists.firstOrNull()?.name.orEmpty())
+        if (prevArtist.isNotEmpty() && prevArtist == candArtist) return 0.85f
+        if (vectorMap != null) {
+            val prevSlot = vectorMap.resolveTrackSlots(prevCore.artists, prevCore.artists.firstOrNull()?.name.orEmpty())?.primarySlot
+            val candSlots = vectorMap.resolveTrackSlots(candPlusOne.artists, candPlusOne.artists.firstOrNull()?.name.orEmpty())
+            if (prevSlot != null && candSlots != null) {
+                return vectorMap.trackToAnchorLocalSimilarity(candSlots, prevSlot).coerceIn(0f, 1f)
+            }
+        }
+        if (!similarityGraph.isEmpty() && prevArtist.isNotEmpty() && candArtist.isNotEmpty()) {
+            return similarityGraph.directSimilarity(prevArtist, candArtist).coerceIn(0f, 1f)
+        }
+        return 0f
+    }
+
+    private fun finalizeLibraryBatchResult(
+        mode: OurWaveMode,
+        finalTracks: List<FullTrackInfo>,
+        origins: Map<String, String>,
+        anchorOriginKeys: Set<String>,
+        traceItems: List<WaveScoreTraceItem>,
+        topPoolCandidates: List<WaveMlPoolItem>,
+        poolSize: Int,
+        explorationEpsilon: Float,
+        experimentName: String?,
+        effectiveSource: WaveEngineSource,
+        sessionMood: OurWaveSessionSnapshot,
+        now: Long,
+    ): OurWaveBatchResult {
+        val batchId = newBatchId(now)
+        val roundedMoodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f
+        traceLogger?.recordBatch(
+            WaveBatchTrace(
+                ts = now,
+                batchId = batchId,
+                mode = mode.name,
+                source = effectiveSource.name,
+                isFallback = false,
+                fallbackReason = null,
+                phase = sessionMood.phase.name,
+                moodConfidence = roundedMoodConfidence,
+                positiveAnchors = sessionMood.positiveAnchors.map { formatTraceTrack(it) },
+                cooledArtists = sessionMood.cooledArtists.toList(),
+                lockedGenres = sessionMood.lockedGenres.toList(),
+                cooledGenres = sessionMood.cooledGenres.toList(),
+                poolSize = poolSize,
+                picked = traceItems,
+            )
+        )
+        if (topPoolCandidates.isNotEmpty()) {
+            traceLogger?.recordMlPool(
+                WaveMlPoolTrace(
+                    ts = now,
+                    batchId = batchId,
+                    mode = mode.name,
+                    source = effectiveSource.name,
+                    phase = sessionMood.phase.name,
+                    moodConfidence = roundedMoodConfidence,
+                    poolSize = poolSize,
+                    epsilon = explorationEpsilon,
+                    experiment = experimentName,
+                    topCandidates = topPoolCandidates,
+                )
+            )
+        }
+        val traceItemsByTrackId = HashMap<String, WaveScoreTraceItem>(traceItems.size * 2).apply {
+            for (item in traceItems) {
+                put(normalizeCanonicalTrackId(item.id), item)
+            }
+        }
+        return OurWaveBatchResult(
+            tracks = finalTracks,
+            trackOriginSeeds = origins,
+            effectiveSource = effectiveSource,
+            batchId = batchId,
+            traceItemsByTrackId = traceItemsByTrackId,
+            anchorOriginSeedKeys = anchorOriginKeys,
+            batchPhase = sessionMood.phase,
+            batchShiftRatio = sessionMood.shiftRatio,
+        )
+    }
+
     private fun formatTraceTrack(track: FullTrackInfo): String {
         val artist = track.artists.firstOrNull()?.name?.trim().orEmpty()
         return if (artist.isNotEmpty()) "$artist — ${track.title}" else track.title
@@ -1440,6 +1976,7 @@ class OurWaveEngine internal constructor(
         enforceOnlineSources: Boolean = false,
         allowYandex: Boolean = true,
         allowYouTube: Boolean = true,
+        ignoreRecentRepeat: Boolean = false,
     ): List<FullTrackInfo> {
         val deduped = ArrayList<FullTrackInfo>(candidates.size)
         val seenIds = HashSet<String>(candidates.size)
@@ -1459,7 +1996,7 @@ class OurWaveEngine internal constructor(
             if (deadTrackIdsStore?.isDead(track.id) == true) continue
             val keys = OurWaveRanker.trackTasteKeys(track)
             if (keys.any { it in excludedTasteKeys }) continue
-            if (isTrackDisliked(track) || shouldSkipTrack(track) || isRecentRepeat(track)) continue
+            if (isTrackDisliked(track) || shouldSkipTrack(track) || (!ignoreRecentRepeat && isRecentRepeat(track))) continue
             val isLikedTrack = keys.any { it in likedKeys }
             if (filterLowQualityUploads &&
                 !isLikedTrack &&
