@@ -70,12 +70,14 @@ actual class AudioPlayer actual constructor() {
 
     @Volatile private var currentSessionId: Long = 0L
     @Volatile private var cachedIsPlaying: Boolean = false
+    @Volatile private var hasLivePlayer: Boolean = false
     @Volatile private var cachedDurationMs: Long = 0L
     @Volatile private var cachedPositionMs: Long = 0L
     @Volatile private var currentVolume: Float = 1f
     @Volatile private var activeTrackGain: Float = 1f
     @Volatile private var fadingTrackGain: Float = 1f
     @Volatile private var preparingTrackGain: Float? = null
+    @Volatile private var duckMultiplier: Float = 1f
 
     private var prepareTimeoutJob: Job? = null
     private var crossfadeJob: Job? = null
@@ -135,6 +137,7 @@ actual class AudioPlayer actual constructor() {
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 AppLogger.d("AudioPlayer", "AUDIOFOCUS_LOSS -> постоянная потеря фокуса -> пауза")
+                duckMultiplier = 1f
                 pause()
                 onInterruptionListener?.invoke(true, false)
             }
@@ -144,32 +147,59 @@ actual class AudioPlayer actual constructor() {
                 onInterruptionListener?.invoke(true, true)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                AppLogger.d("AudioPlayer", "AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> пауза")
-                pause()
-                onInterruptionListener?.invoke(true, true)
+                // Приглушаем громкость вместо паузы: на автомагнитолах короткие системные звуки и подсказки
+                // навигатора шлют CAN_DUCK и не всегда возвращают AUDIOFOCUS_GAIN.
+                AppLogger.d("AudioPlayer", "AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> приглушение (duck)")
+                duckMultiplier = DUCK_VOLUME_MULTIPLIER
+                applyCurrentVolumes()
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 AppLogger.d("AudioPlayer", "AUDIOFOCUS_GAIN -> восстановление фокуса")
+                duckMultiplier = 1f
+                applyCurrentVolumes()
                 onInterruptionListener?.invoke(false, true)
             }
         }
     }
 
-    private fun requestAudioFocus(): Boolean {
+    private fun effectiveGain(trackGain: Float): Float =
+        (volumeToGain(currentVolume) * trackGain * duckMultiplier).coerceIn(0f, 1f)
+
+    private fun applyCurrentVolumes() {
+        runOnMain {
+            if (crossfadeJob?.isActive != true) {
+                val gain = effectiveGain(activeTrackGain)
+                try { activePlayer?.volume = gain } catch (_: Exception) {}
+                val fadingGain = effectiveGain(fadingTrackGain)
+                try { fadingPlayer?.volume = fadingGain } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun isInPhoneCall(): Boolean {
         val context = AppContextHolder.appContext
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return true
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val mode = audioManager.mode
+        return mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE
+    }
+
+    private fun requestAudioFocus(): Int {
+        val context = AppContextHolder.appContext
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return AudioManager.AUDIOFOCUS_REQUEST_GRANTED
 
         val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val playbackAttributes = PlatformAudioAttributes.Builder()
-                .setUsage(PlatformAudioAttributes.USAGE_MEDIA)
-                .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC)
+            val request = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    PlatformAudioAttributes.Builder()
+                        .setUsage(PlatformAudioAttributes.USAGE_MEDIA)
+                        .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAcceptsDelayedFocusGain(true)
+                .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
                 .build()
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(playbackAttributes)
-                .setAcceptsDelayedFocusGain(false)
-                .setOnAudioFocusChangeListener(audioFocusChangeListener)
-                .build()
-            audioFocusRequest = request
+                .also { audioFocusRequest = it }
             audioManager.requestAudioFocus(request)
         } else {
             @Suppress("DEPRECATION")
@@ -179,7 +209,13 @@ actual class AudioPlayer actual constructor() {
                 AudioManager.AUDIOFOCUS_GAIN
             )
         }
-        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        when (result) {
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED ->
+                AppLogger.d("AudioPlayer", "requestAudioFocus -> DELAYED (ожидание AUDIOFOCUS_GAIN)")
+            AudioManager.AUDIOFOCUS_REQUEST_FAILED ->
+                AppLogger.w("AudioPlayer", "requestAudioFocus -> FAILED (mode=${audioManager.mode})")
+        }
+        return result
     }
 
     private fun abandonAudioFocus() {
@@ -290,6 +326,7 @@ actual class AudioPlayer actual constructor() {
 
             releasePlayerSafely(activePlayer)
             activePlayer = null
+            hasLivePlayer = false
             activeStreamSession?.close()
             activeStreamSession = null
             releaseVisualizer()
@@ -327,6 +364,7 @@ actual class AudioPlayer actual constructor() {
             fadingPlayer = outgoing
             fadingStreamSession = outgoingSession
             activePlayer = newPlayer
+            hasLivePlayer = true
             activeStreamSession = newStreamSession
 
             val newAudioSessionId = newPlayer.audioSessionId
@@ -348,9 +386,8 @@ actual class AudioPlayer actual constructor() {
                     val outFactor = kotlin.math.cos(t * (kotlin.math.PI / 2)).toFloat().coerceIn(0f, 1f)
                     val inFactor = kotlin.math.sin(t * (kotlin.math.PI / 2)).toFloat().coerceIn(0f, 1f)
 
-                    val baseGain = volumeToGain(currentVolume)
-                    val outGain = (baseGain * outFactor * fadingTrackGain).coerceIn(0f, 1f)
-                    val inGain = (baseGain * inFactor * activeTrackGain).coerceIn(0f, 1f)
+                    val outGain = (effectiveGain(fadingTrackGain) * outFactor).coerceIn(0f, 1f)
+                    val inGain = (effectiveGain(activeTrackGain) * inFactor).coerceIn(0f, 1f)
 
                     try { fadingPlayer?.volume = outGain } catch (_: Exception) {}
                     try { newPlayer.volume = inGain } catch (_: Exception) {}
@@ -362,7 +399,7 @@ actual class AudioPlayer actual constructor() {
                 fadingStreamSession?.close()
                 fadingStreamSession = null
 
-                val finalGain = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
+                val finalGain = effectiveGain(activeTrackGain)
                 try { newPlayer.volume = finalGain } catch (_: Exception) {}
             }
         } else {
@@ -381,8 +418,9 @@ actual class AudioPlayer actual constructor() {
             fadingStreamSession = null
 
             activePlayer = newPlayer
+            hasLivePlayer = true
             activeStreamSession = newStreamSession
-            val gain = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
+            val gain = effectiveGain(activeTrackGain)
             try { newPlayer.volume = gain } catch (_: Exception) {}
 
             val newAudioSessionId = newPlayer.audioSessionId
@@ -407,7 +445,7 @@ actual class AudioPlayer actual constructor() {
             preparingStreamSession = streamSession
 
             val wasPlaying = try { activePlayer?.isPlaying == true } catch (_: Exception) { false }
-            val initialGain = (volumeToGain(currentVolume) * (preparingTrackGain ?: activeTrackGain)).coerceIn(0f, 1f)
+            val initialGain = effectiveGain(preparingTrackGain ?: activeTrackGain)
             newPlayer.volume = if (crossfadeMs > 0L && wasPlaying) 0f else initialGain
 
             var hasNotifiedStarted = false
@@ -443,17 +481,28 @@ actual class AudioPlayer actual constructor() {
                                     preparingStreamSession = null
                                 }
 
-                                requestAudioFocus()
+                                val focusResult = requestAudioFocus()
+                                if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                                    duckMultiplier = 1f
+                                }
                                 registerNoisyReceiver()
                                 startCrossfade(newPlayer, streamSession, crossfadeMs)
-                                cachedIsPlaying = newPlayer.playWhenReady
-                                onPlaybackStartedListener?.invoke()
+                                if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
+                                    try { newPlayer.pause() } catch (_: Exception) {}
+                                    cachedIsPlaying = false
+                                    onPlaybackStartedListener?.invoke()
+                                    onInterruptionListener?.invoke(true, true)
+                                } else {
+                                    cachedIsPlaying = newPlayer.playWhenReady
+                                    onPlaybackStartedListener?.invoke()
+                                }
                             }
                         }
 
                         Player.STATE_ENDED -> {
                             if (activePlayer === newPlayer) {
                                 cachedIsPlaying = false
+                                hasLivePlayer = false
                                 releasePlayerSafely(fadingPlayer)
                                 fadingPlayer = null
                                 releaseFadingEqualizer()
@@ -503,6 +552,7 @@ actual class AudioPlayer actual constructor() {
                     }
                     if (activePlayer === newPlayer) {
                         activePlayer = null
+                        hasLivePlayer = false
                         activeStreamSession = null
                         cachedIsPlaying = false
                         releaseVisualizer()
@@ -681,34 +731,67 @@ actual class AudioPlayer actual constructor() {
     }
 
     actual fun resume(): Boolean {
-        runOnMain {
-            requestAudioFocus()
-            registerNoisyReceiver()
-            try {
-                activePlayer?.play()
-                fadingPlayer?.play()
-                cachedIsPlaying = activePlayer?.playWhenReady == true
-                try {
-                    val sessionId = activePlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
-                    if (!AudioVisualizer.isEnabled) {
-                        releaseVisualizer()
-                    } else if (visualizer == null) {
-                        if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) setupVisualizer(sessionId)
-                    } else {
-                        visualizer?.enabled = true
-                    }
-                } catch (_: Throwable) {}
-                try {
-                    val sessionId = activePlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
-                    if (equalizer == null) {
-                        if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) setupEqualizer(sessionId)
-                    } else {
-                        applyEqualizerState(EqualizerEngine.state.value)
-                    }
-                } catch (_: Throwable) {}
-            } catch (_: Throwable) {}
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return resumeOnMain()
         }
+        if (!hasLivePlayer) return false
+        mainHandler.post { resumeOnMain() }
         return true
+    }
+
+    private fun resumeOnMain(): Boolean {
+        val player = activePlayer
+        if (player == null && fadingPlayer == null) {
+            hasLivePlayer = false
+            return false
+        }
+        if (player != null && player.playbackState == Player.STATE_ENDED) {
+            hasLivePlayer = false
+            return false
+        }
+
+        val focusResult = requestAudioFocus()
+        if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
+            onInterruptionListener?.invoke(true, true)
+            return false
+        }
+        if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_FAILED && isInPhoneCall()) {
+            return false
+        }
+
+        duckMultiplier = 1f
+        applyCurrentVolumes()
+        registerNoisyReceiver()
+        try {
+            if (player != null && player.playbackState == Player.STATE_IDLE) {
+                player.prepare()
+            }
+            player?.play()
+            fadingPlayer?.play()
+            cachedIsPlaying = (player?.playWhenReady == true) || (fadingPlayer?.playWhenReady == true)
+            try {
+                val sessionId = player?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+                if (!AudioVisualizer.isEnabled) {
+                    releaseVisualizer()
+                } else if (visualizer == null) {
+                    if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) setupVisualizer(sessionId)
+                } else {
+                    visualizer?.enabled = true
+                }
+            } catch (_: Throwable) {}
+            try {
+                val sessionId = player?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+                if (equalizer == null) {
+                    if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) setupEqualizer(sessionId)
+                } else {
+                    applyEqualizerState(EqualizerEngine.state.value)
+                }
+            } catch (_: Throwable) {}
+            return true
+        } catch (e: Throwable) {
+            AppLogger.e("AudioPlayer", "Ошибка resumeOnMain: ${e.message}", e)
+            return false
+        }
     }
 
     actual fun stop() {
@@ -732,12 +815,14 @@ actual class AudioPlayer actual constructor() {
 
             releasePlayerSafely(activePlayer)
             activePlayer = null
+            hasLivePlayer = false
             activeStreamSession?.close()
             activeStreamSession = null
 
             cachedIsPlaying = false
             cachedDurationMs = 0L
             cachedPositionMs = 0L
+            duckMultiplier = 1f
 
             abandonAudioFocus()
             unregisterNoisyReceiver()
@@ -801,14 +886,7 @@ actual class AudioPlayer actual constructor() {
 
     actual fun setVolume(volume: Float) {
         currentVolume = volume.coerceIn(0f, 1f)
-        runOnMain {
-            if (crossfadeJob?.isActive != true) {
-                val gain = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
-                try {
-                    activePlayer?.volume = gain
-                } catch (_: Exception) {}
-            }
-        }
+        applyCurrentVolumes()
     }
 
     actual fun setTrackGain(gain: Float) {
@@ -818,12 +896,7 @@ actual class AudioPlayer actual constructor() {
                 preparingTrackGain = clamped
             } else {
                 activeTrackGain = clamped
-                if (crossfadeJob?.isActive != true) {
-                    val totalGain = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
-                    try {
-                        activePlayer?.volume = totalGain
-                    } catch (_: Exception) {}
-                }
+                applyCurrentVolumes()
             }
         }
     }
@@ -1024,6 +1097,7 @@ actual class AudioPlayer actual constructor() {
     }
 
     companion object {
+        private const val DUCK_VOLUME_MULTIPLIER = 0.25f
         private val FREQ_RANGES_25 get() = VisualizerConstants.FREQ_RANGES_25
     }
 }

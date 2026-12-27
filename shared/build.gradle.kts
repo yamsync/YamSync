@@ -100,6 +100,7 @@ kotlin {
         androidMain {
             dependencies {
                 implementation("androidx.activity:activity-compose:1.9.0")
+                implementation("androidx.media:media:1.7.0")
                 implementation("androidx.media3:media3-exoplayer:1.5.1")
             }
         }

@@ -17,8 +17,16 @@ import io.github.audiz.MediaPlaybackBridge
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        @Volatile private var hasRequestedStartupPermissions = false
+    }
+
     private var pendingDirectoryCallback: ((String?) -> Unit)? = null
     private var pendingFileCallback: ((String?) -> Unit)? = null
+
+    private var closeAppCallback: (() -> Unit)? = null
+    private var directoryPickerCallback: (((String?) -> Unit) -> Unit)? = null
+    private var filePickerCallback: (((String?) -> Unit) -> Unit)? = null
 
     private val openDocumentTreeLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -40,15 +48,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AppContextHolder.appContext = applicationContext
 
-        MediaPlaybackBridge.closeAppHandler = {
+        val closeHandler: () -> Unit = {
             try {
                 finishAndRemoveTask()
             } catch (_: Throwable) {
                 finishAffinity()
             }
         }
+        closeAppCallback = closeHandler
+        MediaPlaybackBridge.closeAppHandler = closeHandler
 
-        AndroidFilePickerBridge.directoryPickerLauncher = { callback ->
+        val dirLauncher: ((String?) -> Unit) -> Unit = { callback ->
             pendingDirectoryCallback = callback
             try {
                 openDocumentTreeLauncher.launch(null)
@@ -58,8 +68,10 @@ class MainActivity : ComponentActivity() {
                 callback(null)
             }
         }
+        directoryPickerCallback = dirLauncher
+        AndroidFilePickerBridge.directoryPickerLauncher = dirLauncher
 
-        AndroidFilePickerBridge.filePickerLauncher = { callback ->
+        val fileLauncher: ((String?) -> Unit) -> Unit = { callback ->
             pendingFileCallback = callback
             try {
                 openDocumentLauncher.launch(arrayOf("audio/*", "application/ogg", "application/x-mpegurl", "audio/x-scpls"))
@@ -69,34 +81,14 @@ class MainActivity : ComponentActivity() {
                 callback(null)
             }
         }
+        filePickerCallback = fileLauncher
+        AndroidFilePickerBridge.filePickerLauncher = fileLauncher
 
-        val originalHandler = Thread.getDefaultUncaughtExceptionHandler()
-        val crashFile = java.io.File(applicationContext.filesDir, "crash_log.txt")
-        if (crashFile.exists()) {
-            try {
-                val prevCrash = crashFile.readText()
-                if (prevCrash.isNotBlank()) {
-                    io.github.audiz.util.AppLogger.e("CrashHandler", "Предыдущее аварийное завершение:\n$prevCrash")
-                }
-            } catch (_: Throwable) {}
-        }
-
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            try {
-                val stackTrace = throwable.stackTraceToString()
-                System.err.println("CRITICAL UNCAUGHT EXCEPTION on thread ${thread.name}: $stackTrace")
-                io.github.audiz.util.AppLogger.e("CrashHandler", "Критическая ошибка на потоке ${thread.name}", throwable)
-                crashFile.writeText("Time: ${java.util.Date()}\nThread: ${thread.name}\n$stackTrace\n")
-            } catch (_: Throwable) {}
-            originalHandler?.uncaughtException(thread, throwable)
-        }
-
-        // 🛡️ Безопасная обработка кнопки "Назад" на корневом экране (предотвращает падение Activity на некоторых Android)
+        // Безопасная обработка «Назад» на корневом экране: сворачиваем задачу в фон,
+        // сохраняя воспроизведение в фоновом сервисе.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 try {
-                    // Безопасно сворачиваем плеер в фон (как в Spotify / Яндекс Музыке),
-                    // сохраняя непрерывное воспроизведение и избегая крэша жизненного цикла Activity
                     if (!moveTaskToBack(false)) {
                         finish()
                     }
@@ -110,6 +102,18 @@ class MainActivity : ComponentActivity() {
         intent?.dataString?.let { url ->
             DeepLinkHandler.handleUrl(url)
         }
+
+        requestStartupPermissionsOnce()
+
+        val searchViewModel = (application as YamSyncApplication).ensureSearchViewModel()
+        setContent {
+            App(searchViewModel = searchViewModel)
+        }
+    }
+
+    private fun requestStartupPermissionsOnce() {
+        if (hasRequestedStartupPermissions) return
+        hasRequestedStartupPermissions = true
 
         val permissionsToRequest = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -135,14 +139,11 @@ class MainActivity : ComponentActivity() {
         if (permissionsToRequest.isNotEmpty()) {
             requestPermissions(permissionsToRequest.toTypedArray(), 101)
         }
-
-        setContent {
-            App()
-        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         intent.dataString?.let { url ->
             DeepLinkHandler.handleUrl(url)
         }
@@ -150,8 +151,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        MediaPlaybackBridge.closeAppHandler = null
-        AndroidFilePickerBridge.directoryPickerLauncher = null
-        AndroidFilePickerBridge.filePickerLauncher = null
+        if (MediaPlaybackBridge.closeAppHandler === closeAppCallback) {
+            MediaPlaybackBridge.closeAppHandler = null
+        }
+        if (AndroidFilePickerBridge.directoryPickerLauncher === directoryPickerCallback) {
+            AndroidFilePickerBridge.directoryPickerLauncher = null
+        }
+        if (AndroidFilePickerBridge.filePickerLauncher === filePickerCallback) {
+            AndroidFilePickerBridge.filePickerLauncher = null
+        }
     }
 }

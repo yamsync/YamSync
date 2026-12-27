@@ -99,8 +99,9 @@ import kotlinx.coroutines.launch
 private val DEFAULT_HOME_HERO_BACKDROP_HEIGHT = 214.dp
 
 @Composable
-fun App() {
-    val searchViewModel: SearchViewModel = viewModel { SearchViewModel() }
+fun App(
+    searchViewModel: SearchViewModel = viewModel { SearchViewModel() }
+) {
 
     val supportScope = rememberCoroutineScope()
     val starPromptManager = remember { io.github.audiz.support.StarPromptManager() }

@@ -3,24 +3,22 @@ package io.github.audiz
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.MediaMetadata
 import android.media.MediaMetadataRetriever
-import android.media.Rating
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
-import android.os.Bundle
+import android.os.SystemClock
+import android.support.v4.media.MediaMetadataCompat
+import android.support.v4.media.RatingCompat
+import android.support.v4.media.session.PlaybackStateCompat
 import io.github.audiz.ui.CoverImageLoader
+import io.github.audiz.util.AppLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import io.github.audiz.util.AppLogger
-import kotlinx.coroutines.CancellationException
 
 actual class SystemMediaControls {
-    private var mediaSession: MediaSession? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var currentCoverJob: Job? = null
 
@@ -42,57 +40,6 @@ actual class SystemMediaControls {
     ) {
         try {
             val context = AppContextHolder.appContext
-            val session = MediaSession(context, "YamSyncMediaSession")
-            
-            // 🛡️ Флаги для совместимости со старыми версиями Android (Android 8-10) и экраном блокировки
-            @Suppress("DEPRECATION")
-            session.setFlags(
-                MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or
-                MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
-            )
-            session.setRatingType(Rating.RATING_HEART)
-
-            session.setCallback(object : MediaSession.Callback() {
-                override fun onPlay() {
-                    onPlay()
-                }
-                override fun onPause() {
-                    onPause()
-                }
-                override fun onSkipToNext() {
-                    onNext()
-                }
-                override fun onSkipToPrevious() {
-                    onPrev()
-                }
-                override fun onSeekTo(pos: Long) {
-                    onSeek(pos)
-                }
-                override fun onFastForward() {
-                    val target = MediaPlaybackBridge.currentPositionMs + 15000L
-                    onSeek(target)
-                }
-                override fun onRewind() {
-                    val target = (MediaPlaybackBridge.currentPositionMs - 15000L).coerceAtLeast(0L)
-                    onSeek(target)
-                }
-                override fun onSetRating(rating: Rating) {
-                    MediaPlaybackBridge.onToggleLike?.invoke()
-                }
-                override fun onCustomAction(action: String, extras: Bundle?) {
-                    when (action) {
-                        MediaPlaybackService.ACTION_TOGGLE_LIKE -> MediaPlaybackBridge.onToggleLike?.invoke()
-                        MediaPlaybackService.ACTION_CLOSE_APP -> MediaPlaybackBridge.onCloseApp?.invoke()
-                        MediaPlaybackService.ACTION_DISLIKE -> MediaPlaybackBridge.onDislike?.invoke()
-                    }
-                }
-                override fun onStop() {
-                    onPause()
-                }
-            })
-            session.isActive = true
-            mediaSession = session
-
             MediaPlaybackBridge.onPlay = onPlay
             MediaPlaybackBridge.onPause = onPause
             MediaPlaybackBridge.onTogglePlayPause = onTogglePlayPause
@@ -101,15 +48,15 @@ actual class SystemMediaControls {
             MediaPlaybackBridge.onSeek = onSeek
             MediaPlaybackBridge.onCloseApp = {
                 try {
-                    val intent = Intent(context, MediaPlaybackService::class.java).apply {
+                    val intent = Intent(context, MediaNotificationActionReceiver::class.java).apply {
                         action = MediaPlaybackService.ACTION_CLOSE_APP
                     }
-                    context.startService(intent)
+                    context.sendBroadcast(intent)
                 } catch (e: Throwable) {
                     AppLogger.e("SystemMediaControls", "Ошибка вызова ACTION_CLOSE_APP: ${e.message}", e)
                 }
             }
-            MediaPlaybackBridge.sessionToken = session.sessionToken
+            MediaSessionHost.getOrCreate(context)
         } catch (e: Exception) {
             AppLogger.e("SystemMediaControls", "Android MediaSession init error: ${e.message}", e)
         }
@@ -125,30 +72,28 @@ actual class SystemMediaControls {
         isLiked: Boolean
     ) {
         try {
+            val coverChanged = MediaPlaybackBridge.currentCoverUri != coverUri
             MediaPlaybackBridge.currentTitle = title
             MediaPlaybackBridge.currentArtist = artist
             MediaPlaybackBridge.currentCoverUri = coverUri
             MediaPlaybackBridge.durationMs = durationMs
             MediaPlaybackBridge.isLiked = isLiked
-
-            val metaBuilder = MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, album.ifBlank { "YamSync" })
-                .putString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST, artist)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
-                .putRating(MediaMetadata.METADATA_KEY_USER_RATING, Rating.newHeartRating(isLiked))
-                .putRating(MediaMetadata.METADATA_KEY_RATING, Rating.newHeartRating(isLiked))
-
-            val cachedArtwork = MediaPlaybackBridge.currentArtworkBitmap
-            if (cachedArtwork != null && !cachedArtwork.isRecycled) {
-                metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cachedArtwork)
-                metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, cachedArtwork)
+            if (coverChanged) {
+                MediaPlaybackBridge.currentArtworkBitmap = null
             }
 
-            mediaSession?.setMetadata(metaBuilder.build())
-
             val context = AppContextHolder.appContext
+            val metaBuilder = buildMetadataBuilder(
+                title = title,
+                artist = artist,
+                album = album,
+                durationMs = durationMs,
+                isLiked = isLiked,
+                artwork = MediaPlaybackBridge.currentArtworkBitmap
+            )
+            MediaSessionHost.updateMetadata(context, metaBuilder.build())
+            MediaPlaybackService.activeInstance?.notifyChildrenChanged(MediaPlaybackService.MEDIA_ROOT_ID)
+
             if (MediaPlaybackBridge.isPlaying) {
                 MediaPlaybackServiceManager.startOrUpdate(
                     context,
@@ -156,6 +101,8 @@ actual class SystemMediaControls {
                     artist,
                     isPlaying = true
                 )
+            } else {
+                MediaPlaybackServiceManager.updateNotification(context)
             }
 
             currentCoverJob?.cancel()
@@ -164,16 +111,53 @@ actual class SystemMediaControls {
                 if (bitmap != null && MediaPlaybackBridge.currentCoverUri == coverUri) {
                     MediaPlaybackBridge.currentArtworkBitmap = bitmap
                     try {
-                        val updatedMeta = metaBuilder
-                            .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bitmap)
-                            .putBitmap(MediaMetadata.METADATA_KEY_ART, bitmap)
-                            .build()
-                        mediaSession?.setMetadata(updatedMeta)
+                        val updatedMeta = buildMetadataBuilder(
+                            title = MediaPlaybackBridge.currentTitle,
+                            artist = MediaPlaybackBridge.currentArtist,
+                            album = album,
+                            durationMs = MediaPlaybackBridge.durationMs,
+                            isLiked = MediaPlaybackBridge.isLiked,
+                            artwork = bitmap
+                        ).build()
+                        MediaSessionHost.updateMetadata(context, updatedMeta)
                         MediaPlaybackServiceManager.updateNotification(context)
-                    } catch (e: Exception) { if (e is CancellationException) throw e }
+                        MediaPlaybackService.activeInstance?.notifyChildrenChanged(MediaPlaybackService.MEDIA_ROOT_ID)
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                    }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            AppLogger.e("SystemMediaControls", "Ошибка updateMetadata: ${e.message}", e)
+        }
+    }
+
+    private fun buildMetadataBuilder(
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        isLiked: Boolean,
+        artwork: Bitmap?
+    ): MediaMetadataCompat.Builder {
+        val builder = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, artist)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album.ifBlank { "YamSync" })
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ARTIST, artist)
+            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+            .putRating(MediaMetadataCompat.METADATA_KEY_USER_RATING, RatingCompat.newHeartRating(isLiked))
+            .putRating(MediaMetadataCompat.METADATA_KEY_RATING, RatingCompat.newHeartRating(isLiked))
+
+        if (artwork != null && !artwork.isRecycled) {
+            // Заполняем все три ключа: разные лаунчеры автомагнитол и Bluetooth AVRCP читают разные поля.
+            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artwork)
+            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artwork)
+            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, artwork)
+        }
+        return builder
     }
 
     private suspend fun loadArtworkBitmap(coverUri: String?, trackId: String?): Bitmap? = withContext(Dispatchers.IO) {
@@ -218,21 +202,15 @@ actual class SystemMediaControls {
             val context = AppContextHolder.appContext
             MediaPlaybackServiceManager.updateLikedState(context, isLiked)
 
-            val metaBuilder = MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, MediaPlaybackBridge.currentTitle)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, MediaPlaybackBridge.currentArtist)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, "YamSync")
-                .putString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST, MediaPlaybackBridge.currentArtist)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, MediaPlaybackBridge.durationMs)
-                .putRating(MediaMetadata.METADATA_KEY_USER_RATING, Rating.newHeartRating(isLiked))
-                .putRating(MediaMetadata.METADATA_KEY_RATING, Rating.newHeartRating(isLiked))
-
-            val cachedArtwork = MediaPlaybackBridge.currentArtworkBitmap
-            if (cachedArtwork != null && !cachedArtwork.isRecycled) {
-                metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cachedArtwork)
-                metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, cachedArtwork)
-            }
-            mediaSession?.setMetadata(metaBuilder.build())
+            val meta = buildMetadataBuilder(
+                title = MediaPlaybackBridge.currentTitle,
+                artist = MediaPlaybackBridge.currentArtist,
+                album = "YamSync",
+                durationMs = MediaPlaybackBridge.durationMs,
+                isLiked = isLiked,
+                artwork = MediaPlaybackBridge.currentArtworkBitmap
+            ).build()
+            MediaSessionHost.updateMetadata(context, meta)
 
             updatePlaybackState(
                 isPlaying = MediaPlaybackBridge.isPlaying,
@@ -249,47 +227,47 @@ actual class SystemMediaControls {
     ) {
         try {
             val state = when {
-                isPlaying && !isPaused -> PlaybackState.STATE_PLAYING
-                isPaused -> PlaybackState.STATE_PAUSED
-                else -> PlaybackState.STATE_STOPPED
+                isPlaying && !isPaused -> PlaybackStateCompat.STATE_PLAYING
+                isPaused -> PlaybackStateCompat.STATE_PAUSED
+                else -> PlaybackStateCompat.STATE_STOPPED
             }
             val context = AppContextHolder.appContext
+            if (isPlaying || isPaused) {
+                MediaSessionHost.ensureActive(context)
+            }
+
             val likeResName = if (MediaPlaybackBridge.isLiked) "ic_notification_heart_filled" else "ic_notification_heart_outline"
             val likeFallback = if (MediaPlaybackBridge.isLiked) android.R.drawable.btn_star_big_on else android.R.drawable.btn_star_big_off
-            val likeResId = context.resources.getIdentifier(likeResName, "drawable", context.packageName).takeIf { it != 0 } ?: likeFallback
+            val likeResId = context.resources.getIdentifier(likeResName, "drawable", context.packageName)
+                .takeIf { it != 0 } ?: likeFallback
 
-            val closeResId = context.resources.getIdentifier("ic_notification_close", "drawable", context.packageName).takeIf { it != 0 } ?: android.R.drawable.ic_menu_close_clear_cancel
+            val closeResId = context.resources.getIdentifier("ic_notification_close", "drawable", context.packageName)
+                .takeIf { it != 0 } ?: android.R.drawable.ic_menu_close_clear_cancel
 
-            val likeCustomAction = PlaybackState.CustomAction.Builder(
+            val likeCustomAction = PlaybackStateCompat.CustomAction.Builder(
                 MediaPlaybackService.ACTION_TOGGLE_LIKE,
                 if (MediaPlaybackBridge.isLiked) "В избранном" else "В избранное",
                 likeResId
             ).build()
 
-            val closeCustomAction = PlaybackState.CustomAction.Builder(
+            val closeCustomAction = PlaybackStateCompat.CustomAction.Builder(
                 MediaPlaybackService.ACTION_CLOSE_APP,
                 "Закрыть приложение",
                 closeResId
             ).build()
 
-            val playbackState = PlaybackState.Builder()
-                .setActions(
-                    PlaybackState.ACTION_PLAY or
-                    PlaybackState.ACTION_PAUSE or
-                    PlaybackState.ACTION_PLAY_PAUSE or
-                    PlaybackState.ACTION_SKIP_TO_NEXT or
-                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                    PlaybackState.ACTION_STOP or
-                    PlaybackState.ACTION_SEEK_TO or
-                    PlaybackState.ACTION_FAST_FORWARD or
-                    PlaybackState.ACTION_REWIND or
-                    PlaybackState.ACTION_SET_RATING
-                )
+            val playbackState = PlaybackStateCompat.Builder()
+                .setActions(MediaSessionHost.SUPPORTED_ACTIONS)
                 .addCustomAction(likeCustomAction)
                 .addCustomAction(closeCustomAction)
-                .setState(state, positionMs, if (isPlaying && !isPaused) 1.0f else 0.0f)
+                .setState(
+                    state,
+                    positionMs,
+                    if (isPlaying && !isPaused) 1.0f else 0.0f,
+                    SystemClock.elapsedRealtime()
+                )
                 .build()
-            mediaSession?.setPlaybackState(playbackState)
+            MediaSessionHost.updatePlaybackState(context, playbackState)
 
             val active = isPlaying && !isPaused
             val wasActive = MediaPlaybackBridge.isPlaying
@@ -297,10 +275,9 @@ actual class SystemMediaControls {
             MediaPlaybackBridge.currentPositionMs = positionMs
 
             if (isPlaying || isPaused) {
-                // Обновляем Foreground Service только при смене состояния воспроизведения (play/pause),
-                // чтобы не перезапускать уведомление при каждом тике таймера (250мс),
-                // что сбивало бы жест перемотки (drag seekbar) на экране заставки!
-                if (wasActive != active) {
+                // Обновляем foreground service только при смене play/pause (или если сервис ещё не поднят),
+                // чтобы тики таймера (250 мс) не сбивали перемотку в шторке и виджетах.
+                if (wasActive != active || (active && !MediaPlaybackService.isInForeground)) {
                     MediaPlaybackServiceManager.startOrUpdate(
                         context,
                         MediaPlaybackBridge.currentTitle,
@@ -311,20 +288,23 @@ actual class SystemMediaControls {
             } else {
                 MediaPlaybackServiceManager.stop(context)
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            AppLogger.e("SystemMediaControls", "Ошибка updatePlaybackState: ${e.message}", e)
+        }
     }
 
     actual fun clear() {
         try {
-            val playbackState = PlaybackState.Builder()
-                .setState(PlaybackState.STATE_STOPPED, 0, 0f)
+            val context = AppContextHolder.appContext
+            val playbackState = PlaybackStateCompat.Builder()
+                .setActions(MediaSessionHost.SUPPORTED_ACTIONS)
+                .setState(PlaybackStateCompat.STATE_STOPPED, 0L, 0f, SystemClock.elapsedRealtime())
                 .build()
-            mediaSession?.setPlaybackState(playbackState)
+            MediaSessionHost.updatePlaybackState(context, playbackState)
 
             MediaPlaybackBridge.isPlaying = false
             MediaPlaybackBridge.currentArtworkBitmap = null
             MediaPlaybackBridge.currentPositionMs = 0L
-            val context = AppContextHolder.appContext
             MediaPlaybackServiceManager.stop(context)
         } catch (_: Exception) {}
     }
@@ -332,13 +312,11 @@ actual class SystemMediaControls {
     actual fun release() {
         try {
             currentCoverJob?.cancel()
-            mediaSession?.isActive = false
-            mediaSession?.release()
-            mediaSession = null
-
+            MediaPlaybackBridge.clearPlaybackCallbacks()
             MediaPlaybackBridge.isPlaying = false
             MediaPlaybackBridge.currentArtworkBitmap = null
             MediaPlaybackBridge.currentPositionMs = 0L
+            MediaSessionHost.release()
             val context = AppContextHolder.appContext
             MediaPlaybackServiceManager.stop(context)
         } catch (_: Exception) {}

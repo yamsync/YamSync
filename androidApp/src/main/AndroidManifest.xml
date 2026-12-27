@@ -18,7 +18,7 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
-
+            android:name="io.github.audiz.android.YamSyncApplication"
             android:allowBackup="true"
             android:label="YamSync"
             android:icon="@mipmap/ic_launcher"
@@ -31,13 +31,20 @@
         <activity
                 android:name="io.github.audiz.android.MainActivity"
                 android:exported="true"
-                android:launchMode="singleTop">
+                android:launchMode="singleTop"
+                android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- 🔗 Deep Link: yamsync://track/... -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.APP_MUSIC" />
+            </intent-filter>
+
+            <!-- Deep Link: yamsync://track/... -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -45,7 +52,7 @@
                 <data android:scheme="yamsync" />
             </intent-filter>
 
-            <!-- 🔗 Универсальные ссылки: https://music.yandex.ru/track/... -->
+            <!-- Универсальные ссылки: https://music.yandex.ru/track/... -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -55,7 +62,7 @@
             </intent-filter>
         </activity>
 
-        <!-- 📤 FileProvider для отправки аудиофайлов в мессенджеры -->
+        <!-- FileProvider для отправки аудиофайлов в мессенджеры -->
         <provider
                 android:name="androidx.core.content.FileProvider"
                 android:authorities="${applicationId}.fileprovider"
@@ -69,6 +76,25 @@
         <service
                 android:name="io.github.audiz.MediaPlaybackService"
                 android:foregroundServiceType="mediaPlayback"
+                android:exported="true">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </service>
+
+        <receiver
+                android:name="androidx.media.session.MediaButtonReceiver"
+                android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+                android:name="io.github.audiz.MediaNotificationActionReceiver"
                 android:exported="false" />
 
     </application>
