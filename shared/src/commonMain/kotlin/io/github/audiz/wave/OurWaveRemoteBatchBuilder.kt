@@ -1,6 +1,5 @@
 package io.github.audiz.wave
 
-import io.github.audiz.DispatcherIO
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.external.extractYouTubeVideoId
@@ -11,7 +10,7 @@ import io.github.audiz.localTimezoneOffsetMs
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.PlaybackHistoryEntry
 import io.github.audiz.player.TrackPlayStatsView
-import io.github.audiz.util.AppLogger
+import io.github.audiz.wave.microai.AggregatedTasteModel
 import io.github.audiz.wave.microai.ArtistCatalogGateway
 import io.github.audiz.wave.microai.ArtistVectorMap
 import io.github.audiz.wave.microai.DeadTrackIdsStore
@@ -21,6 +20,8 @@ import io.github.audiz.wave.microai.MicroAiRanker
 import io.github.audiz.wave.microai.MicroAiRankingContext
 import io.github.audiz.wave.microai.MicroAiWeightSpec
 import io.github.audiz.wave.microai.SessionRepulsionRing
+import io.github.audiz.wave.microai.SwitchbackAssignment
+import io.github.audiz.wave.microai.TasteClusterSnapshot
 import io.github.audiz.wave.microai.TasteModelStore
 import io.github.audiz.wave.remote.ExcludeBloomEncoder
 import io.github.audiz.wave.remote.RecSysWaveClient
@@ -29,12 +30,13 @@ import io.github.audiz.wave.remote.RemoteNextFilters
 import io.github.audiz.wave.remote.RemoteNextRequest
 import io.github.audiz.wave.remote.RemotePlaybackEvent
 import io.github.audiz.wave.remote.RemoteTasteArtist
+import io.github.audiz.wave.remote.RemoteTrackDto
 import io.github.audiz.wave.remote.RemoteWaveCoordinator
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withContext
+import kotlin.math.round
+import kotlin.math.sqrt
 
 internal class OurWaveRemoteBatchBuilder(
-    private val catalogGateway: ArtistCatalogGateway,
+    catalogGateway: ArtistCatalogGateway,
     private val deadTrackIdsStore: DeadTrackIdsStore? = null,
     private val tasteModelStore: TasteModelStore? = null,
     private val traceLogger: OurWaveTraceLogger? = null,
@@ -60,6 +62,28 @@ internal class OurWaveRemoteBatchBuilder(
         allowYouTube: Boolean,
     ) -> List<FullTrackInfo>,
 ) {
+    private val metadataEnricher = RemoteTrackMetadataEnricher(
+        catalogGateway = catalogGateway,
+        deadTrackIdsStore = deadTrackIdsStore,
+    )
+
+    private data class RemoteSuppressionLists(
+        val dislikedArtists: List<String>,
+        val cooledArtists: List<String>,
+    )
+
+    private data class ScoredRemoteTrack(
+        val track: FullTrackInfo,
+        val clientScore: Float,
+        val isLiked: Boolean,
+        val frozenFeatures: List<Float>,
+        val priorScore: Float,
+        val personalOffset: Float,
+        val acousticOffset: Float?,
+        val reasonCode: String?,
+        val itemVerifyToken: ULong?,
+    )
+
     suspend fun tryGenerateRemoteServerBatch(
         coordinator: RemoteWaveCoordinator,
         mode: OurWaveMode,
@@ -78,7 +102,7 @@ internal class OurWaveRemoteBatchBuilder(
         allowYm: Boolean,
         youtubeAvailable: Boolean,
         isBackgroundPrefetch: Boolean,
-        sbAssignment: io.github.audiz.wave.microai.SwitchbackAssignment?,
+        sbAssignment: SwitchbackAssignment?,
         abTestEnabled: Boolean? = null,
     ): OurWaveBatchResult? {
         val allowedSources = buildList {
@@ -87,34 +111,199 @@ internal class OurWaveRemoteBatchBuilder(
         }
         if (allowedSources.isEmpty()) return null
 
-        val preferSource = if (allowYm) "yandex" else "youtube"
         val hiddenArtists = getHiddenArtists()
         val aggTaste = tasteModelStore?.snapshotAggregated() ?: MicroAiCrdt.aggregate(emptyMap())
-        val clusters = if (vectorMap != null) {
-            tasteModelStore?.clustersFor(
-                map = vectorMap,
-                likesVersion = getLikedTracksVersion(),
-                getLikes = { likes },
-                hiddenVersion = getHiddenArtistsVersion(),
-                getHiddenArtists = { hiddenArtists },
-            ) ?: MicroAiCrdt.rebuildClusters(vectorMap, aggTaste, likes, hiddenArtists, now)
-        } else {
-            io.github.audiz.wave.microai.TasteClusterSnapshot.EMPTY
-        }
-
+        val clusters = resolveClusters(vectorMap, aggTaste, likes, hiddenArtists, now)
         val tasteArtists = buildRemoteTasteArtists(profile, vectorMap, RecSysWaveClient.MAX_TASTE_ARTISTS)
-        val clusterAnchors = if (vectorMap != null) {
-            clusters.clusters.take(12).map { cl ->
-                val ymAid = vectorMap.ymArtistId(cl.medoidSlot).takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
-                RemoteTasteArtist(
-                    artist = vectorMap.displayName(cl.medoidSlot),
-                    yandexArtistId = ymAid,
-                    weight = cl.weight.coerceIn(0.5f, 10f),
-                )
+        val clusterAnchors = buildClusterAnchors(vectorMap, clusters)
+        val suppression = buildSuppressionLists(
+            hiddenArtists = hiddenArtists,
+            likes = likes,
+            profile = profile,
+            aggTaste = aggTaste,
+            sessionMood = sessionMood,
+            vectorMap = vectorMap,
+        )
+        val recentArtists = recentPastTracks
+            .takeLast(6)
+            .mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
+            .distinct()
+        val batchId = nextBatchId(now)
+        val aiFilterMode = getAiFilterMode()
+        val allowedAiIds = getAllowedAiArtistIds().take(100)
+        val request = buildNextRequest(
+            coordinator = coordinator,
+            mode = mode,
+            anchorTrack = anchorTrack,
+            likes = likes,
+            excludedNormalized = excludedNormalized,
+            recentPastTracks = recentPastTracks,
+            sessionMood = sessionMood,
+            batchSize = batchSize,
+            now = now,
+            vectorMap = vectorMap,
+            aggTaste = aggTaste,
+            tasteArtists = tasteArtists,
+            suppression = suppression,
+            recentArtists = recentArtists,
+            allowedSources = allowedSources,
+            preferSource = if (allowYm) "yandex" else "youtube",
+            aiFilterMode = aiFilterMode,
+            allowedAiIds = allowedAiIds,
+            batchId = batchId,
+        )
+
+        var triggerAssetUpdate = false
+        val isDead: (String) -> Boolean = { id -> deadTrackIdsStore?.isDead(id) == true }
+        val responsePair = coordinator.requestNextBatch(
+            request = request,
+            isBackgroundPrefetch = isBackgroundPrefetch,
+            allowYandex = allowYm,
+            allowYouTube = youtubeAvailable,
+            preferYandex = allowYm,
+            isDeadTrackId = isDead,
+            clientBasisEpoch = vectorMap?.basisEpoch,
+            onUpdateAvailable = { triggerAssetUpdate = true },
+        ) ?: return null
+
+        val rawTracks = enrichRemoteServerTracks(
+            rawTracks = responsePair.first,
+            allowYandex = allowYm,
+            allowYouTube = youtubeAvailable,
+        )
+        val filtered = filterRemoteTracks(
+            rawTracks = rawTracks,
+            mode = mode,
+            excludedNormalized = excludedNormalized,
+            excludedTasteKeys = excludedTasteKeys,
+            likedKeys = profile.likedKeys,
+            allowYm = allowYm,
+            youtubeAvailable = youtubeAvailable,
+        )
+        if (filtered.isEmpty()) return null
+
+        val (orderedTracks, traceItems) = rerankAndBuildTraces(
+            coordinator = coordinator,
+            filtered = filtered,
+            remoteDtos = responsePair.second.tracks,
+            mode = mode,
+            anchorTrack = anchorTrack,
+            profile = profile,
+            statsView = statsView,
+            sessionMood = sessionMood,
+            recentArtists = recentArtists,
+            batchSize = batchSize,
+            now = now,
+            vectorMap = vectorMap,
+            aggTaste = aggTaste,
+            clusters = clusters,
+            onlineSimilarityGraph = onlineSimilarityGraph,
+        )
+
+        val traceItemsByTrackId = HashMap<String, WaveScoreTraceItem>(traceItems.size * 2).apply {
+            for (item in traceItems) {
+                put(normalizeCanonicalTrackId(item.id), item)
             }
-        } else {
-            emptyList()
         }
+        // Assign per-artist origin keys rather than one shared key so skipping 2 tracks from different
+        // artists never triggers dropOriginSeedFromTail and wipes the remaining queue.
+        val origins = HashMap<String, String>(orderedTracks.size * 2).apply {
+            for (t in orderedTracks) {
+                val artNorm = normalizeTrackTastePart(t.artists.firstOrNull()?.name.orEmpty())
+                if (artNorm.isNotEmpty()) {
+                    put(normalizeCanonicalTrackId(t.id), "remote:art:$artNorm")
+                }
+            }
+        }
+        recordRemoteBatchTrace(
+            now = now,
+            batchId = batchId,
+            mode = mode,
+            sessionMood = sessionMood,
+            modelVersion = responsePair.second.modelVersion,
+            rawPoolSize = rawTracks.size,
+            abTestEnabled = abTestEnabled,
+            sbAssignment = sbAssignment,
+            traceItems = traceItems,
+        )
+
+        coordinator.scheduleBackgroundMaintenance(
+            vectorMap = vectorMap,
+            tasteArtists = tasteArtists,
+            clusterAnchors = clusterAnchors,
+            dislikedArtists = suppression.dislikedArtists,
+            allowedSources = allowedSources,
+            aiFilterMode = aiFilterMode,
+            allowedAiArtistIds = allowedAiIds,
+            forceAssetUpdate = triggerAssetUpdate,
+        )
+
+        return OurWaveBatchResult(
+            tracks = orderedTracks,
+            trackOriginSeeds = origins,
+            effectiveSource = WaveEngineSource.OUR_SERVER,
+            batchId = batchId,
+            traceItemsByTrackId = traceItemsByTrackId,
+            abTestEnabled = abTestEnabled,
+            switchbackExp = sbAssignment?.experimentName,
+            switchbackArm = sbAssignment?.arm?.id,
+            switchbackBlockId = sbAssignment?.blockId,
+            batchPhase = sessionMood.phase,
+            batchShiftRatio = sessionMood.shiftRatio,
+            remoteModelVersion = responsePair.second.modelVersion,
+        )
+    }
+
+    internal suspend fun enrichRemoteServerTracks(
+        rawTracks: List<FullTrackInfo>,
+        allowYandex: Boolean,
+        allowYouTube: Boolean,
+    ): List<FullTrackInfo> = metadataEnricher.enrich(
+        rawTracks = rawTracks,
+        allowYandex = allowYandex,
+        allowYouTube = allowYouTube,
+    )
+
+    private fun resolveClusters(
+        vectorMap: ArtistVectorMap?,
+        aggTaste: AggregatedTasteModel,
+        likes: List<LikedTrackEntry>,
+        hiddenArtists: Set<String>,
+        now: Long,
+    ): TasteClusterSnapshot {
+        if (vectorMap == null) return TasteClusterSnapshot.EMPTY
+        return tasteModelStore?.clustersFor(
+            map = vectorMap,
+            likesVersion = getLikedTracksVersion(),
+            getLikes = { likes },
+            hiddenVersion = getHiddenArtistsVersion(),
+            getHiddenArtists = { hiddenArtists },
+        ) ?: MicroAiCrdt.rebuildClusters(vectorMap, aggTaste, likes, hiddenArtists, now)
+    }
+
+    private fun buildClusterAnchors(
+        vectorMap: ArtistVectorMap?,
+        clusters: TasteClusterSnapshot,
+    ): List<RemoteTasteArtist> {
+        if (vectorMap == null) return emptyList()
+        return clusters.clusters.take(12).map { cl ->
+            val ymAid = vectorMap.ymArtistId(cl.medoidSlot).takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
+            RemoteTasteArtist(
+                artist = vectorMap.displayName(cl.medoidSlot),
+                yandexArtistId = ymAid,
+                weight = cl.weight.coerceIn(0.5f, 10f),
+            )
+        }
+    }
+
+    private fun buildSuppressionLists(
+        hiddenArtists: Set<String>,
+        likes: List<LikedTrackEntry>,
+        profile: OurWaveTasteProfile,
+        aggTaste: AggregatedTasteModel,
+        sessionMood: OurWaveSessionSnapshot,
+        vectorMap: ArtistVectorMap?,
+    ): RemoteSuppressionLists {
         val positiveAnchorArtistKeys = sessionMood.positiveAnchors
             .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart)?.takeIf { n -> n.isNotEmpty() } }
             .toHashSet()
@@ -126,6 +315,7 @@ internal class OurWaveRemoteBatchBuilder(
                 }
             }
         }
+
         val dislikedSet = LinkedHashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS)
         val dislikedLower = HashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS * 2)
         fun addDislikedArtist(rawName: String, allowProtected: Boolean = false) {
@@ -137,6 +327,7 @@ internal class OurWaveRemoteBatchBuilder(
                 dislikedSet.add(trimmed)
             }
         }
+
         // Reserve disliked_artists for explicit hides and severe zero-listen rejections so
         // ordinary skips never suppress nearby scenes the user still wants.
         for (h in hiddenArtists) addDislikedArtist(h, allowProtected = true)
@@ -152,7 +343,6 @@ internal class OurWaveRemoteBatchBuilder(
                 addDislikedArtist(display)
             }
         }
-        val dislikedList = dislikedSet.toList()
 
         // Suppress session-skipped and chronically skipped exact artists via cooled_artists
         // without penalizing neighboring artists in the active scene.
@@ -195,11 +385,71 @@ internal class OurWaveRemoteBatchBuilder(
                     addCooledArtist(normName)
                 }
             }
-        val cooledList = cooledSet.toList()
-        val recentArtists = recentPastTracks
-            .takeLast(6)
-            .mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
-            .distinct()
+        return RemoteSuppressionLists(
+            dislikedArtists = dislikedSet.toList(),
+            cooledArtists = cooledSet.toList(),
+        )
+    }
+
+    private fun buildExcludeBloom(
+        mode: OurWaveMode,
+        likes: List<LikedTrackEntry>,
+        recentPastTracks: List<FullTrackInfo>,
+        excludeIds: List<String>,
+    ): String? {
+        val loopExcludedEntries = getLoopProtectionExcludedEntries()
+        if (mode != OurWaveMode.DISCOVER && loopExcludedEntries.isEmpty()) return null
+        val bloomBytes = if (mode == OurWaveMode.DISCOVER) {
+            ExcludeBloomEncoder.BYTES_64K
+        } else {
+            ExcludeBloomEncoder.BYTES_32K
+        }
+        val bloom = ExcludeBloomEncoder(byteSize = bloomBytes)
+        if (mode == OurWaveMode.DISCOVER) {
+            for (entry in likes.take(1_500)) {
+                bloom.insertSong(entry.artist.substringBefore(","), entry.title)
+                for (sid in entry.sourceIds.values) {
+                    bloom.insertTrackId(sid)
+                }
+            }
+        }
+        for (entry in loopExcludedEntries) {
+            bloom.insertTrackId(normalizeCanonicalTrackId(entry.trackId))
+            if (entry.artist.isNotBlank() && entry.title.isNotBlank()) {
+                bloom.insertSong(entry.artist.substringBefore(","), entry.title)
+            }
+        }
+        for (past in recentPastTracks.takeLast(300)) {
+            bloom.insertTrackId(normalizeCanonicalTrackId(past.id))
+            bloom.insertSong(past.artists.firstOrNull()?.name.orEmpty(), past.title)
+        }
+        for (ex in excludeIds) {
+            bloom.insertTrackId(ex)
+        }
+        return if (bloom.insertedKeys > 0) bloom.toBase64Url() else null
+    }
+
+    private fun buildNextRequest(
+        coordinator: RemoteWaveCoordinator,
+        mode: OurWaveMode,
+        anchorTrack: FullTrackInfo?,
+        likes: List<LikedTrackEntry>,
+        excludedNormalized: Set<String>,
+        recentPastTracks: List<FullTrackInfo>,
+        sessionMood: OurWaveSessionSnapshot,
+        batchSize: Int,
+        now: Long,
+        vectorMap: ArtistVectorMap?,
+        aggTaste: AggregatedTasteModel,
+        tasteArtists: List<RemoteTasteArtist>,
+        suppression: RemoteSuppressionLists,
+        recentArtists: List<String>,
+        allowedSources: List<String>,
+        preferSource: String,
+        aiFilterMode: AiFilterMode,
+        allowedAiIds: List<Int>,
+        batchId: String,
+    ): RemoteNextRequest {
         val excludeIds = excludedNormalized
             .asSequence()
             .filter { it.isNotBlank() && !it.startsWith("local:") && !it.startsWith("liked:") }
@@ -215,41 +465,7 @@ internal class OurWaveRemoteBatchBuilder(
                     else -> null
                 }
             }
-
-        val loopExcludedEntries = getLoopProtectionExcludedEntries()
-        val bloomB64 = if (mode == OurWaveMode.DISCOVER || loopExcludedEntries.isNotEmpty()) {
-            val bloomBytes = if (mode == OurWaveMode.DISCOVER) {
-                ExcludeBloomEncoder.BYTES_64K
-            } else {
-                ExcludeBloomEncoder.BYTES_32K
-            }
-            val bloom = ExcludeBloomEncoder(byteSize = bloomBytes)
-            if (mode == OurWaveMode.DISCOVER) {
-                for (entry in likes.take(1_500)) {
-                    bloom.insertSong(entry.artist.substringBefore(","), entry.title)
-                    for (sid in entry.sourceIds.values) {
-                        bloom.insertTrackId(sid)
-                    }
-                }
-            }
-            for (entry in loopExcludedEntries) {
-                bloom.insertTrackId(normalizeCanonicalTrackId(entry.trackId))
-                if (entry.artist.isNotBlank() && entry.title.isNotBlank()) {
-                    bloom.insertSong(entry.artist.substringBefore(","), entry.title)
-                }
-            }
-            for (past in recentPastTracks.takeLast(300)) {
-                bloom.insertTrackId(normalizeCanonicalTrackId(past.id))
-                bloom.insertSong(past.artists.firstOrNull()?.name.orEmpty(), past.title)
-            }
-            for (ex in excludeIds) {
-                bloom.insertTrackId(ex)
-            }
-            if (bloom.insertedKeys > 0) bloom.toBase64Url() else null
-        } else {
-            null
-        }
-
+        val bloomB64 = buildExcludeBloom(mode, likes, recentPastTracks, excludeIds)
         val remoteAnchor = if (mode == OurWaveMode.TRACK && anchorTrack != null) {
             val primaryArt = anchorTrack.artists.firstOrNull()
             RemoteAnchorTrack(
@@ -265,17 +481,11 @@ internal class OurWaveRemoteBatchBuilder(
         } else {
             null
         }
-
-        val exportedEvents = coordinator.exportSessionEvents(now)
         val effectiveEvents = syncActiveAnchorEvents(
-            exportedEvents = exportedEvents,
+            exportedEvents = coordinator.exportSessionEvents(now),
             sessionMood = sessionMood,
         )
-
-        val batchId = nextBatchId(now)
-        val aiFilterMode = getAiFilterMode()
-        val allowedAiIds = getAllowedAiArtistIds().take(100)
-        val req = RemoteNextRequest(
+        return RemoteNextRequest(
             sessionId = "w_${now / 3_600_000L}",
             requestId = batchId,
             clientBasisEpoch = vectorMap?.basisEpoch,
@@ -291,8 +501,8 @@ internal class OurWaveRemoteBatchBuilder(
             events = effectiveEvents,
             userSkipRate = aggTaste.userSkipRate,
             tasteArtists = tasteArtists,
-            dislikedArtists = dislikedList,
-            cooledArtists = cooledList,
+            dislikedArtists = suppression.dislikedArtists,
+            cooledArtists = suppression.cooledArtists,
             recentArtists = recentArtists,
             excludeTrackIds = excludeIds,
             excludeBloomB64 = bloomB64,
@@ -300,182 +510,64 @@ internal class OurWaveRemoteBatchBuilder(
             sessionPhase = sessionMood.phase.name,
             shiftRatio = sessionMood.shiftRatio,
         )
+    }
 
-        var triggerAssetUpdate = false
-        val isDead: (String) -> Boolean = { id -> deadTrackIdsStore?.isDead(id) == true }
-        val responsePair = coordinator.requestNextBatch(
-            request = req,
-            isBackgroundPrefetch = isBackgroundPrefetch,
-            allowYandex = allowYm,
-            allowYouTube = youtubeAvailable,
-            preferYandex = allowYm,
-            isDeadTrackId = isDead,
-            clientBasisEpoch = vectorMap?.basisEpoch,
-            onUpdateAvailable = { triggerAssetUpdate = true },
-        ) ?: return null
-
-        val rawTracks = enrichRemoteServerTracks(
-            rawTracks = responsePair.first,
-            allowYandex = allowYm,
-            allowYouTube = youtubeAvailable,
-        )
+    private fun filterRemoteTracks(
+        rawTracks: List<FullTrackInfo>,
+        mode: OurWaveMode,
+        excludedNormalized: Set<String>,
+        excludedTasteKeys: Set<String>,
+        likedKeys: Set<String>,
+        allowYm: Boolean,
+        youtubeAvailable: Boolean,
+    ): List<FullTrackInfo> {
         val filteredBase = filterBatchCandidates(
             rawTracks,
             excludedNormalized,
             excludedTasteKeys,
-            profile.likedKeys,
+            likedKeys,
             true,
             true,
             true,
             allowYm,
             youtubeAvailable,
         )
-        val filtered = if (mode == OurWaveMode.DISCOVER) {
-            filteredBase.filterNot { track ->
-                OurWaveRanker.trackTasteKeys(track).any { it in profile.likedKeys }
-            }.ifEmpty { filteredBase }
-        } else {
-            filteredBase
-        }
-        if (filtered.isEmpty()) return null
+        if (mode != OurWaveMode.DISCOVER) return filteredBase
+        return filteredBase.filterNot { track ->
+            OurWaveRanker.trackTasteKeys(track).any { it in likedKeys }
+        }.ifEmpty { filteredBase }
+    }
 
-        val remoteDtoByTrackId = HashMap<String, io.github.audiz.wave.remote.RemoteTrackDto>(
-            responsePair.second.tracks.size * 4,
-        ).apply {
-            for (dto in responsePair.second.tracks) {
+    private fun rerankAndBuildTraces(
+        coordinator: RemoteWaveCoordinator,
+        filtered: List<FullTrackInfo>,
+        remoteDtos: List<RemoteTrackDto>,
+        mode: OurWaveMode,
+        anchorTrack: FullTrackInfo?,
+        profile: OurWaveTasteProfile,
+        statsView: TrackPlayStatsView,
+        sessionMood: OurWaveSessionSnapshot,
+        recentArtists: List<String>,
+        batchSize: Int,
+        now: Long,
+        vectorMap: ArtistVectorMap?,
+        aggTaste: AggregatedTasteModel,
+        clusters: TasteClusterSnapshot,
+        onlineSimilarityGraph: ArtistSimilarityGraph,
+    ): Pair<List<FullTrackInfo>, List<WaveScoreTraceItem>> {
+        val remoteDtoByTrackId = HashMap<String, RemoteTrackDto>(remoteDtos.size * 4).apply {
+            for (dto in remoteDtos) {
                 dto.yandexTrackId?.takeIf { it > 0L }?.let { put(normalizeCanonicalTrackId(it.toString()), dto) }
                 dto.ytVideoId?.trim()?.takeIf { it.isNotEmpty() }?.let { put(normalizeCanonicalTrackId("yt:$it"), dto) }
             }
         }
-        fun findRemoteDto(track: FullTrackInfo): io.github.audiz.wave.remote.RemoteTrackDto? =
+        fun findRemoteDto(track: FullTrackInfo): RemoteTrackDto? =
             remoteDtoByTrackId[normalizeCanonicalTrackId(track.id)]
                 ?: track.realId?.let { remoteDtoByTrackId[normalizeCanonicalTrackId(it)] }
 
-        val orderedTracks: List<FullTrackInfo>
-        val traceItems: List<WaveScoreTraceItem>
-        if (vectorMap != null) {
-            val repulsionRing = getSessionRepulsionRing() ?: SessionRepulsionRing()
-            val timeCtx = LocalTimeContext.fromEpochMs(now, localTimezoneOffsetMs())
-            val microAiCtx = MicroAiRankingContext.build(
-                map = vectorMap,
-                aggregated = aggTaste,
-                clusters = clusters,
-                sessionMood = sessionMood,
-                repulsionRing = repulsionRing,
-                similarityGraph = onlineSimilarityGraph,
-                mode = mode,
-                focusedArtist = null,
-                recentArtistNames = recentArtists,
-                timeContext = timeCtx,
-                seedAnchorTracks = if (mode == OurWaveMode.TRACK) listOfNotNull(anchorTrack) else emptyList(),
-                resolveTrackVector = coordinator::trackVectorFor,
-            )
-            val n = filtered.size
-            val meanRank = (n - 1) / 2f
-            val stdRank = if (n > 1) {
-                var sumSq = 0f
-                for (i in 0 until n) {
-                    val d = i - meanRank
-                    sumSq += d * d
-                }
-                kotlin.math.sqrt(sumSq / n).coerceAtLeast(1e-3f)
-            } else {
-                1f
-            }
-            val audioFeatures = getAudioFeaturesByTaste()
-            val acousticTarget = OurWaveRanker.buildAcousticTarget(sessionMood, audioFeatures)
-            data class ScoredRemoteTrack(
-                val track: FullTrackInfo,
-                val clientScore: Float,
-                val isLiked: Boolean,
-                val frozenFeatures: List<Float>,
-                val priorScore: Float,
-                val personalOffset: Float,
-                val acousticOffset: Float?,
-                val reasonCode: String?,
-                val itemVerifyToken: ULong?,
-            )
-            val scored = filtered.mapIndexed { idx, track ->
-                val rawArt = track.artists.firstOrNull()?.name.orEmpty()
-                val normArt = normalizeTrackTastePart(rawArt)
-                val rawArtW = profile.artistWeights[normArt] ?: 0f
-                val keys = OurWaveRanker.trackTasteKeys(track)
-                val freshAdj = statsView.freshnessAdjustment(keys, now, isOffline = false)
-                val isLiked = keys.any { it in profile.likedKeys }
-                val isSoft = keys.any { it in profile.softLikedKeys }
-                val bd = MicroAiRanker.scoreCandidate(
-                    track = track,
-                    context = microAiCtx,
-                    rawArtistWeight = rawArtW,
-                    freshnessAdjustment = freshAdj,
-                    isAnchorOrigin = false,
-                    isLiked = isLiked,
-                    isSoftLiked = isSoft,
-                )
-                var deltaDot = 0f
-                for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
-                    deltaDot += aggTaste.deltaWeights[k] * bd.features[k]
-                }
-                val acousticOffset = if (acousticTarget != null) {
-                    OurWaveRanker.scoreAcousticAlignmentOrNull(keys, acousticTarget, audioFeatures)
-                } else {
-                    null
-                }
-                val acousticAdj = acousticOffset ?: 0f
-                val zRank = (meanRank - idx) / stdRank
-                val negArtistPen = if (rawArtW <= -0.5f) -1.5f else 0f
-                val clientScore = zRank +
-                    0.35f * deltaDot.coerceIn(-4f, 4f) +
-                    0.50f * bd.tasteDirAdj +
-                    0.25f * freshAdj.coerceIn(-2f, 2f) +
-                    acousticAdj +
-                    negArtistPen
-                val dto = findRemoteDto(track)
-                ScoredRemoteTrack(
-                    track = track,
-                    clientScore = clientScore,
-                    isLiked = isLiked,
-                    frozenFeatures = bd.features.map { v ->
-                        val clean = if (v.isFinite()) v.coerceIn(-10f, 10f) else 0f
-                        round4(clean)
-                    },
-                    priorScore = round4(bd.priorScore.coerceIn(-25f, 25f)),
-                    personalOffset = round4(bd.personalOffset.coerceIn(-25f, 25f)),
-                    acousticOffset = acousticOffset?.let { round4(it.coerceIn(-0.5f, 0.5f)) },
-                    reasonCode = dto?.reasonCode?.takeIf { it.isNotBlank() },
-                    itemVerifyToken = dto?.itemVerifyToken,
-                )
-            }.sortedByDescending { it.clientScore }
-            val spaced = spaceConsecutiveSameArtist(
-                items = scored,
-                limit = batchSize,
-                primaryArtistKey = { item ->
-                    normalizeTrackTastePart(item.track.artists.firstOrNull()?.name.orEmpty())
-                },
-            )
-
-            orderedTracks = spaced.map { it.track }
-            traceItems = spaced.map { item ->
-                WaveScoreTraceItem(
-                    id = item.track.id,
-                    artist = item.track.artists.joinToString(", ") { it.name },
-                    title = item.track.title,
-                    genre = item.track.albums.firstOrNull()?.genre,
-                    year = item.track.albums.firstOrNull()?.year,
-                    originSeed = "remote_server",
-                    isLiked = item.isLiked,
-                    score = item.clientScore,
-                    frozenFeatures = item.frozenFeatures,
-                    priorScore = item.priorScore,
-                    personalOffset = item.personalOffset,
-                    acousticOffset = item.acousticOffset,
-                    reasonCode = item.reasonCode,
-                    itemVerifyToken = item.itemVerifyToken,
-                )
-            }
-        } else {
-            orderedTracks = filtered.take(batchSize)
-            traceItems = orderedTracks.mapIndexed { idx, track ->
+        if (vectorMap == null) {
+            val ordered = filtered.take(batchSize)
+            val traces = ordered.mapIndexed { idx, track ->
                 val dto = findRemoteDto(track)
                 WaveScoreTraceItem(
                     id = track.id,
@@ -485,28 +577,135 @@ internal class OurWaveRemoteBatchBuilder(
                     year = track.albums.firstOrNull()?.year,
                     originSeed = "remote_server",
                     isLiked = OurWaveRanker.trackTasteKeys(track).any { it in profile.likedKeys },
-                    score = (orderedTracks.size - idx).toFloat(),
+                    score = (ordered.size - idx).toFloat(),
                     reasonCode = dto?.reasonCode?.takeIf { it.isNotBlank() },
                     itemVerifyToken = dto?.itemVerifyToken,
                 )
             }
+            return ordered to traces
         }
 
-        val traceItemsByTrackId = HashMap<String, WaveScoreTraceItem>(traceItems.size * 2).apply {
-            for (item in traceItems) {
-                put(normalizeCanonicalTrackId(item.id), item)
+        val repulsionRing = getSessionRepulsionRing() ?: SessionRepulsionRing()
+        val timeCtx = LocalTimeContext.fromEpochMs(now, localTimezoneOffsetMs())
+        val rankingCtx = MicroAiRankingContext.build(
+            map = vectorMap,
+            aggregated = aggTaste,
+            clusters = clusters,
+            sessionMood = sessionMood,
+            repulsionRing = repulsionRing,
+            similarityGraph = onlineSimilarityGraph,
+            mode = mode,
+            focusedArtist = null,
+            recentArtistNames = recentArtists,
+            timeContext = timeCtx,
+            seedAnchorTracks = if (mode == OurWaveMode.TRACK) listOfNotNull(anchorTrack) else emptyList(),
+            resolveTrackVector = coordinator::trackVectorFor,
+        )
+        val n = filtered.size
+        val meanRank = (n - 1) / 2f
+        val stdRank = if (n > 1) {
+            var sumSq = 0f
+            for (i in 0 until n) {
+                val d = i - meanRank
+                sumSq += d * d
             }
+            sqrt(sumSq / n).coerceAtLeast(1e-3f)
+        } else {
+            1f
         }
-        // Assign per-artist origin keys rather than one shared "remote_server" key so skipping 2 tracks
-        // from different artists never triggers dropOriginSeedFromTail and wipes the entire remaining queue.
-        val origins = HashMap<String, String>(orderedTracks.size * 2).apply {
-            for (t in orderedTracks) {
-                val artNorm = normalizeTrackTastePart(t.artists.firstOrNull()?.name.orEmpty())
-                if (artNorm.isNotEmpty()) {
-                    put(normalizeCanonicalTrackId(t.id), "remote:art:$artNorm")
-                }
+        val audioFeatures = getAudioFeaturesByTaste()
+        val acousticTarget = OurWaveRanker.buildAcousticTarget(sessionMood, audioFeatures)
+        val scored = filtered.mapIndexed { idx, track ->
+            val rawArt = track.artists.firstOrNull()?.name.orEmpty()
+            val normArt = normalizeTrackTastePart(rawArt)
+            val rawArtW = profile.artistWeights[normArt] ?: 0f
+            val keys = OurWaveRanker.trackTasteKeys(track)
+            val freshAdj = statsView.freshnessAdjustment(keys, now, isOffline = false)
+            val isLiked = keys.any { it in profile.likedKeys }
+            val isSoft = keys.any { it in profile.softLikedKeys }
+            val bd = MicroAiRanker.scoreCandidate(
+                track = track,
+                context = rankingCtx,
+                rawArtistWeight = rawArtW,
+                freshnessAdjustment = freshAdj,
+                isAnchorOrigin = false,
+                isLiked = isLiked,
+                isSoftLiked = isSoft,
+            )
+            var deltaDot = 0f
+            for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
+                deltaDot += aggTaste.deltaWeights[k] * bd.features[k]
             }
+            val acousticOffset = if (acousticTarget != null) {
+                OurWaveRanker.scoreAcousticAlignmentOrNull(keys, acousticTarget, audioFeatures)
+            } else {
+                null
+            }
+            val zRank = (meanRank - idx) / stdRank
+            val negArtistPen = if (rawArtW <= -0.5f) -1.5f else 0f
+            val clientScore = zRank +
+                0.35f * deltaDot.coerceIn(-4f, 4f) +
+                0.50f * bd.tasteDirAdj +
+                0.25f * freshAdj.coerceIn(-2f, 2f) +
+                (acousticOffset ?: 0f) +
+                negArtistPen
+            val dto = findRemoteDto(track)
+            ScoredRemoteTrack(
+                track = track,
+                clientScore = clientScore,
+                isLiked = isLiked,
+                frozenFeatures = bd.features.map { v ->
+                    val clean = if (v.isFinite()) v.coerceIn(-10f, 10f) else 0f
+                    round4(clean)
+                },
+                priorScore = round4(bd.priorScore.coerceIn(-25f, 25f)),
+                personalOffset = round4(bd.personalOffset.coerceIn(-25f, 25f)),
+                acousticOffset = acousticOffset?.let { round4(it.coerceIn(-0.5f, 0.5f)) },
+                reasonCode = dto?.reasonCode?.takeIf { it.isNotBlank() },
+                itemVerifyToken = dto?.itemVerifyToken,
+            )
+        }.sortedByDescending { it.clientScore }
+
+        val spaced = spaceConsecutiveSameArtist(
+            items = scored,
+            limit = batchSize,
+            primaryArtistKey = { item ->
+                normalizeTrackTastePart(item.track.artists.firstOrNull()?.name.orEmpty())
+            },
+        )
+        val orderedTracks = spaced.map { it.track }
+        val traceItems = spaced.map { item ->
+            WaveScoreTraceItem(
+                id = item.track.id,
+                artist = item.track.artists.joinToString(", ") { it.name },
+                title = item.track.title,
+                genre = item.track.albums.firstOrNull()?.genre,
+                year = item.track.albums.firstOrNull()?.year,
+                originSeed = "remote_server",
+                isLiked = item.isLiked,
+                score = item.clientScore,
+                frozenFeatures = item.frozenFeatures,
+                priorScore = item.priorScore,
+                personalOffset = item.personalOffset,
+                acousticOffset = item.acousticOffset,
+                reasonCode = item.reasonCode,
+                itemVerifyToken = item.itemVerifyToken,
+            )
         }
+        return orderedTracks to traceItems
+    }
+
+    private fun recordRemoteBatchTrace(
+        now: Long,
+        batchId: String,
+        mode: OurWaveMode,
+        sessionMood: OurWaveSessionSnapshot,
+        modelVersion: Int,
+        rawPoolSize: Int,
+        abTestEnabled: Boolean?,
+        sbAssignment: SwitchbackAssignment?,
+        traceItems: List<WaveScoreTraceItem>,
+    ) {
         traceLogger?.recordBatch(
             WaveBatchTrace(
                 ts = now,
@@ -516,152 +715,51 @@ internal class OurWaveRemoteBatchBuilder(
                 isFallback = false,
                 fallbackReason = null,
                 phase = sessionMood.phase.name,
-                moodConfidence = kotlin.math.round(sessionMood.moodConfidence * 100f) / 100f,
-                seedTracks = listOf("remote_v${responsePair.second.modelVersion}"),
-                positiveAnchors = sessionMood.positiveAnchors.map { formatTraceTrack(it) },
+                moodConfidence = round(sessionMood.moodConfidence * 100f) / 100f,
+                seedTracks = listOf("remote_v$modelVersion"),
+                positiveAnchors = sessionMood.positiveAnchors.map(formatTraceTrack),
                 cooledArtists = sessionMood.cooledArtists.toList(),
                 lockedGenres = sessionMood.lockedGenres.toList(),
                 cooledGenres = sessionMood.cooledGenres.toList(),
-                poolSize = rawTracks.size,
+                poolSize = rawPoolSize,
                 abTest = abTestEnabled,
                 switchbackExp = sbAssignment?.experimentName,
                 switchbackArm = sbAssignment?.arm?.id,
                 switchbackBlockId = sbAssignment?.blockId,
-                shiftRatio = kotlin.math.round(sessionMood.shiftRatio * 100f) / 100f,
+                shiftRatio = round(sessionMood.shiftRatio * 100f) / 100f,
                 picked = traceItems,
             )
         )
-
-        coordinator.scheduleBackgroundMaintenance(
-            vectorMap = vectorMap,
-            tasteArtists = tasteArtists,
-            clusterAnchors = clusterAnchors,
-            dislikedArtists = dislikedList,
-            allowedSources = allowedSources,
-            aiFilterMode = aiFilterMode,
-            allowedAiArtistIds = allowedAiIds,
-            forceAssetUpdate = triggerAssetUpdate,
-        )
-
-        return OurWaveBatchResult(
-            tracks = orderedTracks,
-            trackOriginSeeds = origins,
-            effectiveSource = WaveEngineSource.OUR_SERVER,
-            batchId = batchId,
-            traceItemsByTrackId = traceItemsByTrackId,
-            abTestEnabled = abTestEnabled,
-            switchbackExp = sbAssignment?.experimentName,
-            switchbackArm = sbAssignment?.arm?.id,
-            switchbackBlockId = sbAssignment?.blockId,
-            batchPhase = sessionMood.phase,
-            batchShiftRatio = sessionMood.shiftRatio,
-            remoteModelVersion = responsePair.second.modelVersion,
-        )
     }
 
-    private fun round4(value: Float): Float = kotlin.math.round(value * 10_000f) / 10_000f
+    private fun round4(value: Float): Float = round(value * 10_000f) / 10_000f
 
     private fun buildRemoteTasteArtists(
         profile: OurWaveTasteProfile,
         vectorMap: ArtistVectorMap?,
         limit: Int,
-    ): List<RemoteTasteArtist> {
-        return profile.artistWeights.entries
-            .asSequence()
-            .filter { it.key.isNotBlank() && it.value > 0f }
-            .sortedByDescending { it.value }
-            .take(limit)
-            .map { (normName, w) ->
-                val slot = vectorMap?.findSlotByName(normName) ?: -1
-                val displayName = if (slot >= 0 && vectorMap != null) vectorMap.displayName(slot) else normName
-                val ymAid = if (slot >= 0 && vectorMap != null) {
-                    vectorMap.ymArtistId(slot).takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
-                } else {
-                    null
-                }
-                RemoteTasteArtist(
-                    artist = displayName,
-                    yandexArtistId = ymAid,
-                    weight = w.coerceIn(0.1f, 10f),
-                )
-            }
-            .toList()
-    }
-
-    internal suspend fun enrichRemoteServerTracks(
-        rawTracks: List<FullTrackInfo>,
-        allowYandex: Boolean,
-        allowYouTube: Boolean,
-    ): List<FullTrackInfo> {
-        if (rawTracks.isEmpty() || !allowYandex) return rawTracks
-        val ymIds = ArrayList<String>(rawTracks.size)
-        for (track in rawTracks) {
-            val ymId = RemoteWaveCoordinator.parseYandexTrackId(track.id) ?: continue
-            ymIds.add(ymId.toString())
-        }
-        if (ymIds.isEmpty()) return rawTracks
-
-        val details = try {
-            withContext(DispatcherIO) {
-                catalogGateway.fetchYandexTracksDetails(ymIds.distinct())
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            AppLogger.w(TAG, "Не удалось обогатить метаданные пачки (${ymIds.size} шт): ${e.message}")
-            return rawTracks
-        }
-        if (details.isEmpty()) return rawTracks
-
-        val detailsByNumericId = HashMap<String, FullTrackInfo>(details.size * 2)
-        for (item in details) {
-            val num = item.id.substringBefore(':').trim()
-            if (num.isNotEmpty()) detailsByNumericId[num] = item
-        }
-
-        val enriched = ArrayList<FullTrackInfo>(rawTracks.size)
-        for (raw in rawTracks) {
-            val ymId = RemoteWaveCoordinator.parseYandexTrackId(raw.id)?.toString()
-            if (ymId == null) {
-                enriched.add(raw)
-                continue
-            }
-            val detail = detailsByNumericId[ymId]
-            if (detail != null && detail.available) {
-                val backup = raw.realId?.takeIf { allowYouTube && it.startsWith("yt:") }
-                val mergedAlbums = if (detail.albums.isNotEmpty()) {
-                    val primary = detail.albums.first()
-                    val fallbackAlb = raw.albums.firstOrNull()
-                    val mergedPrimary = primary.copy(
-                        year = primary.year ?: fallbackAlb?.year,
-                        genre = primary.genre?.takeIf { it.isNotBlank() } ?: fallbackAlb?.genre,
-                    )
-                    listOf(mergedPrimary) + detail.albums.drop(1)
-                } else {
-                    raw.albums
-                }
-                enriched.add(
-                    detail.copy(
-                        realId = backup ?: detail.realId,
-                        albums = mergedAlbums,
-                        durationMs = detail.durationMs.takeIf { it > 0L } ?: raw.durationMs,
-                    )
-                )
+    ): List<RemoteTasteArtist> = profile.artistWeights.entries
+        .asSequence()
+        .filter { it.key.isNotBlank() && it.value > 0f }
+        .sortedByDescending { it.value }
+        .take(limit)
+        .map { (normName, w) ->
+            val slot = vectorMap?.findSlotByName(normName) ?: -1
+            val displayName = if (slot >= 0 && vectorMap != null) vectorMap.displayName(slot) else normName
+            val ymAid = if (slot >= 0 && vectorMap != null) {
+                vectorMap.ymArtistId(slot).takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
             } else {
-                // Region-locked or removed on Yandex: mark dead and fall back to YouTube backup if enabled.
-                deadTrackIdsStore?.markDead(ymId, reason = "region_unavailable")
-                val ytBackup = raw.realId?.takeIf { allowYouTube && it.startsWith("yt:") }
-                if (ytBackup != null) {
-                    enriched.add(raw.copy(id = ytBackup, realId = null))
-                }
+                null
             }
+            RemoteTasteArtist(
+                artist = displayName,
+                yandexArtistId = ymAid,
+                weight = w.coerceIn(0.1f, 10f),
+            )
         }
-        return enriched
-    }
-
+        .toList()
 
     companion object {
-        private const val TAG = "OurWaveRemote"
         private const val REMOTE_ENRICH_HEADROOM = 8
 
         internal fun syncActiveAnchorEvents(
