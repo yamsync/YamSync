@@ -1,0 +1,478 @@
+package io.github.audiz.wave
+
+import io.github.audiz.TrackPlaySource
+import io.github.audiz.currentTimeMillis
+import io.github.audiz.likes.normalizeTrackTastePart
+import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.player.NETWORK_ERROR_MESSAGE
+import io.github.audiz.player.looksLikeNetworkError
+import io.github.audiz.util.AppLogger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+internal class OurWaveBatchController(
+    private val engineProvider: () -> OurWaveEngine?,
+    private val feedbackCoordinator: OurWaveFeedbackCoordinator,
+    private val presetHistoryStore: WavePresetHistoryStore,
+    private val onResetYouTubeAvailability: (() -> Unit)?,
+    private val host: WaveSessionHost,
+) {
+    var anchorTrack: FullTrackInfo? = null
+        private set
+    var activeTailRebuildPhase: WaveMoodPhase? = null
+        private set
+    private var tailRebuildToken: Long = 0L
+    private var lastProxyRecoveryAtMs: Long = 0L
+
+    fun clearAnchor() {
+        anchorTrack = null
+    }
+
+    fun clearActiveTailRebuildPhase() {
+        activeTailRebuildPhase = null
+    }
+
+    fun onNetworkOrProxyChanged() {
+        engineProvider()?.clearYouTubeFailureCaches()
+        if (!host.isWaveMode || !host.isOurWaveActive) return
+        val mode = OurWaveSeeds.modeForSeeds(host.currentWaveSeeds)
+        if (mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY) return
+        val current = host.currentWaveTrack ?: return
+        val hasNextRecommended = host.recommendedIndex(host.waveCurrentIndex + 1, current.id) != null
+        val source = host.effectiveWaveSource
+        val needsYouTubeRecovery = source != WaveEngineSource.OUR_YOUTUBE &&
+            source != WaveEngineSource.OUR_MICROAI &&
+            source != WaveEngineSource.OUR_SERVER
+        if (!needsYouTubeRecovery && hasNextRecommended) return
+        val now = currentTimeMillis()
+        if (lastProxyRecoveryAtMs > 0L && now - lastProxyRecoveryAtMs < PROXY_RECOVERY_DEBOUNCE_MS) return
+        lastProxyRecoveryAtMs = now
+        AppLogger.i("WaveManager", "🌊 Сеть/прокси обновлены — пробуем восстановить Нашу Волну на YouTube")
+        rebuildTail(
+            triggerTrack = current,
+            currentPlayingTrack = current,
+            reason = "восстановление YouTube после смены прокси",
+            isProxyRecovery = true,
+        )
+    }
+
+    fun onRemoteWaveModeChanged(reason: String) {
+        if (!host.isWaveMode || !host.isOurWaveActive) return
+        val mode = OurWaveSeeds.modeForSeeds(host.currentWaveSeeds)
+        if (mode != OurWaveMode.PERSONAL && mode != OurWaveMode.DISCOVER && mode != OurWaveMode.TRACK) return
+        val current = host.currentWaveTrack ?: return
+        AppLogger.i("WaveManager", "🌊 Настройки источника волны изменены ($reason) — обновляем хвост очереди")
+        rebuildTail(
+            triggerTrack = current,
+            currentPlayingTrack = current,
+            reason = reason,
+        )
+    }
+
+    fun startBatch(
+        title: String?,
+        seeds: List<String>,
+        autoPlay: Boolean,
+        source: TrackPlaySource,
+        restoredTrack: FullTrackInfo?,
+        anchorTrack: FullTrackInfo? = null,
+        sceneAnchorTracks: List<FullTrackInfo> = emptyList(),
+        sceneFamilyId: Int = 0,
+    ) {
+        val engine = engineProvider() ?: return
+        val isEphemeralVibe = OurWaveSeeds.isEphemeralVibeSeeds(seeds)
+        val cleanTitle = title?.takeIf { it.isNotBlank() } ?: "Наша Волна"
+        host.setWaveHeader(cleanTitle, seeds)
+        host.setEffectiveWaveSource(null)
+        this.anchorTrack = anchorTrack ?: this.anchorTrack?.takeIf {
+            OurWaveSeeds.extractAnchorTrackId(seeds) == it.id
+        } ?: restoredTrack
+        if (!isEphemeralVibe) {
+            host.recordThematicWave(cleanTitle, seeds)
+            if (OurWaveSeeds.extractAnchorTrackId(seeds).isNullOrBlank()) {
+                presetHistoryStore.saveWaveStyle(cleanTitle, seeds, logError = false)
+            }
+        }
+
+        if (autoPlay) {
+            host.clearPendingAdvance()
+            if (OurWaveSeeds.modeForSeeds(seeds) != OurWaveMode.OFFLINE) {
+                // Re-probe availability immediately on manual start (e.g. after proxy/VPN toggle).
+                onResetYouTubeAvailability?.invoke()
+                engine.clearYouTubeFailureCaches()
+            }
+            host.setLoadingFor(source)
+        }
+
+        host.cancelReplenishmentJob()
+        tailRebuildToken++
+        activeTailRebuildPhase = null
+        lastProxyRecoveryAtMs = 0L
+        feedbackCoordinator.resetForNewBatchStart(
+            seeds = seeds,
+            restoredTrack = restoredTrack,
+            anchorTrack = this.anchorTrack,
+            sceneAnchorTracks = sceneAnchorTracks,
+            sceneFamilyId = sceneFamilyId,
+        )
+
+        host.replaceReplenishmentJob {
+            host.setWaveLoading(true)
+            try {
+                val resolvedAnchor = this@OurWaveBatchController.anchorTrack ?: restoredTrack
+                val result = engine.generateBatchWithMeta(
+                    seeds = seeds,
+                    anchorTrack = resolvedAnchor,
+                    excludedIds = emptySet(),
+                    recentPastTracks = host.wavePastTracks.toList(),
+                    sessionMood = feedbackCoordinator.sessionMood.snapshot(),
+                    allowCalibrationAnchor = restoredTrack == null,
+                )
+                val generated = result.tracks
+                feedbackCoordinator.recordBatchMoodFeedback(result)
+                if (generated.isEmpty() && restoredTrack == null) {
+                    host.onError(formatEmptyMessage(seeds, result.failureReason))
+                    if (autoPlay || host.hasPendingAutoAdvance) {
+                        host.clearPendingAdvance()
+                        host.resetLoadingFlags()
+                    }
+                    return@replaceReplenishmentJob
+                }
+                if (restoredTrack != null && (!host.isWaveMode || host.currentWaveTrack?.id != restoredTrack.id)) {
+                    host.clearPendingAdvanceAndResetLoading()
+                    return@replaceReplenishmentJob
+                }
+                if (generated.isNotEmpty()) {
+                    applySourceState(result)
+                }
+                host.clearRotorSessionState()
+                host.clearTrackSessionState()
+                host.installInitialTracks(generated, restoredTrack)
+                host.onQueueUpdated()
+                AppLogger.i("WaveManager", "🌊 Наша Волна '$cleanTitle' запущена: ${host.waveTracks.size} треков")
+
+                host.finishInitialBatchPlayback(autoPlay = autoPlay, source = source, restoredTrack = restoredTrack)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.e("WaveManager", "Ошибка запуска Нашей Волны: ${e.message}", e)
+                host.onError(if (looksLikeNetworkError(e)) NETWORK_ERROR_MESSAGE else "Ошибка запуска Нашей Волны: ${e.message}")
+                if (autoPlay || host.hasPendingAutoAdvance) {
+                    host.clearPendingAdvance()
+                    host.resetLoadingFlags()
+                }
+            } finally {
+                host.setWaveLoading(false)
+            }
+        }
+    }
+
+    fun replenishAhead(finishedTrack: FullTrackInfo?, currentPlayingTrack: FullTrackInfo) {
+        val engine = engineProvider() ?: return
+        if (host.isReplenishmentActive) return
+        val seeds = host.currentWaveSeeds
+        host.replaceReplenishmentJob {
+            val retryDelaysMs = longArrayOf(5_000L, 15_000L)
+            for (attempt in 0..retryDelaysMs.size) {
+                try {
+                    val excluded = buildSet {
+                        addAll(host.waveTracks.map { it.id })
+                        addAll(host.wavePastTracks.map { it.id })
+                        finishedTrack?.let { add(it.id) }
+                        add(currentPlayingTrack.id)
+                    }
+                    val result = engine.generateBatchWithMeta(
+                        seeds = seeds,
+                        anchorTrack = anchorTrack ?: currentPlayingTrack,
+                        excludedIds = excluded,
+                        recentPastTracks = host.wavePastTracks.toList() + listOfNotNull(finishedTrack, currentPlayingTrack),
+                        sessionMood = feedbackCoordinator.sessionMood.snapshot(),
+                        batchSize = 14,
+                        isBackgroundPrefetch = true,
+                    )
+                    val batch = result.tracks
+                    if (!host.isWaveMode || host.currentWaveSeeds != seeds) return@replaceReplenishmentJob
+                    feedbackCoordinator.recordBatchMoodFeedback(result)
+                    if (batch.isNotEmpty()) {
+                        applySourceState(result)
+                        val existing = host.waveTracks.mapTo(HashSet()) { it.id }
+                        host.waveTracks.addAll(batch.filter { it.id !in existing })
+                        host.onQueueUpdated()
+                        return@replaceReplenishmentJob
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLogger.w("WaveManager", "Ошибка фонового пополнения Нашей Волны: ${e.message}")
+                }
+                val remainingAhead = host.waveTracks.size - (host.waveCurrentIndex + 1)
+                if (!host.isWaveMode || host.currentWaveSeeds != seeds || remainingAhead > 2 || attempt >= retryDelaysMs.size) {
+                    return@replaceReplenishmentJob
+                }
+                val delayMs = retryDelaysMs[attempt]
+                AppLogger.d("WaveManager", "🌊 Волна: повторная попытка фонового пополнения через ${delayMs / 1000}с (осталось треков: $remainingAhead)")
+                delay(delayMs)
+                if (!host.isWaveMode || host.currentWaveSeeds != seeds) return@replaceReplenishmentJob
+            }
+        }
+    }
+
+    fun rebuildTail(
+        triggerTrack: FullTrackInfo?,
+        currentPlayingTrack: FullTrackInfo,
+        reason: String?,
+        isProxyRecovery: Boolean = false,
+    ) {
+        val engine = engineProvider() ?: return
+        val seeds = host.currentWaveSeeds
+        if (!OurWaveSeeds.isOurWaveSeeds(seeds)) return
+        val capturedPositiveGen = feedbackCoordinator.sessionMood.positiveMoodGeneration
+        val capturedSnapshot = feedbackCoordinator.sessionMood.snapshot()
+        val myToken = ++tailRebuildToken
+        activeTailRebuildPhase = capturedSnapshot.phase
+        host.replaceReplenishmentJob {
+            try {
+                val playedSoFar = host.waveTracks.take((host.waveCurrentIndex + 1).coerceAtMost(host.waveTracks.size))
+                val excluded = buildSet {
+                    addAll(playedSoFar.map { it.id })
+                    addAll(host.wavePastTracks.map { it.id })
+                    triggerTrack?.let { add(it.id) }
+                    add(currentPlayingTrack.id)
+                }
+                val result = engine.generateBatchWithMeta(
+                    seeds = seeds,
+                    anchorTrack = anchorTrack ?: currentPlayingTrack,
+                    excludedIds = excluded,
+                    recentPastTracks = host.wavePastTracks.toList() + listOfNotNull(triggerTrack, currentPlayingTrack),
+                    sessionMood = capturedSnapshot,
+                    batchSize = 16,
+                )
+                if (!host.isWaveMode || host.currentWaveSeeds != seeds) return@replaceReplenishmentJob
+                if (feedbackCoordinator.sessionMood.positiveMoodGeneration != capturedPositiveGen ||
+                    feedbackCoordinator.sessionMood.phase != capturedSnapshot.phase
+                ) {
+                    // User reacted or phase changed while request was in flight; keep newer state intact.
+                    return@replaceReplenishmentJob
+                }
+                feedbackCoordinator.recordBatchMoodFeedback(result)
+                if (result.tracks.isNotEmpty()) {
+                    val keepCount = (host.waveCurrentIndex + 1).coerceIn(0, host.waveTracks.size)
+                    val keptAndPastIds = buildSet {
+                        host.waveTracks.take(keepCount).forEach { add(it.id) }
+                        host.wavePastTracks.forEach { add(it.id) }
+                    }
+                    val freshTail = result.tracks.filter { it.id !in keptAndPastIds }
+                    if (isProxyRecovery && shouldPreserveCurrentTailOverDegradedRecovery(host.waveTracks.drop(keepCount), freshTail)) {
+                        AppLogger.i(
+                            "WaveManager",
+                            "🌊 Наша Волна: сохраняем текущий хвост вместо менее разнообразного восстановления (${freshTail.size} треков)"
+                        )
+                        return@replaceReplenishmentJob
+                    }
+                    if (freshTail.isNotEmpty()) {
+                        applySourceState(result)
+                        while (host.waveTracks.size > keepCount) {
+                            host.waveTracks.removeAt(host.waveTracks.lastIndex)
+                        }
+                        host.waveTracks.addAll(freshTail)
+                        host.onQueueUpdated()
+                        AppLogger.i(
+                            "WaveManager",
+                            "🌊 Наша Волна: хвост обновлён (${freshTail.size} треков, фаза=${capturedSnapshot.phase}${reason?.let { ", $it" }.orEmpty()})"
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.w("WaveManager", "Ошибка пересборки хвоста Нашей Волны: ${e.message}")
+            } finally {
+                if (tailRebuildToken == myToken) {
+                    activeTailRebuildPhase = null
+                }
+            }
+        }
+    }
+
+    fun loadNextBatch(lastFinishedTrack: FullTrackInfo?, crossfadeMs: Long, source: TrackPlaySource) {
+        val engine = engineProvider() ?: run {
+            host.resetLoadingFlags()
+            return
+        }
+        // Keep a pending advance instead of dropping Next while startup/restore loading is still running.
+        if (host.isWaveLoading && host.isReplenishmentActive) {
+            host.queuePendingAdvance(source, crossfadeMs)
+            return
+        }
+        val seeds = host.currentWaveSeeds
+        if (source == TrackPlaySource.NEXT && OurWaveSeeds.modeForSeeds(seeds) != OurWaveMode.OFFLINE) {
+            onResetYouTubeAvailability?.invoke()
+            engine.clearYouTubeFailureCaches()
+        }
+        host.setWaveLoading(true)
+        host.clearPendingAdvance()
+        host.setLoadingFor(source)
+        host.replaceReplenishmentJob {
+            try {
+                val excluded = buildSet {
+                    lastFinishedTrack?.let { add(it.id) }
+                    addAll(host.wavePastTracks.map { it.id })
+                }
+                val result = engine.generateBatchWithMeta(
+                    seeds = seeds,
+                    anchorTrack = anchorTrack ?: lastFinishedTrack,
+                    excludedIds = excluded,
+                    recentPastTracks = host.wavePastTracks.toList() + listOfNotNull(lastFinishedTrack),
+                    sessionMood = feedbackCoordinator.sessionMood.snapshot(),
+                )
+                val batch = result.tracks
+                if (host.currentWaveSeeds != seeds) {
+                    host.clearPendingAdvanceAndResetLoading()
+                    return@replaceReplenishmentJob
+                }
+                feedbackCoordinator.recordBatchMoodFeedback(result)
+                if (batch.isNotEmpty()) {
+                    applySourceState(result)
+                    host.waveTracks.clear()
+                    host.waveTracks.addAll(batch)
+                    host.setWaveModeAndIndex(mode = true, index = 0)
+                } else {
+                    AppLogger.w("WaveManager", "Наша Волна вернула пустую пачку — сохраняем режим волны без сброса")
+                    val reason = result.failureReason?.takeIf { it.isNotBlank() }
+                        ?: "YouTube Music не вернул рекомендации для Нашей Волны"
+                    host.onError(reason)
+                }
+                host.onQueueUpdated()
+                val pending = host.consumePendingAdvance()
+                val effSource = pending?.first ?: source
+                val effCrossfade = pending?.second ?: crossfadeMs
+                if (batch.isNotEmpty() && host.waveTracks.isNotEmpty()) {
+                    host.playFirstRecommendation(source = effSource, crossfadeMs = effCrossfade)
+                } else {
+                    host.resetLoadingFlags()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.e("WaveManager", "Ошибка продолжения Нашей Волны: ${e.message}", e)
+                host.onError(if (looksLikeNetworkError(e)) NETWORK_ERROR_MESSAGE else "Ошибка продолжения Нашей Волны: ${e.message}")
+                host.clearPendingAdvance()
+                host.resetLoadingFlags()
+            } finally {
+                host.setWaveLoading(false)
+            }
+        }
+    }
+
+    fun dropOriginSeedFromTail(originSeedId: String) {
+        val removed = WaveQueueTailMaintenance.dropOriginSeedFromTail(
+            tracks = host.waveTracks,
+            currentIndex = host.waveCurrentIndex,
+            originSeedId = originSeedId,
+            originSeedFor = feedbackCoordinator.sessionMood::originSeedFor,
+        )
+        if (removed > 0) {
+            host.onQueueUpdated()
+            AppLogger.d("WaveManager", "🌊 Наша Волна: из хвоста убрано $removed треков кластера $originSeedId")
+        }
+    }
+
+    fun pruneRejectedTracksFromTail(dropRejectedSeeds: Boolean) {
+        val snap = feedbackCoordinator.sessionMood.snapshot()
+        val removed = WaveQueueTailMaintenance.pruneRejectedTracksFromTail(
+            tracks = host.waveTracks,
+            currentIndex = host.waveCurrentIndex,
+            cooledArtists = snap.cooledArtists,
+            rejectedSeeds = if (dropRejectedSeeds) snap.rejectedSeedIds else emptySet(),
+            originSeedFor = feedbackCoordinator.sessionMood::originSeedFor,
+        )
+        if (removed > 0) {
+            host.onQueueUpdated()
+            AppLogger.d("WaveManager", "🌊 Наша Волна: из хвоста убрано $removed отклонённых треков")
+        }
+    }
+
+    fun pruneSimilarTracksFromTail(
+        skippedSlot: Int,
+        skippedArtistKey: String,
+        skippedTrackId: String? = null,
+    ) {
+        val deps = feedbackCoordinator.deps
+        val removed = WaveQueueTailMaintenance.pruneSimilarTracksFromTail(
+            tracks = host.waveTracks,
+            currentIndex = host.waveCurrentIndex,
+            skippedSlot = skippedSlot,
+            skippedArtistKey = skippedArtistKey,
+            skippedTrackId = skippedTrackId,
+            positiveAnchors = feedbackCoordinator.sessionMood.snapshot().positiveAnchors,
+            artistMap = deps.getArtistVectorMap(),
+            repulsionRing = feedbackCoordinator.sessionRepulsionRing,
+            resolveTrackVector = { id -> deps.remoteWaveCoordinator?.trackVectorFor(id) },
+            isTrackCurrentlyLiked = deps.isTrackCurrentlyLiked,
+        )
+        if (removed > 0) {
+            host.onQueueUpdated()
+            AppLogger.d("WaveManager", "🌊 Волна: из хвоста убрано $removed близких треков")
+        }
+    }
+
+    fun boostSimilarTracksInTail(likedTrack: FullTrackInfo) {
+        val deps = feedbackCoordinator.deps
+        val promoted = WaveQueueTailMaintenance.boostSimilarTracksInTail(
+            tracks = host.waveTracks,
+            currentIndex = host.waveCurrentIndex,
+            likedTrack = likedTrack,
+            subgenreThreshold = deps.getArtistVectorMap()?.thresholds?.subgenre ?: 0.72f,
+            resolveTrackVector = { id -> deps.remoteWaveCoordinator?.trackVectorFor(id) },
+        )
+        if (promoted) {
+            host.onQueueUpdated()
+        }
+    }
+
+    fun shouldPreserveCurrentTailOverDegradedRecovery(
+        currentTail: List<FullTrackInfo>,
+        newTail: List<FullTrackInfo>,
+    ): Boolean {
+        val currentUnique = currentTail.mapNotNullTo(HashSet()) { track ->
+            normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty()).takeIf { it.isNotEmpty() }
+        }.size
+        if (currentUnique < 6) return false
+        val newUnique = newTail.mapNotNullTo(HashSet()) { track ->
+            normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty()).takeIf { it.isNotEmpty() }
+        }.size
+        return newUnique < 4 || newUnique * 2 < currentUnique
+    }
+
+    private fun applySourceState(result: OurWaveBatchResult) {
+        host.setEffectiveWaveSource(result.effectiveSource)
+        val modeTag = when (result.abTestEnabled) {
+            true -> "A/B"
+            false -> "только ИИ+"
+            null -> "локально"
+        }
+        AppLogger.i(
+            "WaveManager",
+            "🌊 Источник волны: ${result.effectiveSource.compactBadgeLabel} (${result.effectiveSource.name}, режим=$modeTag, треков=${result.tracks.size})"
+        )
+    }
+
+    private fun formatEmptyMessage(seeds: List<String>, failureReason: String?): String {
+        val mode = OurWaveSeeds.modeForSeeds(seeds)
+        return when {
+            mode == OurWaveMode.OFFLINE ->
+                "Для офлайн-волны нет подходящих треков на диске"
+            OurWaveSeeds.isLibraryMode(mode) ->
+                failureReason?.takeIf { it.isNotBlank() }
+                    ?: "В любимых, плейлистах и на диске нет доступных треков"
+            else ->
+                failureReason?.takeIf { it.isNotBlank() }?.let {
+                    "Не удалось подобрать треки для Нашей Волны: $it"
+                } ?: "Не удалось подобрать треки для Нашей Волны"
+        }
+    }
+
+    companion object {
+        private const val PROXY_RECOVERY_DEBOUNCE_MS = 12_000L
+    }
+}
