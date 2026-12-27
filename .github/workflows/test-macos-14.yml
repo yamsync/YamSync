@@ -15,9 +15,9 @@ env:
   LIB_ACCESS_KEY: ${{ secrets.LIB_ACCESS_KEY }}
 
 jobs:
-  test-macos-14:
-    name: Test macOS DMG (arm64, macos-14)
-    runs-on: macos-14
+  test-macos-15:
+    name: Test macOS DMG (arm64, macos-15)
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
