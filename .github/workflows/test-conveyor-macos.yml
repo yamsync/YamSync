@@ -55,9 +55,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-macos
-          conveyor --console=plain --show-log=error -Kapp.machines=[mac.aarch64] make mac-zip
+          conveyor --console=plain --show-log=error -Kapp.machines=[mac.aarch64] make unnotarized-mac-zip
           cp output/*.zip release-macos/
-          conveyor --console=plain --show-log=error -Kapp.machines=[mac.amd64] make mac-zip
+          conveyor --console=plain --show-log=error -Kapp.machines=[mac.amd64] make unnotarized-mac-zip
           cp output/*.zip release-macos/
 
       - name: Verify generated macOS packages
