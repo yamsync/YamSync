@@ -346,6 +346,7 @@ internal class ExcludeBloomEncoder(
 
     companion object {
         const val BYTES_64K: Int = 8_192
+        const val BYTES_32K: Int = 4_096
         const val K_HASHES: Int = 5
     }
 }

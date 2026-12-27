@@ -237,6 +237,11 @@ internal class RecentPlaybackHistory(
         false
     }
 
+    fun recentLoopExclusionEntries(limit: Int): List<PlaybackHistoryEntry> = synchronized(lock) {
+        if (limit <= 0 || plays.isEmpty()) return@synchronized emptyList()
+        plays.takeLast(limit.coerceAtMost(plays.size))
+    }
+
     fun latestCoverUri(
         onlyMeaningfulListens: Boolean = false,
         isCoverAllowed: (String) -> Boolean = { true },

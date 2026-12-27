@@ -4,6 +4,7 @@ import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.ThematicWavePreset
+import io.github.audiz.wave.remote.RemotePlaybackEvent
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -266,5 +267,88 @@ class WaveHelpersTest {
         assertTrue(act.shouldRebuildTail, "Confirming new direction from restored start should refresh tail")
         val ids = mood.snapshot().positiveAnchors.map { it.id }
         assertTrue("e1" in ids && "g1" in ids, "Both Enigma and Gregorian should coexist in anchors: $ids")
+    }
+
+    @Test
+    fun midTrackLockAppendsActiveAnchorAtTailAfterPreviousCompletedScene() {
+        val prevRock = RemotePlaybackEvent(
+            trackId = "37729706",
+            yandexTrackId = 37729706L,
+            artist = "Anavae",
+            title = "Stay",
+            endReason = "NATURAL_END",
+            actualListenedMs = 222_000L,
+            durationMs = 255_000L,
+            phase = "LOCKED",
+            tsAgoSec = 300L,
+        )
+        val skipEv = RemotePlaybackEvent(
+            trackId = "159946633",
+            yandexTrackId = 159946633L,
+            artist = "Ally Nicholas",
+            title = "Fall Into",
+            endReason = "USER_SKIP",
+            actualListenedMs = 2_400L,
+            durationMs = 186_000L,
+            phase = "SHIFTING",
+            tsAgoSec = 180L,
+        )
+        val gregAnchor = track("33355197", "Gregorian", "So Sad", genre = "newage")
+        val lockedMood = OurWaveSessionSnapshot(
+            phase = WaveMoodPhase.LOCKED,
+            moodConfidence = 0.55f,
+            positiveAnchors = listOf(gregAnchor),
+        )
+
+        val synced = OurWaveRemoteBatchBuilder.syncActiveAnchorEvents(
+            exportedEvents = listOf(prevRock, skipEv),
+            sessionMood = lockedMood,
+        )
+        assertEquals(3, synced.size)
+        assertEquals("Gregorian", synced.last().artist)
+        assertEquals(33355197L, synced.last().yandexTrackId)
+        assertEquals(0L, synced.last().tsAgoSec)
+
+        // When primary anchor is already the latest positive event followed by skips, preserve skip trail.
+        val unchanged = OurWaveRemoteBatchBuilder.syncActiveAnchorEvents(
+            exportedEvents = listOf(synced.last(), skipEv),
+            sessionMood = lockedMood,
+        )
+        assertEquals(2, unchanged.size)
+        assertEquals("USER_SKIP", unchanged.last().endReason)
+    }
+
+    @Test
+    fun spaceConsecutiveSameArtistSeparatesBackToBackDuplicates() {
+        val items = listOf(
+            "sarah brightman" to "t1",
+            "sarah brightman" to "t2",
+            "enigma" to "t3",
+            "gregorian" to "t4",
+        )
+        val spaced = OurWaveRemoteBatchBuilder.spaceConsecutiveSameArtist(
+            items = items,
+            limit = 4,
+            primaryArtistKey = { it.first },
+        )
+        assertEquals(listOf("t1", "t3", "t2", "t4"), spaced.map { it.second })
+    }
+
+    @Test
+    fun shiftingRecoversSameSceneWithoutCoolingUnskippedAnchor() {
+        val mood = OurWaveSessionMood()
+        val gregorian = track("g1", "Gregorian", "Missing", genre = "newage")
+        val enigma = track("e1", "Enigma", "Return To Innocence", genre = "newage")
+        mood.onTrackOutcome(gregorian, listenedMs = 200_000L, durationMs = 210_000L, completed = true, familyId = 7)
+        repeat(5) { idx ->
+            mood.onTrackOutcome(track("n$idx", "Neighbor $idx", "Skip $idx"), listenedMs = 2_000L, durationMs = 200_000L, completed = false, familyId = 6)
+        }
+        assertEquals(WaveMoodPhase.SHIFTING, mood.phase)
+
+        val act = mood.onTrackOutcome(enigma, listenedMs = 200_000L, durationMs = 210_000L, completed = true, familyId = 7)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertTrue(act.shouldRebuildTail)
+        assertFalse("gregorian" in mood.snapshot().cooledArtists, "Same-scene recovery must not cool Gregorian")
+        assertTrue(mood.snapshot().positiveAnchors.any { it.id == "g1" })
     }
 }

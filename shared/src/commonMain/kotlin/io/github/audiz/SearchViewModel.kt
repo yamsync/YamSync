@@ -1351,6 +1351,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             },
             getAudioFeaturesByTaste = { trackLoudnessStore.featuresByTasteSnapshot() },
             userLibraryPoolCollector = userLibraryPoolCollector,
+            getLoopProtectionExcludedEntries = {
+                if (waveLoopProtectionEnabled) {
+                    recentPlaybackHistory.recentLoopExclusionEntries(waveLoopHistoryLimit)
+                } else {
+                    emptyList()
+                }
+            },
         )
     }
 

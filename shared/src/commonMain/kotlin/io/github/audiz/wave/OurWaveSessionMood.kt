@@ -712,10 +712,14 @@ internal class OurWaveSessionMood {
         val isExistingAnchorArtist = primaryArtist.isNotEmpty() && weightedAnchors.values.any {
             it.track.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) == primaryArtist
         }
+        val isSameSceneAnchor = isExistingAnchorArtist || weightedAnchors.values.any { anc ->
+            (isRelatedAnchor?.invoke(anc.track) == true) ||
+                (familyId > 0 && anc.familyId > 0 && familyId == anc.familyId)
+        }
         val pivotedFromShift = prevPhase == WaveMoodPhase.SHIFTING &&
             primaryArtist.isNotEmpty() &&
-            !isExistingAnchorArtist
-        val recoveredFromShift = prevPhase == WaveMoodPhase.SHIFTING && isExistingAnchorArtist
+            !isSameSceneAnchor
+        val recoveredFromShift = prevPhase == WaveMoodPhase.SHIFTING && isSameSceneAnchor
 
         val normTrackId = normalizeCanonicalTrackId(track.id)
         var replacedSkippedStartAnchor = false
@@ -755,7 +759,9 @@ internal class OurWaveSessionMood {
         val sceneId: Int
         if (pivotedFromShift) {
             if (dominantAnchorArtist.isNotEmpty()) {
-                cooledArtistWeights[dominantAnchorArtist] = maxOf(cooledArtistWeights[dominantAnchorArtist] ?: 0f, 1.0f)
+                val anchorWasSkipped = (activeAnchorSkipCounts[dominantAnchorArtist] ?: 0) > 0
+                val coolWeight = if (anchorWasSkipped) 1.0f else 0.55f
+                cooledArtistWeights[dominantAnchorArtist] = maxOf(cooledArtistWeights[dominantAnchorArtist] ?: 0f, coolWeight)
             }
             weightedAnchors.clear()
             sessionArtistScores.clear()

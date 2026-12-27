@@ -9,6 +9,7 @@ import io.github.audiz.likes.LikedTrackEntry
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.localTimezoneOffsetMs
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.player.PlaybackHistoryEntry
 import io.github.audiz.player.TrackPlayStatsView
 import io.github.audiz.util.AppLogger
 import io.github.audiz.wave.microai.ArtistCatalogGateway
@@ -44,6 +45,7 @@ internal class OurWaveRemoteBatchBuilder(
     private val getAiFilterMode: () -> AiFilterMode = { AiFilterMode.LABELS },
     private val getAllowedAiArtistIds: () -> List<Int> = { emptyList() },
     private val getAudioFeaturesByTaste: () -> Map<String, TrackAudioFeatures> = { emptyMap() },
+    private val getLoopProtectionExcludedEntries: () -> List<PlaybackHistoryEntry> = { emptyList() },
     private val nextBatchId: (Long) -> String,
     private val formatTraceTrack: (FullTrackInfo) -> String,
     private val filterBatchCandidates: (
@@ -116,6 +118,14 @@ internal class OurWaveRemoteBatchBuilder(
         val positiveAnchorArtistKeys = sessionMood.positiveAnchors
             .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart)?.takeIf { n -> n.isNotEmpty() } }
             .toHashSet()
+        val likedArtistKeys = HashSet<String>(likes.size * 2).apply {
+            for (entry in likes) {
+                for (rawArt in entry.artist.split(",")) {
+                    val norm = normalizeTrackTastePart(rawArt)
+                    if (norm.isNotEmpty()) add(norm)
+                }
+            }
+        }
         val dislikedSet = LinkedHashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS)
         val dislikedLower = HashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS * 2)
         fun addDislikedArtist(rawName: String, allowProtected: Boolean = false) {
@@ -127,36 +137,65 @@ internal class OurWaveRemoteBatchBuilder(
                 dislikedSet.add(trimmed)
             }
         }
+        // Reserve disliked_artists for explicit hides and severe zero-listen rejections so
+        // ordinary skips never suppress nearby scenes the user still wants.
         for (h in hiddenArtists) addDislikedArtist(h, allowProtected = true)
-        if (vectorMap != null) {
-            for (slot in clusters.dislikedSlots) {
-                if (slot in 0 until vectorMap.artistCount) {
-                    addDislikedArtist(vectorMap.displayName(slot))
-                }
+        val sortedArtistTasteNeg = aggTaste.artistTaste.entries
+            .asSequence()
+            .filter { it.key.isNotBlank() && it.value.negW >= 1.5f }
+            .sortedByDescending { it.value.negW }
+            .toList()
+        for ((normName, at) in sortedArtistTasteNeg) {
+            if (normName in likedArtistKeys) continue
+            if (at.negW >= 4.0f && at.posW <= 0.01f) {
+                val display = vectorMap?.findSlotByName(normName)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: normName
+                addDislikedArtist(display)
+            }
+        }
+        val dislikedList = dislikedSet.toList()
+
+        // Suppress session-skipped and chronically skipped exact artists via cooled_artists
+        // without penalizing neighboring artists in the active scene.
+        val sessionCooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 12 else 20
+        val totalCooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 48 else RecSysWaveClient.MAX_COOLED_ARTISTS
+        val cooledSet = LinkedHashSet<String>(totalCooledCap)
+        val cooledLower = HashSet<String>(totalCooledCap * 2)
+        fun addCooledArtist(rawName: String, cap: Int = totalCooledCap) {
+            if (cooledSet.size >= cap) return
+            val trimmed = rawName.trim()
+            val norm = normalizeTrackTastePart(trimmed)
+            if (norm.isEmpty() || norm in positiveAnchorArtistKeys) return
+            val display = vectorMap?.findSlotByName(norm)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: trimmed
+            val key = display.lowercase()
+            if (key !in dislikedLower && cooledLower.add(key)) {
+                cooledSet.add(display)
+            }
+        }
+        for (cooled in sessionMood.cooledArtists) {
+            addCooledArtist(cooled, cap = sessionCooledCap)
+        }
+        for ((normName, at) in sortedArtistTasteNeg) {
+            if (cooledSet.size >= totalCooledCap) break
+            if (normName in likedArtistKeys) continue
+            val strictZeroListenSkip = at.negW >= 1.5f && at.posW <= 0.01f
+            val persistentRejection = at.negW >= 2.75f && at.negW >= at.posW * 1.8f
+            if (strictZeroListenSkip || persistentRejection) {
+                addCooledArtist(normName)
             }
         }
         profile.artistWeights.entries
             .asSequence()
-            .filter { it.key.isNotBlank() && it.value <= -0.5f }
+            .filter { it.key.isNotBlank() && it.value <= -1.2f }
             .sortedBy { it.value }
             .forEach { (normName, _) ->
-                val display = vectorMap?.findSlotByName(normName)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: normName
-                addDislikedArtist(display)
-            }
-        val dislikedList = dislikedSet.toList()
-        // Keep temporary session skips out of disliked_artists so similar artists stay eligible.
-        val cooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 10 else 16
-        val cooledList = LinkedHashSet<String>(cooledCap).apply {
-            for (cooled in sessionMood.cooledArtists) {
-                if (size >= cooledCap) break
-                val norm = normalizeTrackTastePart(cooled)
-                if (norm.isEmpty() || norm in positiveAnchorArtistKeys) continue
-                val display = vectorMap?.findSlotByName(cooled)?.takeIf { it >= 0 }?.let { vectorMap.displayName(it) } ?: cooled
-                if (display.lowercase() !in dislikedLower) {
-                    add(display)
+                if (cooledSet.size >= totalCooledCap) return@forEach
+                if (normName in likedArtistKeys) return@forEach
+                val existingPos = aggTaste.artistTaste[normName]?.posW ?: 0f
+                if (existingPos <= 0.05f) {
+                    addCooledArtist(normName)
                 }
             }
-        }.toList()
+        val cooledList = cooledSet.toList()
         val recentArtists = recentPastTracks
             .takeLast(6)
             .mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
@@ -177,12 +216,26 @@ internal class OurWaveRemoteBatchBuilder(
                 }
             }
 
-        val bloomB64 = if (mode == OurWaveMode.DISCOVER) {
-            val bloom = ExcludeBloomEncoder()
-            for (entry in likes.take(1_500)) {
-                bloom.insertSong(entry.artist.substringBefore(","), entry.title)
-                for (sid in entry.sourceIds.values) {
-                    bloom.insertTrackId(sid)
+        val loopExcludedEntries = getLoopProtectionExcludedEntries()
+        val bloomB64 = if (mode == OurWaveMode.DISCOVER || loopExcludedEntries.isNotEmpty()) {
+            val bloomBytes = if (mode == OurWaveMode.DISCOVER) {
+                ExcludeBloomEncoder.BYTES_64K
+            } else {
+                ExcludeBloomEncoder.BYTES_32K
+            }
+            val bloom = ExcludeBloomEncoder(byteSize = bloomBytes)
+            if (mode == OurWaveMode.DISCOVER) {
+                for (entry in likes.take(1_500)) {
+                    bloom.insertSong(entry.artist.substringBefore(","), entry.title)
+                    for (sid in entry.sourceIds.values) {
+                        bloom.insertTrackId(sid)
+                    }
+                }
+            }
+            for (entry in loopExcludedEntries) {
+                bloom.insertTrackId(normalizeCanonicalTrackId(entry.trackId))
+                if (entry.artist.isNotBlank() && entry.title.isNotBlank()) {
+                    bloom.insertSong(entry.artist.substringBefore(","), entry.title)
                 }
             }
             for (past in recentPastTracks.takeLast(300)) {
@@ -214,43 +267,10 @@ internal class OurWaveRemoteBatchBuilder(
         }
 
         val exportedEvents = coordinator.exportSessionEvents(now)
-        val hasPositiveAnchorEvent = exportedEvents.any { ev ->
-            val evArtist = ev.artist?.let(::normalizeTrackTastePart).orEmpty()
-            evArtist in positiveAnchorArtistKeys &&
-                !ev.disliked &&
-                !ev.notInMood &&
-                (ev.manualPick || ev.endReason == "NATURAL_END" || ev.liked)
-        }
-        val effectiveEvents = if (
-            sessionMood.phase == WaveMoodPhase.EXPLORING ||
-            sessionMood.positiveAnchors.isEmpty() ||
-            hasPositiveAnchorEvent
-        ) {
-            exportedEvents
-        } else {
-            // Ensure active pre-seeded or restored scene anchors stay present ahead of skips in session events.
-            val syntheticAnchors = sessionMood.positiveAnchors.take(2).mapIndexed { idx, anc ->
-                val primaryArt = anc.artists.firstOrNull()
-                RemotePlaybackEvent(
-                    trackId = normalizeCanonicalTrackId(anc.id).takeIf { it.isNotBlank() && !it.startsWith("scene:") },
-                    yandexTrackId = RemoteWaveCoordinator.parseYandexTrackId(anc.id)
-                        ?: anc.realId?.let(RemoteWaveCoordinator::parseYandexTrackId),
-                    ytVideoId = extractYouTubeVideoId(anc.id)
-                        ?: anc.realId?.let(::extractYouTubeVideoId),
-                    artist = primaryArt?.name?.trim()?.takeIf { it.isNotEmpty() },
-                    yandexArtistId = primaryArt?.id?.takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt(),
-                    title = anc.title.trim().takeIf { it.isNotEmpty() && !anc.id.startsWith("scene:") },
-                    endReason = "NATURAL_END",
-                    isForeground = true,
-                    actualListenedMs = anc.durationMs.takeIf { it > 0L } ?: 210_000L,
-                    durationMs = anc.durationMs.takeIf { it > 0L } ?: 210_000L,
-                    manualPick = true,
-                    phase = sessionMood.phase.name,
-                    tsAgoSec = ((exportedEvents.firstOrNull()?.tsAgoSec ?: 0L) + (idx + 1) * 30L),
-                )
-            }
-            (syntheticAnchors + exportedEvents).takeLast(RecSysWaveClient.MAX_EVENTS)
-        }
+        val effectiveEvents = syncActiveAnchorEvents(
+            exportedEvents = exportedEvents,
+            sessionMood = sessionMood,
+        )
 
         val batchId = nextBatchId(now)
         val aiFilterMode = getAiFilterMode()
@@ -425,10 +445,17 @@ internal class OurWaveRemoteBatchBuilder(
                     reasonCode = dto?.reasonCode?.takeIf { it.isNotBlank() },
                     itemVerifyToken = dto?.itemVerifyToken,
                 )
-            }.sortedByDescending { it.clientScore }.take(batchSize)
+            }.sortedByDescending { it.clientScore }
+            val spaced = spaceConsecutiveSameArtist(
+                items = scored,
+                limit = batchSize,
+                primaryArtistKey = { item ->
+                    normalizeTrackTastePart(item.track.artists.firstOrNull()?.name.orEmpty())
+                },
+            )
 
-            orderedTracks = scored.map { it.track }
-            traceItems = scored.map { item ->
+            orderedTracks = spaced.map { it.track }
+            traceItems = spaced.map { item ->
                 WaveScoreTraceItem(
                     id = item.track.id,
                     artist = item.track.artists.joinToString(", ") { it.name },
@@ -636,5 +663,109 @@ internal class OurWaveRemoteBatchBuilder(
     companion object {
         private const val TAG = "OurWaveRemote"
         private const val REMOTE_ENRICH_HEADROOM = 8
+
+        internal fun syncActiveAnchorEvents(
+            exportedEvents: List<RemotePlaybackEvent>,
+            sessionMood: OurWaveSessionSnapshot,
+        ): List<RemotePlaybackEvent> {
+            if (sessionMood.phase == WaveMoodPhase.EXPLORING || sessionMood.positiveAnchors.isEmpty()) {
+                return exportedEvents
+            }
+            val primaryAnchor = sessionMood.positiveAnchors.first()
+
+            fun isPositiveEvent(ev: RemotePlaybackEvent): Boolean =
+                !ev.disliked && !ev.notInMood && (ev.manualPick || ev.endReason == "NATURAL_END" || ev.liked)
+
+            fun matchesAnchor(ev: RemotePlaybackEvent, anc: FullTrackInfo): Boolean {
+                val ancId = normalizeCanonicalTrackId(anc.id)
+                val ancArtist = anc.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart).orEmpty()
+                val evId = ev.trackId?.let(::normalizeCanonicalTrackId).orEmpty()
+                val evYm = ev.yandexTrackId?.takeIf { it > 0L }?.toString().orEmpty()
+                if (ancId.isNotEmpty() && !ancId.startsWith("scene:")) {
+                    if (evId == ancId || (evYm.isNotEmpty() && (ancId == evYm || ancId == "ym:$evYm"))) {
+                        return true
+                    }
+                    if (evId.isNotEmpty() || evYm.isNotEmpty()) return false
+                }
+                val evArtist = ev.artist?.let(::normalizeTrackTastePart).orEmpty()
+                return ancArtist.isNotEmpty() && evArtist == ancArtist
+            }
+
+            fun toSyntheticEvent(anc: FullTrackInfo, tsAgoSec: Long): RemotePlaybackEvent {
+                val primaryArt = anc.artists.firstOrNull()
+                return RemotePlaybackEvent(
+                    trackId = normalizeCanonicalTrackId(anc.id).takeIf { it.isNotBlank() && !it.startsWith("scene:") },
+                    yandexTrackId = RemoteWaveCoordinator.parseYandexTrackId(anc.id)
+                        ?: anc.realId?.let(RemoteWaveCoordinator::parseYandexTrackId),
+                    ytVideoId = extractYouTubeVideoId(anc.id)
+                        ?: anc.realId?.let(::extractYouTubeVideoId),
+                    artist = primaryArt?.name?.trim()?.takeIf { it.isNotEmpty() },
+                    yandexArtistId = primaryArt?.id?.takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt(),
+                    title = anc.title.trim().takeIf { it.isNotEmpty() && !anc.id.startsWith("scene:") },
+                    endReason = "NATURAL_END",
+                    isForeground = true,
+                    actualListenedMs = anc.durationMs.takeIf { it > 0L } ?: 210_000L,
+                    durationMs = anc.durationMs.takeIf { it > 0L } ?: 210_000L,
+                    manualPick = true,
+                    phase = sessionMood.phase.name,
+                    tsAgoSec = tsAgoSec,
+                )
+            }
+
+            if (sessionMood.phase == WaveMoodPhase.LOCKED) {
+                val primaryPresent = exportedEvents.any { ev ->
+                    isPositiveEvent(ev) && matchesAnchor(ev, primaryAnchor)
+                }
+                val lastPositive = exportedEvents.lastOrNull(::isPositiveEvent)
+                val lastMatchesActiveAnchor = lastPositive != null &&
+                    sessionMood.positiveAnchors.any { anc -> matchesAnchor(lastPositive, anc) }
+                if (primaryPresent && lastMatchesActiveAnchor) {
+                    return exportedEvents
+                }
+                // Append newly locked or mid-track anchor at the tail so the latest positive event
+                // matches the current active mood instead of an older completed track.
+                val synth = toSyntheticEvent(primaryAnchor, tsAgoSec = 0L)
+                return (exportedEvents + synth).takeLast(RecSysWaveClient.MAX_EVENTS)
+            }
+
+            val anchorKeys = sessionMood.positiveAnchors
+                .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart)?.takeIf { n -> n.isNotEmpty() } }
+                .toHashSet()
+            val hasAnyPositiveAnchor = exportedEvents.any { ev ->
+                isPositiveEvent(ev) && ev.artist?.let(::normalizeTrackTastePart).orEmpty() in anchorKeys
+            }
+            if (hasAnyPositiveAnchor) return exportedEvents
+            val oldestTs = exportedEvents.firstOrNull()?.tsAgoSec ?: 0L
+            val syntheticAnchors = sessionMood.positiveAnchors.take(2).mapIndexed { idx, anc ->
+                toSyntheticEvent(anc, tsAgoSec = oldestTs + (idx + 1) * 30L)
+            }
+            return (syntheticAnchors + exportedEvents).takeLast(RecSysWaveClient.MAX_EVENTS)
+        }
+
+        internal fun <T> spaceConsecutiveSameArtist(
+            items: List<T>,
+            limit: Int,
+            primaryArtistKey: (T) -> String,
+        ): List<T> {
+            if (items.size <= 2 || limit <= 1) return items.take(limit)
+            val remaining = items.toMutableList()
+            val result = ArrayList<T>(minOf(limit, items.size))
+            var prevArtist = ""
+            while (result.size < limit && remaining.isNotEmpty()) {
+                val pickIdx = if (prevArtist.isEmpty()) {
+                    0
+                } else {
+                    val altIdx = remaining.indexOfFirst { item ->
+                        val k = primaryArtistKey(item)
+                        k.isEmpty() || k != prevArtist
+                    }
+                    if (altIdx >= 0) altIdx else 0
+                }
+                val picked = remaining.removeAt(pickIdx)
+                result.add(picked)
+                prevArtist = primaryArtistKey(picked)
+            }
+            return result
+        }
     }
 }

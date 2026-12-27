@@ -637,6 +637,7 @@ internal class RecSysWaveClient(
             events = request.events.takeLast(MAX_EVENTS),
             tasteArtists = request.tasteArtists.take(MAX_TASTE_ARTISTS),
             dislikedArtists = request.dislikedArtists.take(MAX_DISLIKED_ARTISTS),
+            cooledArtists = request.cooledArtists.take(MAX_COOLED_ARTISTS),
             excludeTrackIds = request.excludeTrackIds.take(MAX_EXCLUDE_TRACK_IDS),
             unplayableTrackIds = request.unplayableTrackIds.take(MAX_UNPLAYABLE_TRACK_IDS),
             limit = request.limit.coerceIn(1, MAX_NEXT_LIMIT),
@@ -644,7 +645,10 @@ internal class RecSysWaveClient(
         var serialized = json.encodeToString(RemoteNextRequest.serializer(), trimmed)
         if (serialized.encodeToByteArray().size <= SAFE_NEXT_BODY_BYTES) return serialized
 
-        trimmed = trimmed.copy(excludeTrackIds = trimmed.excludeTrackIds.take(120))
+        trimmed = trimmed.copy(
+            excludeTrackIds = trimmed.excludeTrackIds.take(120),
+            cooledArtists = trimmed.cooledArtists.take(40),
+        )
         serialized = json.encodeToString(RemoteNextRequest.serializer(), trimmed)
         if (serialized.encodeToByteArray().size <= SAFE_NEXT_BODY_BYTES) return serialized
 
@@ -652,7 +656,7 @@ internal class RecSysWaveClient(
             excludeTrackIds = trimmed.excludeTrackIds.take(50),
             events = trimmed.events.takeLast(12),
             dislikedArtists = trimmed.dislikedArtists.take(40),
-            cooledArtists = trimmed.cooledArtists.take(12),
+            cooledArtists = trimmed.cooledArtists.take(16),
         )
         serialized = json.encodeToString(RemoteNextRequest.serializer(), trimmed)
         if (serialized.encodeToByteArray().size <= SAFE_NEXT_BODY_BYTES) return serialized
@@ -674,7 +678,7 @@ internal class RecSysWaveClient(
         const val MAX_EVENTS: Int = 30
         const val MAX_TASTE_ARTISTS: Int = 50
         const val MAX_DISLIKED_ARTISTS: Int = 100
-        const val MAX_COOLED_ARTISTS: Int = 30
+        const val MAX_COOLED_ARTISTS: Int = 80
         const val MAX_EXCLUDE_TRACK_IDS: Int = 300
         const val MAX_UNPLAYABLE_TRACK_IDS: Int = 30
         const val MAX_NEXT_LIMIT: Int = 25

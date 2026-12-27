@@ -20,6 +20,7 @@ import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.ThematicWavePreset
+import io.github.audiz.player.PlaybackHistoryEntry
 import io.github.audiz.player.RecentPlaybackHistory
 import io.github.audiz.player.TrackPlayStatEntry
 import io.github.audiz.player.TrackPlayStatsStore
@@ -112,6 +113,7 @@ class OurWaveEngine internal constructor(
     private val catalogGateway: ArtistCatalogGateway = RepositoryArtistCatalogGateway(repository),
     private val rankerExperimentMode: () -> WaveRankerExperimentMode = { WaveRankerExperimentMode.TEAM_DRAFT_INTERLEAVING },
     private val userLibraryPoolCollector: UserLibraryPoolCollector? = null,
+    private val getLoopProtectionExcludedEntries: () -> List<PlaybackHistoryEntry> = { emptyList() },
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
     private val effectiveLibraryCollector: UserLibraryPoolCollector by lazy {
@@ -143,6 +145,7 @@ class OurWaveEngine internal constructor(
         getAiFilterMode = getAiFilterMode,
         getAllowedAiArtistIds = getAllowedAiArtistIds,
         getAudioFeaturesByTaste = getAudioFeaturesByTaste,
+        getLoopProtectionExcludedEntries = getLoopProtectionExcludedEntries,
         nextBatchId = ::newBatchId,
         formatTraceTrack = ::formatTraceTrack,
         filterBatchCandidates = { candidates, exIds, exKeys, lk, lowQ, hol, enf, ym, yt ->

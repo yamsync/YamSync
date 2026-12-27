@@ -198,6 +198,14 @@ class RemoteWaveClientTest {
         assertNotNull(decoded)
         assertEquals(ExcludeBloomEncoder.BYTES_64K, decoded.size)
         assertTrue(decoded.any { it.toInt() != 0 })
+
+        val compactBloom = ExcludeBloomEncoder(byteSize = ExcludeBloomEncoder.BYTES_32K)
+        compactBloom.insertTrackId("33355230")
+        compactBloom.insertSong("Gregorian", "Missing")
+        val decodedCompact = RemoteBase64.decode(compactBloom.toBase64Url())
+        assertNotNull(decodedCompact)
+        assertEquals(ExcludeBloomEncoder.BYTES_32K, decodedCompact.size)
+        assertTrue(decodedCompact.any { it.toInt() != 0 })
     }
 
     @Test
