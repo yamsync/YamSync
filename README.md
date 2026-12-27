@@ -217,6 +217,7 @@
 
 - Команде **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** и проекту **[yt-dlp/ejs](https://github.com/yt-dlp/ejs)** — за открытые наработки по извлечению и подготовке аудиопотоков YouTube, благодаря которым YouTube Music работает в YamSync из коробки на всех платформах.
 - **alexeyfv** и проекту **[Slopless](https://github.com/alexeyfv/slopless)** — за открытый датасет ИИ-исполнителей и API детектора.
+- **[Hazzz895](https://github.com/Hazzz895)**, автору **[FckCensor](https://github.com/Hazzz895/FckCensor)** и **[FckCensorData](https://github.com/Hazzz895/FckCensorData)**, а также участникам сообщества (**[Diramix](https://github.com/Diramix)**, **[S4YN3X/F_ckCensor](https://github.com/S4YN3X/F_ckCensor)** и **[fcensor-data](https://github.com/fcensor-data/FkCensorData)**) — за идею, открытый формат списков `list_v2.json` и поддержку баз для опционального дополнения FckCensor.
 
 ---
 
