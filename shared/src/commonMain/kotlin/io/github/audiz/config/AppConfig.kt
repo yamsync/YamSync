@@ -65,6 +65,7 @@ object AppConfigKeys {
     const val PROXY_SETTINGS = "proxy_settings"
     const val YOUTUBE_ENABLED = "youtube_enabled"
     const val SOUNDCLOUD_ENABLED = "soundcloud_enabled"
+    const val TRACK_OVERRIDE_SETTINGS = "track_override_settings"
 
     fun eqBand(index: Int): String = "eq_band_$index"
 }

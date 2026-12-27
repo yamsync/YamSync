@@ -71,6 +71,7 @@ import io.github.audiz.ui.CollectionsShowcaseScreen
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.search.SearchSource
 import io.github.audiz.ui.LocalAiBlacklist
+import io.github.audiz.ui.LocalTrackOverrideCatalog
 import io.github.audiz.ui.LocalBackgroundPattern
 import io.github.audiz.ui.LocalCustomWallpaper
 import io.github.audiz.ui.appWallpaper
@@ -187,6 +188,7 @@ fun App() {
         LocalAiBlacklist provides searchViewModel.aiFilterCoordinator.aiBlacklist.takeIf {
             searchViewModel.aiFilterCoordinator.aiFilterMode != AiFilterMode.OFF
         },
+        LocalTrackOverrideCatalog provides searchViewModel.trackOverrideCoordinator.catalogForUi,
         LocalBackgroundPattern provides searchViewModel.wallpaperCoordinator.backgroundPattern,
         LocalCustomWallpaper provides customWallpaper,
         io.github.audiz.ui.LocalTrackTitleMarqueeMode provides searchViewModel.trackTitleMarqueeMode,

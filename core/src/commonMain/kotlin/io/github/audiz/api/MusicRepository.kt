@@ -1,5 +1,7 @@
 package io.github.audiz.api
 
+import io.github.audiz.external.censor.TrackOverrideProvider
+import io.github.audiz.external.censor.applyTrackOverride
 import io.github.audiz.external.isYouTubeArtistId
 import io.github.audiz.external.isYouTubeBrowseId
 import io.github.audiz.external.soundcloud.SoundCloudClient
@@ -32,6 +34,9 @@ class MusicRepository(
         lyricsClient.translateText(text, targetLang = "ru")
     },
 ) {
+    @kotlin.concurrent.Volatile
+    private var trackOverrideProvider: TrackOverrideProvider? = null
+
     fun updateProxy(settings: ProxySettings) {
         externalHttpClientHolder.updateProxy(settings)
         context.updateProxy(settings)
@@ -41,6 +46,14 @@ class MusicRepository(
     fun updateExternalSources(youtubeEnabled: Boolean, soundCloudEnabled: Boolean) {
         mediaStreamClient.updateExternalSources(youtubeEnabled, soundCloudEnabled)
     }
+
+    fun updateTrackOverrideProvider(provider: TrackOverrideProvider?) {
+        trackOverrideProvider = provider
+        mediaStreamClient.updateTrackOverrideProvider(provider)
+    }
+
+    fun hasTrackOverride(trackId: String): Boolean =
+        mediaStreamClient.hasTrackOverride(trackId)
 
     fun isImageUrlAllowed(url: String): Boolean =
         mediaStreamClient.isImageUrlAllowed(url)
@@ -100,10 +113,10 @@ class MusicRepository(
         playlistsClient.undislikeTrack(trackIdWithAlbum)
 
     suspend fun searchInstant(query: String): SearchResults =
-        searchClient.searchInstant(query)
+        searchClient.searchInstant(query).applyOverrides()
 
     suspend fun searchSuggestions(query: String): SearchResults =
-        searchClient.searchInstant(query, pageSize = 6, types = "artist,track")
+        searchClient.searchInstant(query, pageSize = 6, types = "artist,track").applyOverrides()
 
     suspend fun getTrackIds(artistId: String): YandexArtistTrackIdsResponse =
         searchClient.getTrackIds(artistId)
@@ -142,7 +155,10 @@ class MusicRepository(
     }
 
     suspend fun getTracksDetails(trackIds: List<String>): YandexTracksDetailsResponse =
-        searchClient.getTracksDetails(trackIds)
+        searchClient.getTracksDetails(trackIds).let { response ->
+            val provider = activeOverrideProvider() ?: return@let response
+            response.copy(result = response.result.map { it.applyTrackOverride(provider) })
+        }
 
     suspend fun getLikesPlaylistUuid(): String =
         playlistsClient.getLikesPlaylistUuid()
@@ -151,17 +167,17 @@ class MusicRepository(
         if (isYouTubeBrowseId(uuid)) {
             youTubeMusicClient.getBrowseTracks(uuid)
         } else {
-            playlistsClient.getPlaylistWithTracksByUuid(uuid)
+            playlistsClient.getPlaylistWithTracksByUuid(uuid).applyOverrides()
         }
 
     suspend fun getPlaylistTrackIdsByUuid(uuid: String): List<String> =
         playlistsClient.getPlaylistTrackIdsByUuid(uuid)
 
     suspend fun getPlaylistWithTracksByUidKind(uid: Long, kind: Long): Pair<List<String>, List<FullTrackInfo>> =
-        playlistsClient.getPlaylistWithTracksByUidKind(uid, kind)
+        playlistsClient.getPlaylistWithTracksByUidKind(uid, kind).applyOverrides()
 
     suspend fun getAlbumWithTracks(albumId: Long): Pair<List<String>, List<FullTrackInfo>> =
-        playlistsClient.getAlbumWithTracks(albumId)
+        playlistsClient.getAlbumWithTracks(albumId).applyOverrides()
 
     suspend fun getPlaylistTrackIds(uid: Long, kind: Long): List<String> =
         playlistsClient.getPlaylistTrackIds(uid, kind)
@@ -170,7 +186,10 @@ class MusicRepository(
         playlistsClient.getPersonalPlaylists()
 
     suspend fun getEditorialShowcase(): EditorialShowcaseData =
-        playlistsClient.getEditorialShowcase()
+        playlistsClient.getEditorialShowcase().let { showcase ->
+            val provider = activeOverrideProvider() ?: return@let showcase
+            showcase.copy(charts = showcase.charts.map { it.applyOverrides(provider) })
+        }
 
     suspend fun probeYouTubeReachable(timeoutMs: Long = 3_000L): Boolean =
         youTubeMusicClient.probeReachable(timeoutMs)
@@ -186,7 +205,10 @@ class MusicRepository(
         youTubeMusicClient.getArtistReleases(artistBrowseId, artistName, minYear)
 
     suspend fun getChart(chartId: String = "russia"): ChartCollection? =
-        playlistsClient.getChart(chartId)
+        playlistsClient.getChart(chartId)?.let { chart ->
+            val provider = activeOverrideProvider() ?: return@let chart
+            chart.applyOverrides(provider)
+        }
 
     suspend fun getUserPlaylists(): List<PlaylistInfo> =
         playlistsClient.getUserPlaylists()
@@ -262,23 +284,23 @@ class MusicRepository(
         waveClient.cloneRotorSessionRaw(waveSessionId)
 
     fun parseRotorResponse(jsonStr: String): RotorSessionResponse =
-        waveClient.parseRotorResponse(jsonStr)
+        waveClient.parseRotorResponse(jsonStr).applyOverrides()
 
     suspend fun cloneRotorSession(waveSessionId: String): RotorSessionResponse =
-        waveClient.cloneRotorSession(waveSessionId)
+        waveClient.cloneRotorSession(waveSessionId).applyOverrides()
 
     suspend fun createRotorSessionRaw(seeds: List<String>): String =
         waveClient.createRotorSessionRaw(seeds)
 
     suspend fun createRotorSession(seeds: List<String>): RotorSessionResponse =
-        waveClient.createRotorSession(seeds)
+        waveClient.createRotorSession(seeds).applyOverrides()
 
     suspend fun getRotorNextTracks(
         radioSessionId: String,
         feedbacks: List<RotorFeedbackItem>,
         remainingQueue: List<String> = emptyList()
     ): RotorSessionResponse =
-        waveClient.getRotorNextTracks(radioSessionId, feedbacks, remainingQueue)
+        waveClient.getRotorNextTracks(radioSessionId, feedbacks, remainingQueue).applyOverrides()
 
     suspend fun getRotorNextTracks(
         radioSessionId: String,
@@ -295,7 +317,7 @@ class MusicRepository(
             playedSeconds = playedSeconds,
             remainingQueue = remainingQueue,
             eventType = eventType
-        )
+        ).applyOverrides()
 
     suspend fun getRotorNextTracksRaw(
         radioSessionId: String,
@@ -397,4 +419,31 @@ class MusicRepository(
         playlists = playlists,
         allowTranslation = allowTranslation,
     )
+
+    private fun activeOverrideProvider(): TrackOverrideProvider? =
+        trackOverrideProvider?.takeIf { it.isEnabled }
+
+    private fun SearchResults.applyOverrides(): SearchResults {
+        val provider = activeOverrideProvider() ?: return this
+        return copy(items = items.map { item ->
+            val track = item.track
+            if (track == null) item else item.copy(track = track.applyTrackOverride(provider))
+        })
+    }
+
+    private fun Pair<List<String>, List<FullTrackInfo>>.applyOverrides(): Pair<List<String>, List<FullTrackInfo>> {
+        val provider = activeOverrideProvider() ?: return this
+        return first to second.map { it.applyTrackOverride(provider) }
+    }
+
+    private fun ChartCollection.applyOverrides(provider: TrackOverrideProvider): ChartCollection =
+        copy(tracks = tracks.map { entry -> entry.copy(track = entry.track.applyTrackOverride(provider)) })
+
+    private fun RotorSessionResponse.applyOverrides(): RotorSessionResponse {
+        val provider = activeOverrideProvider() ?: return this
+        return copy(sequence = sequence.map { item ->
+            val track = item.track
+            if (track == null) item else item.copy(track = track.applyTrackOverride(provider))
+        })
+    }
 }

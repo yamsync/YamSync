@@ -183,6 +183,7 @@ internal fun FullPlayerTrackInfo(
                     overflow = TextOverflow.Ellipsis
                 )
                 AiTrackBadge(state.trackId, state.trackArtists)
+                TrackOverrideBadge(state.trackId)
             }
         } else {
             FlowRow(
@@ -216,11 +217,13 @@ internal fun FullPlayerTrackInfo(
                         }
                     }
                 }
-                Box(
+                Row(
                     modifier = Modifier.padding(start = 6.dp).align(Alignment.CenterVertically),
-                    contentAlignment = Alignment.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     AiTrackBadge(state.trackId, state.trackArtists)
+                    TrackOverrideBadge(state.trackId)
                 }
             }
         }

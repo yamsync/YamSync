@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,6 +35,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import io.github.audiz.addons.AiFilterMode
+import io.github.audiz.addons.TrackOverrideUiState
 import io.github.audiz.api.PlusStatus
 import io.github.audiz.network.ProxyScope
 import io.github.audiz.network.ProxySettings
@@ -69,6 +71,7 @@ data class SettingsState(
     val plusStatus: PlusStatus? = null,
     val aiFilterMode: AiFilterMode = AiFilterMode.LABELS,
     val aiBlacklistVersion: Int? = null,
+    val trackOverrideState: TrackOverrideUiState = TrackOverrideUiState(),
     val waveLoopProtectionEnabled: Boolean = false,
     val waveLoopHistoryLimit: Int = RecentPlaybackHistory.DEFAULT_LOOP_PROTECTION_TRACKS,
     val backgroundPattern: BackgroundPattern = BackgroundPattern.Plain,
@@ -127,6 +130,10 @@ data class SettingsActions(
     val onRefreshPlusSubscription: () -> Unit = {},
     val onProjectOpened: () -> Unit = {},
     val onSaveAiFilterMode: (AiFilterMode) -> Unit = {},
+    val onToggleTrackOverride: (Boolean) -> Unit = {},
+    val onToggleTrackOverridePreset: (presetId: String, selected: Boolean) -> Unit = { _, _ -> },
+    val onSaveTrackOverrideCustomUrls: (String) -> Unit = {},
+    val onRefreshTrackOverride: () -> Unit = {},
     val onToggleWaveLoopProtection: (Boolean) -> Unit = {},
     val onSaveWaveLoopHistoryLimit: (Int) -> Unit = {},
     val onSaveBackgroundPattern: (BackgroundPattern) -> Unit = {},
@@ -289,10 +296,12 @@ fun SettingsDialog(
 }
 
 private enum class SettingsAddon(val title: String, val icon: ImageVector, val block: SettingsBlock) {
-    AiFilter("Фильтр ИИ-музыки", Icons.Filled.GraphicEq, SettingsBlock.AiFilter);
+    AiFilter("Фильтр ИИ-музыки", Icons.Filled.GraphicEq, SettingsBlock.AiFilter),
+    TrackOverride("FckCensor", Icons.Filled.SwapHoriz, SettingsBlock.TrackOverride);
 
     fun summary(state: SettingsState): String = when (this) {
         AiFilter -> state.aiFilterMode.title
+        TrackOverride -> formatTrackOverrideStatus(state.trackOverrideState)
     }
 }
 
@@ -376,7 +385,12 @@ private enum class SettingsSection(
         Statistics -> state.tasteStatistics?.let { s ->
             "Граф: ${s.graphArtistCount} артистов · дослушиваний: ${s.totalCompletedPlays}"
         } ?: "Граф вкуса, топ артистов и экспорт"
-        Addons -> "Фильтр ИИ-музыки · ${state.aiFilterMode.title}"
+        Addons -> buildList {
+            add("ИИ-фильтр: ${state.aiFilterMode.title}")
+            if (state.trackOverrideState.settings.enabled) {
+                add("FckCensor: ${formatTrackOverrideStatus(state.trackOverrideState)}")
+            }
+        }.joinToString(" · ")
         Support -> "GitHub и донаты"
         Account, Diagnostics -> null
     }

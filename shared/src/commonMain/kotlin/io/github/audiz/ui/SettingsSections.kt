@@ -72,6 +72,7 @@ internal enum class SettingsBlock {
     HomeSections,
     Proxy,
     AiFilter,
+    TrackOverride,
     TasteStatistics;
 
     @Composable
@@ -103,6 +104,7 @@ internal enum class SettingsBlock {
             Support -> SupportSettings(actions)
             Logs -> LogsSettings(state, actions)
             AiFilter -> AiFilterSettings(state, actions)
+            TrackOverride -> TrackOverrideSettings(state, actions)
             HomeBackgrounds -> HomeBackgroundsSettings(state, actions)
             HomeSections -> HomeSectionsSettings(state, actions)
             Proxy -> ProxyNetworkSettings(state, actions)

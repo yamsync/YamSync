@@ -2,6 +2,8 @@ package io.github.audiz.api
 
 import io.github.audiz.core.CoreLogger
 import io.github.audiz.core.parseTrackDownloadInfo
+import io.github.audiz.external.censor.TrackOverrideProvider
+import io.github.audiz.external.censor.detectAudioContainerFromHeader
 import io.github.audiz.external.extractSoundCloudTrackId
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.isExternalMediaUrl
@@ -39,10 +41,26 @@ class MediaStreamClient(
     @kotlin.concurrent.Volatile
     private var soundCloudMediaEnabled: Boolean = true
 
+    @kotlin.concurrent.Volatile
+    private var trackOverrideProvider: TrackOverrideProvider? = null
+
     fun updateExternalSources(youtubeEnabled: Boolean, soundCloudEnabled: Boolean) {
         youtubeMediaEnabled = youtubeEnabled
         soundCloudMediaEnabled = soundCloudEnabled
     }
+
+    fun updateTrackOverrideProvider(provider: TrackOverrideProvider?) {
+        trackOverrideProvider = provider
+    }
+
+    fun hasTrackOverride(trackId: String): Boolean =
+        trackOverrideProvider?.takeIf { it.isEnabled }?.resolveAudioUrl(trackId) != null
+
+    private fun resolveOverrideAudioUrl(trackId: String): String? =
+        trackOverrideProvider?.takeIf { it.isEnabled }?.resolveAudioUrl(trackId)
+
+    private fun isOverrideAudioUrl(url: String): Boolean =
+        trackOverrideProvider?.let { it.isEnabled && it.isKnownOverrideUrl(url) } == true
 
     fun isImageUrlAllowed(url: String): Boolean {
         val trimmed = url.trim()
@@ -60,13 +78,19 @@ class MediaStreamClient(
     suspend fun downloadTrackAudio(
         trackId: String,
         quality: String = "1",
-        customTimestamp: String? = null
+        customTimestamp: String? = null,
+        bypassOverride: Boolean = false,
     ): DownloadedTrackAudio {
         extractYouTubeVideoId(trackId)?.let { videoId ->
             return youTubeClient.downloadTrackAudio(videoId)
         }
         extractSoundCloudTrackId(trackId)?.let { scId ->
             return soundCloudClient.downloadTrackAudio(scId)
+        }
+        if (!bypassOverride) {
+            resolveOverrideAudioUrl(trackId)?.let { overrideUrl ->
+                downloadOverrideTrackAudio(overrideUrl)?.let { return it }
+            }
         }
         val timestamp = customTimestamp ?: (io.ktor.util.date.getTimeMillis() / 1000).toString()
 
@@ -153,6 +177,9 @@ class MediaStreamClient(
         extractSoundCloudTrackId(trackId)?.let { scId ->
             return soundCloudClient.getTrackStreamMeta(scId)
         }
+        resolveOverrideAudioUrl(trackId)?.let { overrideUrl ->
+            fetchOverrideTrackStreamMeta(overrideUrl)?.let { return it }
+        }
         val timestamp = customTimestamp ?: (io.ktor.util.date.getTimeMillis() / 1000).toString()
         var fileInfoUrl = context.trackSigner.signTrackUrl(trackId, quality, timestamp)
             ?: throw Exception("Не удалось получить ссылку на поток")
@@ -227,7 +254,8 @@ class MediaStreamClient(
         if (directUrl.startsWith(YouTubeMusicClient.HLS_URL_PREFIX)) {
             return youTubeClient.readHlsRange(directUrl, startByte, endByte)
         }
-        val external = isExternalMediaUrl(directUrl)
+        val isOverride = isOverrideAudioUrl(directUrl)
+        val external = isExternalMediaUrl(directUrl) || isOverride
         val isGoogleVideo = "googlevideo.com" in directUrl.lowercase()
         var currentBaseUrl = if (isGoogleVideo) youTubeClient.resolveCurrentUrl(directUrl) else directUrl
         if (currentBaseUrl.startsWith(YouTubeMusicClient.HLS_URL_PREFIX)) {
@@ -340,9 +368,31 @@ class MediaStreamClient(
         val limitedIds = trackIds.filter { it.isNotBlank() }.take(10)
         if (limitedIds.isEmpty()) return emptyMap()
 
+        val resultMap = mutableMapOf<String, BatchTrackDownloadInfo>()
+        val remainingIds = mutableListOf<String>()
+        for (id in limitedIds) {
+            val overrideUrl = resolveOverrideAudioUrl(id)
+            if (overrideUrl != null) {
+                val baseId = id.substringBefore(':')
+                val info = BatchTrackDownloadInfo(
+                    trackId = baseId,
+                    codec = "mp3",
+                    bitrate = null,
+                    key = "",
+                    url = overrideUrl,
+                    realId = baseId,
+                )
+                resultMap[id] = info
+                resultMap[baseId] = info
+            } else {
+                remainingIds.add(id)
+            }
+        }
+        if (remainingIds.isEmpty()) return resultMap
+
         val timestamp = customTimestamp ?: (io.ktor.util.date.getTimeMillis() / 1000).toString()
-        val param = limitedIds.joinToString(",")
-        var batchUrl = context.trackSigner.signBatchUrl(param, quality, timestamp) ?: return emptyMap()
+        val param = remainingIds.joinToString(",")
+        var batchUrl = context.trackSigner.signBatchUrl(param, quality, timestamp) ?: return resultMap
 
         if (batchUrl.contains("sign=")) {
             val urlParts = batchUrl.split("sign=")
@@ -361,12 +411,11 @@ class MediaStreamClient(
 
             if (response.status.value !in 200..299) {
                 CoreLogger.e("MediaStreamClient", "Ошибка get-file-info/batch: ${response.status}")
-                return emptyMap()
+                return resultMap
             }
 
             val rawJson = response.bodyAsText()
             val batchResponse = context.json.decodeFromString<BatchDownloadResponse>(rawJson)
-            val resultMap = mutableMapOf<String, BatchTrackDownloadInfo>()
             for (item in batchResponse.downloadInfos) {
                 resultMap[item.trackId] = item
                 if (!item.realId.isNullOrBlank()) {
@@ -377,13 +426,81 @@ class MediaStreamClient(
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
             CoreLogger.e("MediaStreamClient", "Исключение при пакетном запросе ссылок: ${e.message}")
-            emptyMap()
+            resultMap
         }
     }
 
     suspend fun downloadTrackAudioFromInfo(info: BatchTrackDownloadInfo): DownloadedTrackAudio {
+        if (info.key.isBlank()) {
+            downloadOverrideTrackAudio(info.url)?.let { return it }
+            return downloadTrackAudio(info.trackId, bypassOverride = true)
+        }
         val streamBytes: ByteArray = client.get(info.url).bodyAsBytes()
         val processedAudio = decryptAesCtr(streamBytes, io.ktor.util.hex(info.key), ByteArray(16))
         return DownloadedTrackAudio(processedAudio, info.codec, info.bitrate)
+    }
+
+    private suspend fun fetchOverrideTrackStreamMeta(overrideUrl: String): TrackStreamMeta? {
+        return try {
+            val response = getExternalClient().get(overrideUrl) {
+                header("Range", "bytes=0-31")
+                timeout {
+                    requestTimeoutMillis = 12_000
+                    connectTimeoutMillis = 8_000
+                    socketTimeoutMillis = 12_000
+                }
+            }
+            if (!response.status.isSuccess()) {
+                CoreLogger.w("MediaStreamClient", "Внешняя замена недоступна (HTTP ${response.status.value}), возврат к штатному потоку")
+                return null
+            }
+            val totalSizeBytes = when (response.status) {
+                HttpStatusCode.PartialContent -> response.headers["Content-Range"]
+                    ?.substringAfterLast('/', missingDelimiterValue = "")?.trim()?.toLongOrNull()
+                HttpStatusCode.OK -> response.headers["Content-Length"]?.toLongOrNull()
+                else -> null
+            }
+            val headBytes = response.bodyAsBytes()
+            val resolvedSize = totalSizeBytes ?: headBytes.size.toLong()
+            if (resolvedSize <= 0L) return null
+            val detected = detectAudioContainerFromHeader(headBytes)
+            TrackStreamMeta(
+                directUrl = overrideUrl,
+                aesKey = ByteArray(0),
+                codec = detected.codec,
+                bitrate = null,
+                totalSizeBytes = resolvedSize,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreLogger.w("MediaStreamClient", "Ошибка внешней замены (${e.message}), возврат к штатному потоку")
+            null
+        }
+    }
+
+    private suspend fun downloadOverrideTrackAudio(overrideUrl: String): DownloadedTrackAudio? {
+        return try {
+            val response = getExternalClient().get(overrideUrl) {
+                timeout {
+                    requestTimeoutMillis = 60_000
+                    connectTimeoutMillis = 10_000
+                    socketTimeoutMillis = 30_000
+                }
+            }
+            if (!response.status.isSuccess()) {
+                CoreLogger.w("MediaStreamClient", "Внешняя замена недоступна при скачивании (HTTP ${response.status.value})")
+                return null
+            }
+            val bytes = response.bodyAsBytes()
+            if (bytes.isEmpty()) return null
+            val detected = detectAudioContainerFromHeader(bytes)
+            DownloadedTrackAudio(bytes, detected.codec, bitrate = null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreLogger.w("MediaStreamClient", "Ошибка скачивания внешней замены (${e.message}), возврат к штатному потоку")
+            null
+        }
     }
 }

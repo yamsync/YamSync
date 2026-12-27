@@ -203,6 +203,7 @@ fun DesktopPlayerBar(
                         modifier = Modifier.weight(1f)
                     )
                     AiTrackBadge(state.trackId, state.trackArtists)
+                    TrackOverrideBadge(state.trackId)
                 }
 
                 PlayerSeekBar(

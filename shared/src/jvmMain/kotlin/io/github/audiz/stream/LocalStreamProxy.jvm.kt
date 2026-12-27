@@ -364,8 +364,11 @@ actual object LocalStreamProxy {
             when {
                 rawCodec.equals("flac", ignoreCase = true) -> "flac"
                 rawCodec.equals("mp3", ignoreCase = true) -> "mp3"
+                rawCodec.equals("ogg", ignoreCase = true) -> "ogg"
                 else -> "m4a"
             }
+        } else if (repository?.hasTrackOverride(cleanTrackId) == true) {
+            "mp3"
         } else {
             // По умолчанию m4a (AAC) — аппаратно поддерживается всеми ОС без вызова сторонних ffmpeg
             "m4a"
@@ -562,6 +565,7 @@ actual object LocalStreamProxy {
         val mimeType = when {
             rawCodec.equals("flac", ignoreCase = true) -> "audio/flac"
             rawCodec.equals("mp3", ignoreCase = true) -> "audio/mpeg"
+            rawCodec.equals("ogg", ignoreCase = true) -> "audio/ogg"
             else -> "audio/mp4"
         }
 
@@ -643,6 +647,7 @@ actual object LocalStreamProxy {
         val ext = when {
             rawCodec.equals("flac", ignoreCase = true) -> "flac"
             rawCodec.equals("mp3", ignoreCase = true) -> "mp3"
+            rawCodec.equals("ogg", ignoreCase = true) -> "ogg"
             else -> "m4a"
         }
 

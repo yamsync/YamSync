@@ -186,6 +186,7 @@ internal fun PlaylistTrackRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                         AiTrackBadge(track.id, track.artists)
+                        TrackOverrideBadge(track.id)
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

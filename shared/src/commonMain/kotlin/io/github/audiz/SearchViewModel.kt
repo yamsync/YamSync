@@ -734,6 +734,17 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         )
     }
 
+    val trackOverrideCoordinator: io.github.audiz.addons.TrackOverrideCoordinator by lazy {
+        io.github.audiz.addons.TrackOverrideCoordinator(
+            scope = viewModelScope,
+            getHttpClient = { repository.externalHttpClientHolder.client },
+            getStorageBasePath = { settingsManager.musicStoragePath },
+            onCatalogChanged = {
+                io.github.audiz.stream.LocalStreamProxy.invalidateAllSessions()
+            },
+        )
+    }
+
     private val recentPlaybackHistory = RecentPlaybackHistory(viewModelScope)
 
     private val waveLoopProtectionStore: io.github.audiz.wave.WaveLoopProtectionStore = io.github.audiz.wave.WaveLoopProtectionStore(
@@ -1735,6 +1746,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
         waveLoopProtectionStore.loadInitialConfig()
         aiFilterCoordinator.loadBundledBlacklist()
+        repository.updateTrackOverrideProvider(trackOverrideCoordinator)
+        trackOverrideCoordinator.initialize()
         tasteModelStore.preload()
         deadTrackIdsStore.preload()
         remoteWaveCoordinator.preloadPersonalPack()

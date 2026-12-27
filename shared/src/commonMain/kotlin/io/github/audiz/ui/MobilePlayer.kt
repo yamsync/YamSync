@@ -261,6 +261,7 @@ fun MobileMiniPlayerBar(
                                 enableCopy = false
                             )
                             AiTrackBadge(state.trackId, state.trackArtists)
+                            TrackOverrideBadge(state.trackId)
                         }
                         if (state.isWave) {
                             Row(
