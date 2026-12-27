@@ -44,9 +44,9 @@ jobs:
 
       - name: Install Conveyor CLI
         run: |
-          wget -q https://downloads.hydraulic.dev/conveyor/hydraulic-conveyor_latest_amd64.deb
+          wget -q https://downloads.hydraulic.dev/conveyor/hydraulic-conveyor_22.4_amd64.deb
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ./hydraulic-conveyor_latest_amd64.deb
+          sudo apt-get install -y -qq ./hydraulic-conveyor_22.4_amd64.deb
           conveyor --version
 
       - name: Build macOS packages with Conveyor
