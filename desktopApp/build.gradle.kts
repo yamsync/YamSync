@@ -28,15 +28,13 @@ dependencies {
 }
 
 tasks.register("prepareConveyorMacInputs") {
-    dependsOn(tasks.named("jar"))
+    dependsOn(tasks.named("proguardReleaseJars"))
     val outDir = layout.buildDirectory.dir("conveyor-inputs")
-    val appJar = tasks.named<Jar>("jar").flatMap { it.archiveFile }
-    val runtimeFiles = configurations.named("runtimeClasspath")
+    val proguardDir = layout.buildDirectory.dir("compose/tmp/main-release/proguard")
     val arm64Files = configurations.named("macosArm64Runtime")
     val x64Files = configurations.named("macosX64Runtime")
 
-    inputs.file(appJar)
-    inputs.files(runtimeFiles)
+    inputs.dir(proguardDir)
     inputs.files(arm64Files)
     inputs.files(x64Files)
     outputs.dir(outDir)
@@ -49,13 +47,12 @@ tasks.register("prepareConveyorMacInputs") {
         val x64Dir = base.resolve("mac-amd64").apply { mkdirs() }
 
         val platformNativeJar = Regex(
-            """^(skiko-awt-runtime-.*|javafx-(base|graphics|media)-.*-(linux|linux-aarch64|win|mac|mac-aarch64))\.jar$"""
+            """^(skiko-awt-runtime-.*|javafx-(base|graphics|media)-.*-(linux|linux-aarch64|win|mac|mac-aarch64)(-[0-9a-f]+)?)\.jar$"""
         )
 
-        appJar.get().asFile.copyTo(commonDir.resolve(appJar.get().asFile.name), overwrite = true)
-        runtimeFiles.get().files
-            .filter { it.isFile && it.extension == "jar" && !platformNativeJar.matches(it.name) }
-            .forEach { it.copyTo(commonDir.resolve(it.name), overwrite = true) }
+        proguardDir.get().asFile.listFiles()
+            ?.filter { it.isFile && it.extension == "jar" && !platformNativeJar.matches(it.name) }
+            ?.forEach { it.copyTo(commonDir.resolve(it.name), overwrite = true) }
 
         arm64Files.get().files
             .filter { it.isFile && platformNativeJar.matches(it.name) }
