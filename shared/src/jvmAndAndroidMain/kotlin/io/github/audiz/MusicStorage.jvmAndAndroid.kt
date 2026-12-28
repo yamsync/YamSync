@@ -684,11 +684,7 @@ actual fun deleteTrackFile(basePath: String, artist: String, trackTitle: String,
             val file = File(resolved)
             if (file.exists() && file.isFile) {
                 val parent = file.parentFile
-                val deleted = try {
-                    java.nio.file.Files.deleteIfExists(file.toPath())
-                } catch (e: Exception) {
-                    file.delete()
-                }
+                val deleted = deleteFileSafely(file)
                 if (deleted) {
                     println("MusicStorage: Удален локальный файл: ${file.absolutePath}")
                     if (basePath.isNotBlank()) {
@@ -702,11 +698,7 @@ actual fun deleteTrackFile(basePath: String, artist: String, trackTitle: String,
                 val relFile = File(basePath, cleanLocal)
                 if (relFile.exists() && relFile.isFile) {
                     val parent = relFile.parentFile
-                    val deleted = try {
-                        java.nio.file.Files.deleteIfExists(relFile.toPath())
-                    } catch (e: Exception) {
-                        relFile.delete()
-                    }
+                    val deleted = deleteFileSafely(relFile)
                     if (deleted) {
                         println("MusicStorage: Удален относительный файл: ${relFile.absolutePath}")
                         cleanUpEmptyDir(parent, basePath)
@@ -759,11 +751,7 @@ actual fun deleteTrackFile(basePath: String, artist: String, trackTitle: String,
                         for (name in candidateNames.distinct()) {
                             val fInArtist = File(artistDir, name)
                             if (fInArtist.exists() && fInArtist.isFile) {
-                                val deleted = try {
-                                    java.nio.file.Files.deleteIfExists(fInArtist.toPath())
-                                } catch (e: Exception) {
-                                    fInArtist.delete()
-                                }
+                                val deleted = deleteFileSafely(fInArtist)
                                 if (deleted) {
                                     println("MusicStorage: Удален файл: ${fInArtist.absolutePath}")
                                     wasDeleted = true
@@ -788,11 +776,7 @@ actual fun deleteTrackFile(basePath: String, artist: String, trackTitle: String,
                                         nameWithoutExt.equals("$cleanArtist - $cleanTitle", ignoreCase = true)
                                     ))
                                 if (matches) {
-                                    val deleted = try {
-                                        java.nio.file.Files.deleteIfExists(f.toPath())
-                                    } catch (e: Exception) {
-                                        f.delete()
-                                    }
+                                    val deleted = deleteFileSafely(f)
                                     if (deleted) {
                                         println("MusicStorage: Удален файл по сопоставлению: ${f.absolutePath}")
                                         wasDeleted = true
@@ -823,11 +807,7 @@ actual fun deleteTrackFile(basePath: String, artist: String, trackTitle: String,
                 for (name in candidateNames.distinct()) {
                     val fDirect = File(folder, name)
                     if (fDirect.exists() && fDirect.isFile) {
-                        val deleted = try {
-                            java.nio.file.Files.deleteIfExists(fDirect.toPath())
-                        } catch (e: Exception) {
-                            fDirect.delete()
-                        }
+                        val deleted = deleteFileSafely(fDirect)
                         if (deleted) {
                             println("MusicStorage: Удален файл: ${fDirect.absolutePath}")
                             wasDeleted = true
@@ -841,6 +821,15 @@ actual fun deleteTrackFile(basePath: String, artist: String, trackTitle: String,
         println("MusicStorage: Ошибка при удалении трека '$artist - $trackTitle': ${e.message}")
         return false
     }
+}
+
+private fun deleteFileSafely(file: File): Boolean = try {
+    java.nio.file.Files.deleteIfExists(file.toPath())
+} catch (_: LinkageError) {
+    // java.nio.file.Files недоступен на Android 7 (API 24–25)
+    file.delete()
+} catch (_: Exception) {
+    file.delete()
 }
 
 actual fun clearAllDownloadedMusic(basePath: String): Int {
