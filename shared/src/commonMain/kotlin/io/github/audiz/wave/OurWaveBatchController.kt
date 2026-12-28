@@ -195,8 +195,26 @@ internal class OurWaveBatchController(
                     feedbackCoordinator.recordBatchMoodFeedback(result)
                     if (batch.isNotEmpty()) {
                         applySourceState(result)
-                        val existing = host.waveTracks.mapTo(HashSet()) { it.id }
-                        host.waveTracks.addAll(batch.filter { it.id !in existing })
+                        val replaceWeakLockedTail = result.batchPhase == WaveMoodPhase.LOCKED &&
+                            feedbackCoordinator.sessionMood.phase == WaveMoodPhase.LOCKED &&
+                            feedbackCoordinator.sessionMood.consecutiveMoodSkips >= LOCKED_REPLENISH_REPLACE_SKIP_THRESHOLD
+                        if (replaceWeakLockedTail) {
+                            val keepCount = (host.waveCurrentIndex + 1).coerceIn(0, host.waveTracks.size)
+                            val keptAndPastIds = buildSet {
+                                host.waveTracks.take(keepCount).forEach { add(it.id) }
+                                host.wavePastTracks.forEach { add(it.id) }
+                            }
+                            val freshTail = batch.filter { it.id !in keptAndPastIds }
+                            if (freshTail.isNotEmpty()) {
+                                while (host.waveTracks.size > keepCount) {
+                                    host.waveTracks.removeAt(host.waveTracks.lastIndex)
+                                }
+                                host.waveTracks.addAll(freshTail)
+                            }
+                        } else {
+                            val existing = host.waveTracks.mapTo(HashSet()) { it.id }
+                            host.waveTracks.addAll(batch.filter { it.id !in existing })
+                        }
                         host.onQueueUpdated()
                         return@replaceReplenishmentJob
                     }
@@ -474,5 +492,6 @@ internal class OurWaveBatchController(
 
     companion object {
         private const val PROXY_RECOVERY_DEBOUNCE_MS = 12_000L
+        private const val LOCKED_REPLENISH_REPLACE_SKIP_THRESHOLD = 2
     }
 }

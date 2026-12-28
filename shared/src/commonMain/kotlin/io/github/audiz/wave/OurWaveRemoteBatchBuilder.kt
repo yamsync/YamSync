@@ -76,6 +76,7 @@ internal class OurWaveRemoteBatchBuilder(
         val track: FullTrackInfo,
         val clientScore: Float,
         val localScore: Float,
+        val familyId: Int,
         val isLiked: Boolean,
         val isActiveAnchor: Boolean,
         val hardRejected: Boolean,
@@ -117,7 +118,14 @@ internal class OurWaveRemoteBatchBuilder(
         val hiddenArtists = getHiddenArtists()
         val aggTaste = tasteModelStore?.snapshotAggregated() ?: MicroAiCrdt.aggregate(emptyMap())
         val clusters = resolveClusters(vectorMap, aggTaste, likes, hiddenArtists, now)
-        val tasteArtists = buildRemoteTasteArtists(profile, vectorMap, RecSysWaveClient.MAX_TASTE_ARTISTS)
+        val tasteArtists = buildRemoteTasteArtists(
+            profile = profile,
+            likes = likes,
+            aggTaste = aggTaste,
+            sessionMood = sessionMood,
+            vectorMap = vectorMap,
+            limit = RecSysWaveClient.MAX_TASTE_ARTISTS,
+        )
         val clusterAnchors = buildClusterAnchors(vectorMap, clusters)
         val suppression = buildSuppressionLists(
             hiddenArtists = hiddenArtists,
@@ -545,6 +553,7 @@ internal class OurWaveRemoteBatchBuilder(
             .toHashSet()
         val audioFeatures = getAudioFeaturesByTaste()
         val acousticTarget = OurWaveRanker.buildAcousticTarget(sessionMood, audioFeatures)
+        val isPersonalExploring = mode == OurWaveMode.PERSONAL && sessionMood.phase == WaveMoodPhase.EXPLORING
         val scored = filtered.mapIndexed { idx, track ->
             val rawArt = track.artists.firstOrNull()?.name.orEmpty()
             val normArt = normalizeTrackTastePart(rawArt)
@@ -554,6 +563,8 @@ internal class OurWaveRemoteBatchBuilder(
             val isLiked = keys.any { it in profile.likedKeys }
             val isSoft = keys.any { it in profile.softLikedKeys }
             val isActiveAnchorArtist = normArt.isNotEmpty() && normArt in activeAnchorArtistKeys
+            val candSlot = vectorMap.resolveTrackSlots(track.artists, rawArt)?.primarySlot ?: -1
+            val familyId = if (candSlot >= 0) vectorMap.familyId(candSlot) else 0
             val bd = MicroAiRanker.scoreCandidate(
                 track = track,
                 context = rankingCtx,
@@ -570,10 +581,19 @@ internal class OurWaveRemoteBatchBuilder(
             }
             val zRank = (meanRank - idx) / stdRank
             val negArtistPen = if (rawArtW <= -0.5f) -1.5f else 0f
+            val coreTasteBonus = if (isPersonalExploring &&
+                rawArtW >= EXPLORING_CORE_TASTE_WEIGHT &&
+                normArt !in sessionMood.cooledArtists
+            ) {
+                EXPLORING_CORE_TASTE_BONUS
+            } else {
+                0f
+            }
             val clientScore = REMOTE_RANK_WEIGHT * zRank +
                 LOCAL_SCORE_WEIGHT * bd.logit.coerceIn(-4f, 4f) +
                 (acousticOffset ?: 0f) +
-                negArtistPen
+                negArtistPen +
+                coreTasteBonus
             val hardRejected = !isLiked && !isActiveAnchorArtist &&
                 (bd.features[MicroAiWeightSpec.IDX_DISLIKE_SIM] >= HARD_REJECT_SIGNAL_THRESHOLD ||
                     bd.features[MicroAiWeightSpec.IDX_REPULSION_TWIN] >= HARD_REJECT_SIGNAL_THRESHOLD)
@@ -582,6 +602,7 @@ internal class OurWaveRemoteBatchBuilder(
                 track = track,
                 clientScore = clientScore,
                 localScore = bd.logit,
+                familyId = familyId,
                 isLiked = isLiked,
                 isActiveAnchor = isActiveAnchorArtist,
                 hardRejected = hardRejected,
@@ -609,6 +630,7 @@ internal class OurWaveRemoteBatchBuilder(
             primaryArtistKey = { item ->
                 normalizeTrackTastePart(item.track.artists.firstOrNull()?.name.orEmpty())
             },
+            familyIdOf = { it.familyId },
         )
         val orderedTracks = spaced.map { it.track }
         val traceItems = spaced.map { item ->
@@ -671,38 +693,75 @@ internal class OurWaveRemoteBatchBuilder(
 
     private fun round4(value: Float): Float = round(value * 10_000f) / 10_000f
 
-    private fun buildRemoteTasteArtists(
-        profile: OurWaveTasteProfile,
-        vectorMap: ArtistVectorMap?,
-        limit: Int,
-    ): List<RemoteTasteArtist> = profile.artistWeights.entries
-        .asSequence()
-        .filter { it.key.isNotBlank() && it.value > 0f }
-        .sortedByDescending { it.value }
-        .take(limit)
-        .map { (normName, w) ->
-            val slot = vectorMap?.findSlotByName(normName) ?: -1
-            val displayName = if (slot >= 0 && vectorMap != null) vectorMap.displayName(slot) else normName
-            val ymAid = if (slot >= 0 && vectorMap != null) {
-                vectorMap.ymArtistId(slot).takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
-            } else {
-                null
-            }
-            RemoteTasteArtist(
-                artist = displayName,
-                yandexArtistId = ymAid,
-                weight = w.coerceIn(0.1f, 10f),
-            )
-        }
-        .toList()
-
     companion object {
         private const val REMOTE_ENRICH_HEADROOM = 8
         internal const val REMOTE_RANK_WEIGHT = 0.65f
         internal const val LOCAL_SCORE_WEIGHT = 0.55f
         internal const val HARD_REJECT_SIGNAL_THRESHOLD = 0.85f
-        internal const val LOCKED_TAIL_MIN_SCORE = -1.2f
+        internal const val LOCKED_TAIL_MIN_SCORE = -0.45f
         internal const val MIN_LOCKED_REMOTE_BATCH = 6
+        internal const val EXPLORING_SESSION_COOLED_CAP = 28
+        internal const val EXPLORING_TOTAL_COOLED_CAP = 76
+        internal const val EXPLORING_DIVERSE_FAMILY_TOP_SLOTS = 4
+        internal const val EXPLORING_CORE_TASTE_WEIGHT = 2.0f
+        internal const val EXPLORING_CORE_TASTE_BONUS = 0.55f
+
+        internal fun isPersistentlyRejectedArtist(
+            negW: Float,
+            posW: Float,
+            isLikedArtist: Boolean,
+        ): Boolean {
+            val persistentRejection = negW >= 2.0f && negW > posW * 1.5f
+            if (isLikedArtist) return persistentRejection
+            val strictZeroListenSkip = negW >= 1.5f && posW <= 0.01f
+            return strictZeroListenSkip || persistentRejection
+        }
+
+        internal fun buildRemoteTasteArtists(
+            profile: OurWaveTasteProfile,
+            likes: List<LikedTrackEntry>,
+            aggTaste: AggregatedTasteModel,
+            sessionMood: OurWaveSessionSnapshot,
+            vectorMap: ArtistVectorMap?,
+            limit: Int,
+        ): List<RemoteTasteArtist> {
+            val positiveAnchorArtistKeys = sessionMood.positiveAnchors
+                .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart)?.takeIf { n -> n.isNotEmpty() } }
+                .toHashSet()
+            val likedArtistKeys = HashSet<String>(likes.size * 2).apply {
+                for (entry in likes) {
+                    for (rawArt in entry.artist.split(",")) {
+                        val norm = normalizeTrackTastePart(rawArt)
+                        if (norm.isNotEmpty()) add(norm)
+                    }
+                }
+            }
+            return profile.artistWeights.entries
+                .asSequence()
+                .filter { (normName, w) ->
+                    if (normName.isBlank() || w <= 0f) return@filter false
+                    if (normName in positiveAnchorArtistKeys) return@filter true
+                    val at = aggTaste.artistTaste[normName] ?: return@filter true
+                    !isPersistentlyRejectedArtist(at.negW, at.posW, isLikedArtist = normName in likedArtistKeys)
+                }
+                .sortedByDescending { it.value }
+                .take(limit)
+                .map { (normName, w) ->
+                    val slot = vectorMap?.findSlotByName(normName) ?: -1
+                    val displayName = if (slot >= 0 && vectorMap != null) vectorMap.displayName(slot) else normName
+                    val ymAid = if (slot >= 0 && vectorMap != null) {
+                        vectorMap.ymArtistId(slot).takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
+                    } else {
+                        null
+                    }
+                    RemoteTasteArtist(
+                        artist = displayName,
+                        yandexArtistId = ymAid,
+                        weight = w.coerceIn(0.1f, 10f),
+                    )
+                }
+                .toList()
+        }
 
         internal fun buildSuppressionLists(
             hiddenArtists: Set<String>,
@@ -755,8 +814,8 @@ internal class OurWaveRemoteBatchBuilder(
 
             // Suppress session-skipped and chronically skipped exact artists via cooled_artists
             // without penalizing neighboring artists in the active scene.
-            val sessionCooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 16 else 24
-            val totalCooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 48 else RecSysWaveClient.MAX_COOLED_ARTISTS
+            val sessionCooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) EXPLORING_SESSION_COOLED_CAP else 24
+            val totalCooledCap = if (sessionMood.phase == WaveMoodPhase.EXPLORING) EXPLORING_TOTAL_COOLED_CAP else RecSysWaveClient.MAX_COOLED_ARTISTS
             val cooledSet = LinkedHashSet<String>(totalCooledCap)
             val cooledLower = HashSet<String>(totalCooledCap * 2)
             fun addCooledArtist(rawName: String, cap: Int = totalCooledCap) {
@@ -784,11 +843,8 @@ internal class OurWaveRemoteBatchBuilder(
             }
             for ((normName, at) in sortedArtistTasteNeg) {
                 if (cooledSet.size >= totalCooledCap) break
-                if (normName in likedArtistKeys) continue
-                val strictZeroListenSkip = at.negW >= 1.5f && at.posW <= 0.01f
-                // Match local taste cluster dislike thresholds so rejected artists do not leak back from the server.
-                val persistentRejection = at.negW >= 2.0f && at.negW > at.posW * 1.5f
-                if (strictZeroListenSkip || persistentRejection) {
+                val isLiked = normName in likedArtistKeys
+                if (isPersistentlyRejectedArtist(at.negW, at.posW, isLikedArtist = isLiked)) {
                     addCooledArtist(normName)
                 }
             }
@@ -820,6 +876,7 @@ internal class OurWaveRemoteBatchBuilder(
             isHardRejected: (T) -> Boolean,
             isProtected: (T) -> Boolean,
             primaryArtistKey: (T) -> String,
+            familyIdOf: (T) -> Int = { 0 },
         ): List<T> {
             if (scored.isEmpty() || batchSize <= 0) return emptyList()
             val withoutRejected = scored.filterNot(isHardRejected).ifEmpty { scored }
@@ -833,11 +890,69 @@ internal class OurWaveRemoteBatchBuilder(
             } else {
                 sorted
             }
+            if (phase == WaveMoodPhase.EXPLORING && mode == OurWaveMode.PERSONAL && trimmed.size > 2) {
+                return diversifyExploringFront(
+                    items = trimmed,
+                    limit = batchSize,
+                    primaryArtistKey = primaryArtistKey,
+                    familyIdOf = familyIdOf,
+                )
+            }
             return spaceConsecutiveSameArtist(
                 items = trimmed,
                 limit = batchSize,
                 primaryArtistKey = primaryArtistKey,
             )
+        }
+
+        private fun <T> diversifyExploringFront(
+            items: List<T>,
+            limit: Int,
+            primaryArtistKey: (T) -> String,
+            familyIdOf: (T) -> Int,
+        ): List<T> {
+            val remaining = items.toMutableList()
+            val result = ArrayList<T>(minOf(limit, items.size))
+            val usedTopFamilies = HashSet<Int>(EXPLORING_DIVERSE_FAMILY_TOP_SLOTS * 2)
+            val usedTopArtists = HashSet<String>(EXPLORING_DIVERSE_FAMILY_TOP_SLOTS * 2)
+            var prevArtist = ""
+            while (result.size < limit && remaining.isNotEmpty()) {
+                val inFrontWindow = result.size < EXPLORING_DIVERSE_FAMILY_TOP_SLOTS
+                val pickIdx = if (inFrontWindow) {
+                    val distinctFamIdx = remaining.indexOfFirst { item ->
+                        val art = primaryArtistKey(item)
+                        val fam = familyIdOf(item)
+                        (art.isEmpty() || art !in usedTopArtists) &&
+                            (fam > 0 && fam !in usedTopFamilies)
+                    }
+                    if (distinctFamIdx >= 0) {
+                        distinctFamIdx
+                    } else {
+                        val distinctArtIdx = remaining.indexOfFirst { item ->
+                            val art = primaryArtistKey(item)
+                            art.isEmpty() || art !in usedTopArtists
+                        }
+                        if (distinctArtIdx >= 0) distinctArtIdx else 0
+                    }
+                } else if (prevArtist.isEmpty()) {
+                    0
+                } else {
+                    val altIdx = remaining.indexOfFirst { item ->
+                        val k = primaryArtistKey(item)
+                        k.isEmpty() || k != prevArtist
+                    }
+                    if (altIdx >= 0) altIdx else 0
+                }
+                val picked = remaining.removeAt(pickIdx)
+                result.add(picked)
+                prevArtist = primaryArtistKey(picked)
+                if (inFrontWindow) {
+                    if (prevArtist.isNotEmpty()) usedTopArtists.add(prevArtist)
+                    val fam = familyIdOf(picked)
+                    if (fam > 0) usedTopFamilies.add(fam)
+                }
+            }
+            return result
         }
 
         internal fun syncActiveAnchorEvents(

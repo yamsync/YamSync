@@ -376,12 +376,20 @@ class WaveHelpersTest {
                 "jens gad presents" to AggregatedArtistTaste(posW = 0.70f, negW = 2.50f, alpha = 1.7f, beta = 3.5f, hourHist = FloatArray(8)),
                 "akoviani" to AggregatedArtistTaste(posW = 0.70f, negW = 2.25f, alpha = 1.7f, beta = 3.2f, hourHist = FloatArray(8)),
                 "enigma" to AggregatedArtistTaste(posW = 0.50f, negW = 3.00f, alpha = 1.5f, beta = 4.0f, hourHist = FloatArray(8)),
-                "liked artist" to AggregatedArtistTaste(posW = 0.50f, negW = 3.00f, alpha = 1.5f, beta = 4.0f, hourHist = FloatArray(8)),
+                "chronic liked" to AggregatedArtistTaste(posW = 0.50f, negW = 3.00f, alpha = 1.5f, beta = 4.0f, hourHist = FloatArray(8)),
+                "balanced liked" to AggregatedArtistTaste(posW = 2.00f, negW = 2.50f, alpha = 3.0f, beta = 3.5f, hourHist = FloatArray(8)),
             ),
         )
-        val likes = listOf(LikedTrackEntry(key = "liked artist::favorite", title = "Favorite", artist = "Liked Artist"))
+        val likes = listOf(
+            LikedTrackEntry(key = "chronic liked::old", title = "Old", artist = "Chronic Liked"),
+            LikedTrackEntry(key = "balanced liked::hit", title = "Hit", artist = "Balanced Liked"),
+        )
         val profile = OurWaveTasteProfile(
-            artistWeights = emptyMap(),
+            artistWeights = mapOf(
+                "enigma" to 8.0f,
+                "chronic liked" to 1.4f,
+                "balanced liked" to 3.2f,
+            ),
             genreWeights = emptyMap(),
             likedKeys = emptySet(),
         )
@@ -396,11 +404,26 @@ class WaveHelpersTest {
             repulsionRing = ring,
         )
         val cooledLower = lists.cooledArtists.map { it.lowercase() }.toSet()
+        val dislikedLower = lists.dislikedArtists.map { it.lowercase() }.toSet()
         assertTrue("jens gad presents" in cooledLower, "Persistently skipped artist must be cooled for remote wave")
         assertTrue("akoviani" in cooledLower, "Persistently skipped artist above 2.0/1.5x threshold must be cooled")
         assertTrue("enya" in cooledLower, "Active session repulsion ring entry must be cooled for remote wave")
+        assertTrue("chronic liked" in cooledLower, "Chronically skipped liked artist must be cooled for remote wave")
+        assertFalse("chronic liked" in dislikedLower, "Liked artist must not enter dislikedArtists neighborhood ban")
         assertFalse("enigma" in cooledLower, "Active positive anchor must stay protected")
-        assertFalse("liked artist" in cooledLower, "Liked artist must stay protected")
+        assertFalse("balanced liked" in cooledLower, "Moderately skipped liked artist must stay protected")
+
+        val tasteArtists = OurWaveRemoteBatchBuilder.buildRemoteTasteArtists(
+            profile = profile,
+            likes = likes,
+            aggTaste = agg,
+            sessionMood = mood,
+            vectorMap = null,
+            limit = 10,
+        ).map { it.artist.lowercase() }.toSet()
+        assertTrue("enigma" in tasteArtists)
+        assertTrue("balanced liked" in tasteArtists)
+        assertFalse("chronic liked" in tasteArtists, "Chronically skipped liked artist must not be sent as taste seed")
     }
 
     @Test
@@ -410,6 +433,7 @@ class WaveHelpersTest {
             val artist: String,
             val score: Float,
             val localScore: Float,
+            val familyId: Int = 0,
             val hardRejected: Boolean = false,
             val protected: Boolean = false,
         )
@@ -423,6 +447,7 @@ class WaveHelpersTest {
             FakeItem("t6", "ruth ann", score = 0.5f, localScore = -0.4f),
             FakeItem("bad_dis", "stive morgan", score = 1.8f, localScore = -2.4f, hardRejected = true),
             FakeItem("bad_rep", "enya", score = 1.6f, localScore = -4.2f, hardRejected = true),
+            FakeItem("tail_low_mid", "indian calling", score = 0.1f, localScore = -0.6f),
             FakeItem("tail_low_1", "madonna", score = -0.5f, localScore = -1.4f),
             FakeItem("tail_low_2", "oxygene", score = -0.9f, localScore = -1.9f),
         )
@@ -442,9 +467,45 @@ class WaveHelpersTest {
         val ids = selected.map { it.id }
         assertFalse("bad_dis" in ids, "Hard-disliked candidate must be removed")
         assertFalse("bad_rep" in ids, "Hard-repulsed candidate must be removed")
+        assertFalse("tail_low_mid" in ids, "Sub--0.45 tail track must be trimmed in LOCKED mode")
         assertFalse("tail_low_1" in ids, "Low-confidence tail track must be trimmed in LOCKED mode")
         assertFalse("tail_low_2" in ids, "Low-confidence tail track must be trimmed in LOCKED mode")
         assertEquals(6, selected.size)
         assertTrue(ids.indexOf("t2") < ids.indexOf("t6"))
+    }
+
+    @Test
+    fun remoteExploringRerankDiversifiesTopFourFamilies() {
+        data class FakeItem(
+            val id: String,
+            val artist: String,
+            val score: Float,
+            val familyId: Int,
+        )
+
+        val items = listOf(
+            FakeItem("e1", "timecop1983", score = 2.5f, familyId = 1),
+            FakeItem("e2", "nina", score = 2.4f, familyId = 1),
+            FakeItem("e3", "morgan willis", score = 2.3f, familyId = 1),
+            FakeItem("n1", "gregorian", score = 2.1f, familyId = 7),
+            FakeItem("r1", "garbage", score = 1.9f, familyId = 4),
+            FakeItem("p1", "roxette", score = 1.8f, familyId = 2),
+        )
+
+        val selected = OurWaveRemoteBatchBuilder.selectRerankedRemoteItems(
+            scored = items,
+            phase = WaveMoodPhase.EXPLORING,
+            mode = OurWaveMode.PERSONAL,
+            batchSize = 6,
+            scoreOf = { it.score },
+            localScoreOf = { it.score },
+            isHardRejected = { false },
+            isProtected = { false },
+            primaryArtistKey = { it.artist },
+            familyIdOf = { it.familyId },
+        )
+
+        assertEquals(listOf(1, 7, 4, 2), selected.take(4).map { it.familyId })
+        assertEquals(6, selected.size)
     }
 }

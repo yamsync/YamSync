@@ -1172,9 +1172,9 @@ class WaveVibeFixesTest {
     }
 
     @Test
-    fun `exploring skips cap cooled artists window so favorite scenes never stay locked out for 20+ skips`() {
+    fun `exploring skips cap cooled artists window so favorite scenes never stay locked out for 30+ skips`() {
         val mood = OurWaveSessionMood()
-        repeat(22) { idx ->
+        repeat(34) { idx ->
             mood.onTrackOutcome(
                 makeTrack("exp_$idx", "Artist$idx", "Track $idx"),
                 listenedMs = 2_000L,
@@ -1183,9 +1183,9 @@ class WaveVibeFixesTest {
             )
         }
         val cooled = mood.snapshot().cooledArtists
-        assertTrue(cooled.size <= 16, "Exploring cooledArtists must be capped to prevent scorching all scenes: $cooled")
+        assertTrue(cooled.size <= 28, "Exploring cooledArtists must be capped to prevent scorching all scenes: $cooled")
         assertFalse("artist0" in cooled, "Earliest exploring skip must have rotated out: $cooled")
-        assertTrue("artist21" in cooled, "Most recent exploring skip should still be cooled: $cooled")
+        assertTrue("artist33" in cooled, "Most recent exploring skip should still be cooled: $cooled")
     }
 
     @Test

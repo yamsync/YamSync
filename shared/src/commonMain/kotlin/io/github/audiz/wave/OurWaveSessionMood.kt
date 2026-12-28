@@ -1091,7 +1091,7 @@ internal class OurWaveSessionMood {
         const val SHIFT_RATIO_LOW = 0.35f
         const val SHIFT_RATIO_HIGH = 0.65f
         const val EXPLORING_SKIPS_TO_SHIFT = 4
-        const val MAX_EXPLORING_COOLED_ARTISTS = 16
+        const val MAX_EXPLORING_COOLED_ARTISTS = 28
         const val STEP_DECAY = 0.84f
         const val CROSS_SCENE_DECAY = 0.30f
         const val GENRE_STEP_DECAY = 0.55f
