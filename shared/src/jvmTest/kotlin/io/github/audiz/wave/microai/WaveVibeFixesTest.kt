@@ -1984,4 +1984,83 @@ class WaveVibeFixesTest {
         assertFalse("gregorian" in mood.snapshot().cooledArtists)
         assertFalse(ring.recordSkip("Gregorian", artistSlot = 23, artistAffinity = 0.7f, isActiveAnchor = true))
     }
+
+    @Test
+    fun `remote wave skips update artist deltas and taste direction without drifting feature weights`() {
+        val ring = SessionRepulsionRing()
+        val timeCtx = LocalTimeContext(month = 12, dayOfMonth = 28, isWeekend = false, dayBucket = 1)
+        val features = FloatArray(MicroAiWeightSpec.FEATURE_COUNT).apply {
+            this[MicroAiWeightSpec.IDX_COS_ACTIVE] = 0.8f
+            this[MicroAiWeightSpec.IDX_FAMILY_MATCH] = 1.0f
+            this[MicroAiWeightSpec.IDX_ERA_PROXIMITY] = 0.9f
+            this[MicroAiWeightSpec.IDX_SCRIPT_COMFORT] = 1.0f
+        }
+        val itemVec = FloatArray(ArtistVectorMap.DIM).apply { this[0] = 1.0f }
+        var replica = MicroAiDeviceReplica()
+        val agg0 = MicroAiCrdt.aggregate(mapOf("dev1" to replica))
+        val resRemote = MicroAiLearner.processOutcome(
+            localReplica = replica,
+            aggregated = agg0,
+            event = MicroAiTrainingEvent(
+                artistKey = "migisi",
+                artistSlot = 42,
+                artistAffinityBeforePlay = 0f,
+                featuresBeforePlay = features,
+                mode = OurWaveMode.PERSONAL,
+                phaseAtStart = WaveMoodPhase.LOCKED,
+                isFocusedArtist = false,
+                endReason = PlaybackEndReason.USER_SKIP,
+                listenedMs = 2_000L,
+                durationMs = 200_000L,
+                completed = false,
+                liked = false,
+                isForeground = true,
+                seekBackCount = 0,
+                seekForwardCount = 0,
+                replayCount = 0,
+                timeContext = timeCtx,
+                itemVector = itemVec,
+                vectorEpoch = 2,
+                updateFeatureWeights = false,
+            ),
+            repulsionRing = ring,
+            autoplayStreakBefore = 0,
+        )
+        assertFalse(resRemote.trainedWeights)
+        assertEquals(0f, resRemote.updatedReplica.deltaBias)
+        assertTrue(resRemote.updatedReplica.deltaWeights.all { it == 0f })
+        assertTrue((resRemote.updatedReplica.artistDeltas["migisi"]?.negW ?: 0f) > 0f)
+        assertTrue(resRemote.updatedReplica.tasteVector.isNotEmpty() && resRemote.updatedReplica.tasteVector[0] < 0f)
+
+        replica = resRemote.updatedReplica
+        val agg1 = MicroAiCrdt.aggregate(mapOf("dev1" to replica))
+        val resExploreSkip = MicroAiLearner.processOutcome(
+            localReplica = replica,
+            aggregated = agg1,
+            event = MicroAiTrainingEvent(
+                artistKey = "random_explore",
+                artistSlot = 43,
+                artistAffinityBeforePlay = 0f,
+                featuresBeforePlay = features,
+                mode = OurWaveMode.PERSONAL,
+                phaseAtStart = WaveMoodPhase.EXPLORING,
+                isFocusedArtist = false,
+                endReason = PlaybackEndReason.USER_SKIP,
+                listenedMs = 2_000L,
+                durationMs = 200_000L,
+                completed = false,
+                liked = false,
+                isForeground = true,
+                seekBackCount = 0,
+                seekForwardCount = 0,
+                replayCount = 0,
+                timeContext = timeCtx,
+                updateFeatureWeights = true,
+            ),
+            repulsionRing = ring,
+            autoplayStreakBefore = 0,
+        )
+        assertEquals(0f, resExploreSkip.updatedReplica.deltaWeights[MicroAiWeightSpec.IDX_FAMILY_MATCH])
+        assertEquals(0f, resExploreSkip.updatedReplica.deltaWeights[MicroAiWeightSpec.IDX_ERA_PROXIMITY])
+    }
 }

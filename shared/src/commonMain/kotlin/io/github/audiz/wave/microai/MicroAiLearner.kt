@@ -29,6 +29,7 @@ internal data class MicroAiTrainingEvent(
     val vectorEpoch: Int = 0,
     val isLikedBeforePlay: Boolean = false,
     val isActiveAnchorArtist: Boolean = false,
+    val updateFeatureWeights: Boolean = true,
 )
 
 internal data class SessionFeatureHistoryEntry(
@@ -56,7 +57,7 @@ internal data class MicroAiLearnResult(
 )
 
 internal object MicroAiLearner {
-    const val L2_LAMBDA: Float = 0.008f
+    const val L2_LAMBDA: Float = 0.015f
     const val TASTE_VECTOR_L2_LAMBDA: Float = 0.03f
     const val PAIRWISE_WEIGHT_SCALE: Float = 0.45f
     const val AUTOPLAY_DECAY_START: Int = 10
@@ -306,7 +307,11 @@ internal object MicroAiLearner {
         }
 
         val x = event.featuresBeforePlay
-        if (x == null || x.size != MicroAiWeightSpec.FEATURE_COUNT || soft.sampleWeight <= 1e-5f) {
+        if (!event.updateFeatureWeights ||
+            x == null ||
+            x.size != MicroAiWeightSpec.FEATURE_COUNT ||
+            soft.sampleWeight <= 1e-5f
+        ) {
             return MicroAiLearnResult(
                 updatedReplica = replica,
                 trainedWeights = false,
@@ -370,13 +375,19 @@ internal object MicroAiLearner {
             }
         }
 
-        val biasSkipScale = if (event.phaseAtStart == WaveMoodPhase.EXPLORING && soft.isSkip) 0.25f else 1.0f
+        val isExploringSkip = event.phaseAtStart == WaveMoodPhase.EXPLORING && soft.isSkip
+        val biasSkipScale = if (isExploringSkip) 0.25f else 1.0f
         val stepBias = -eta * effectiveWeight * err * biasSkipScale - eta * L2_LAMBDA * aggregated.bias
         val stepW = FloatArray(MicroAiWeightSpec.FEATURE_COUNT)
         for (k in 0 until MicroAiWeightSpec.FEATURE_COUNT) {
             if (!activeMask[k]) continue
             // Avoid letting a constant comfortable-script feature absorb the global skip-rate bias.
             if (k == MicroAiWeightSpec.IDX_SCRIPT_COMFORT && x[k] >= 0f) continue
+            val l2Step = -eta * L2_LAMBDA * aggregated.deltaWeights[k]
+            if (isExploringSkip) {
+                stepW[k] = l2Step
+                continue
+            }
             // Project loss gradient at invariant clamp boundaries so dead-zone windup cannot accumulate,
             // while keeping the L2 spring gently pulling deltaW back toward prior.
             val rawLossStep = -eta * effectiveWeight * err * x[k] + pairwiseRawStep[k]
@@ -389,7 +400,6 @@ internal object MicroAiLearner {
                 lossStep = rawLossStep,
                 featureValue = x[k],
             )
-            val l2Step = -eta * L2_LAMBDA * aggregated.deltaWeights[k]
             stepW[k] = projectedLossStep + l2Step
         }
 

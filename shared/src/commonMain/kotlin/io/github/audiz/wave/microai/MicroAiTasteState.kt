@@ -114,7 +114,7 @@ internal data class LikesWarmStartBase(
 )
 
 internal object MicroAiCrdt {
-    const val CURRENT_WEIGHTS_EPOCH: Int = 5
+    const val CURRENT_WEIGHTS_EPOCH: Int = 6
     const val HOUR_HIST_BUCKETS: Int = 8
     const val MAX_CLUSTERS: Int = 64
     const val CORE_CLUSTER_MIN_LIKES: Int = 2

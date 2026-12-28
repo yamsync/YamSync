@@ -800,6 +800,9 @@ internal class OurWaveFeedbackCoordinator(
                     null
                 }
             }
+        val effectiveSourceName = startSnap?.source
+            ?: batchMetaByTrackId[normalizeCanonicalTrackId(track.id)]?.source
+            ?: getEffectiveWaveSource()?.name
         val learnRes = deps.tasteModelStore?.recordOutcome(
             event = MicroAiTrainingEvent(
                 artistKey = artistKey,
@@ -825,6 +828,7 @@ internal class OurWaveFeedbackCoordinator(
                 isActiveAnchorArtist = artistKey.isNotEmpty() && snapBefore.positiveAnchors.any { anc ->
                     normalizeTrackTastePart(anc.artists.firstOrNull()?.name.orEmpty()) == artistKey
                 },
+                updateFeatureWeights = effectiveSourceName != WaveEngineSource.OUR_SERVER.name,
             ),
             repulsionRing = sessionRepulsionRing,
         )

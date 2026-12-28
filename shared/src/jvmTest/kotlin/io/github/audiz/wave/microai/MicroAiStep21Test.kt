@@ -534,7 +534,7 @@ class MicroAiStep21Test {
         val existingJson = """
             {
               "version": 1,
-              "weightsEpoch": 5,
+              "weightsEpoch": 6,
               "localDeviceId": "dev_existing_pc",
               "replicas": {
                 "dev_existing_pc": {
