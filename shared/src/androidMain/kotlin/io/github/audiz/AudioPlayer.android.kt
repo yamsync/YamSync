@@ -137,6 +137,7 @@ actual class AudioPlayer actual constructor() {
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 AppLogger.d("AudioPlayer", "AUDIOFOCUS_LOSS -> постоянная потеря фокуса -> пауза")
+                MediaPlaybackBridge.hasLostAudioFocusPermanently = true
                 duckMultiplier = 1f
                 pause()
                 onInterruptionListener?.invoke(true, false)
@@ -155,6 +156,7 @@ actual class AudioPlayer actual constructor() {
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 AppLogger.d("AudioPlayer", "AUDIOFOCUS_GAIN -> восстановление фокуса")
+                MediaPlaybackBridge.hasLostAudioFocusPermanently = false
                 duckMultiplier = 1f
                 applyCurrentVolumes()
                 onInterruptionListener?.invoke(false, true)
@@ -210,8 +212,10 @@ actual class AudioPlayer actual constructor() {
             )
         }
         when (result) {
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED ->
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                MediaPlaybackBridge.hasLostAudioFocusPermanently = false
                 AppLogger.d("AudioPlayer", "requestAudioFocus -> GRANTED")
+            }
             AudioManager.AUDIOFOCUS_REQUEST_DELAYED ->
                 AppLogger.d("AudioPlayer", "requestAudioFocus -> DELAYED (ожидание AUDIOFOCUS_GAIN)")
             AudioManager.AUDIOFOCUS_REQUEST_FAILED ->

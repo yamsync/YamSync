@@ -47,6 +47,7 @@ object MediaPlaybackBridge {
     @Volatile var durationMs: Long = 0L
     @Volatile var isPlaying: Boolean = false
     @Volatile var isLiked: Boolean = false
+    @Volatile var hasLostAudioFocusPermanently: Boolean = false
 
     fun clearPlaybackCallbacks() {
         onPlay = null
@@ -96,12 +97,15 @@ class MediaPlaybackService : MediaBrowserServiceCompat() {
             if (intent?.action != Intent.ACTION_MEDIA_BUTTON) return
             val keyEvent = MediaSessionHost.extractKeyEvent(intent)
             val otherAudioActive = !MediaPlaybackBridge.isPlaying && isSystemMusicActive()
+            val lostFocus = MediaPlaybackBridge.hasLostAudioFocusPermanently
             AppLogger.d(
                 "MediaPlaybackService",
                 "Dynamic ACTION_MEDIA_BUTTON: ordered=$isOrderedBroadcast, isPlaying=${MediaPlaybackBridge.isPlaying}, " +
-                    "otherAudioActive=$otherAudioActive, code=${keyEvent?.keyCode}"
+                    "otherAudioActive=$otherAudioActive, lostFocus=$lostFocus, code=${keyEvent?.keyCode}"
             )
-            if (keyEvent == null || otherAudioActive) return
+            // Если YamSync на паузе и фокус постоянно забрал другой источник (например, FM-радио или другой плеер),
+            // не перехватываем и не глушим broadcast, чтобы не мешать штатным источникам магнитолы.
+            if (keyEvent == null || (!MediaPlaybackBridge.isPlaying && (otherAudioActive || lostFocus))) return
             ensureControllerReady()
             val handled = MediaSessionHost.handleKeyEvent(keyEvent, "DynamicMediaButtonReceiver")
             if (handled && isOrderedBroadcast) {
