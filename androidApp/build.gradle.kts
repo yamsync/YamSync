@@ -64,8 +64,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            val hasArmv7NativeLib = rootProject
+                .file("shared/src/androidMain/jniLibs/armeabi-v7a/libYandexPdfLib.so")
+                .exists()
             ndk {
-                abiFilters += listOf("arm64-v8a")
+                abiFilters += if (hasArmv7NativeLib) {
+                    listOf("arm64-v8a", "armeabi-v7a")
+                } else {
+                    listOf("arm64-v8a")
+                }
             }
             signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")
