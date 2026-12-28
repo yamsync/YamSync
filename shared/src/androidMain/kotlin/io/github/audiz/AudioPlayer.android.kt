@@ -210,6 +210,8 @@ actual class AudioPlayer actual constructor() {
             )
         }
         when (result) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED ->
+                AppLogger.d("AudioPlayer", "requestAudioFocus -> GRANTED")
             AudioManager.AUDIOFOCUS_REQUEST_DELAYED ->
                 AppLogger.d("AudioPlayer", "requestAudioFocus -> DELAYED (ожидание AUDIOFOCUS_GAIN)")
             AudioManager.AUDIOFOCUS_REQUEST_FAILED ->
@@ -722,6 +724,7 @@ actual class AudioPlayer actual constructor() {
 
     actual fun pause() {
         runOnMain {
+            AppLogger.d("AudioPlayer", "pause() (wasPlaying=$cachedIsPlaying, state=${activePlayer?.playbackState})")
             try { activePlayer?.pause() } catch (_: Exception) {}
             try { fadingPlayer?.pause() } catch (_: Exception) {}
             cachedIsPlaying = false
@@ -734,7 +737,10 @@ actual class AudioPlayer actual constructor() {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             return resumeOnMain()
         }
-        if (!hasLivePlayer) return false
+        if (!hasLivePlayer) {
+            AppLogger.w("AudioPlayer", "resume() off-main -> false (hasLivePlayer=false)")
+            return false
+        }
         mainHandler.post { resumeOnMain() }
         return true
     }
@@ -742,20 +748,24 @@ actual class AudioPlayer actual constructor() {
     private fun resumeOnMain(): Boolean {
         val player = activePlayer
         if (player == null && fadingPlayer == null) {
+            AppLogger.w("AudioPlayer", "resumeOnMain -> false (activePlayer=null, fadingPlayer=null)")
             hasLivePlayer = false
             return false
         }
         if (player != null && player.playbackState == Player.STATE_ENDED) {
+            AppLogger.w("AudioPlayer", "resumeOnMain -> false (STATE_ENDED)")
             hasLivePlayer = false
             return false
         }
 
         val focusResult = requestAudioFocus()
         if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
+            AppLogger.d("AudioPlayer", "resumeOnMain -> false (AUDIOFOCUS_REQUEST_DELAYED)")
             onInterruptionListener?.invoke(true, true)
             return false
         }
         if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_FAILED && isInPhoneCall()) {
+            AppLogger.w("AudioPlayer", "resumeOnMain -> false (active call)")
             return false
         }
 
@@ -769,6 +779,7 @@ actual class AudioPlayer actual constructor() {
             player?.play()
             fadingPlayer?.play()
             cachedIsPlaying = (player?.playWhenReady == true) || (fadingPlayer?.playWhenReady == true)
+            AppLogger.d("AudioPlayer", "resumeOnMain -> true (state=${player?.playbackState}, focus=$focusResult)")
             try {
                 val sessionId = player?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
                 if (!AudioVisualizer.isEnabled) {

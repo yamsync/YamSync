@@ -913,12 +913,15 @@ class WaveManager(
             if (!isWaveMode) {
                 if (waveTracks.isNotEmpty()) {
                     playWaveTrack(waveCurrentIndex, source = TrackPlaySource.PREV)
+                } else {
+                    playbackManager?.resetLoadingFlags()
                 }
                 return
             }
 
             if (wavePastTracks.isEmpty()) {
                 AppLogger.d("WaveManager", "🌊 Волна: История назад пуста (достигнут лимит 5 треков)")
+                playbackManager?.resetLoadingFlags()
                 val currentPos = playbackManager?.positionMs ?: 0L
                 if (currentPos > 2000L) {
                     playbackManager?.seekTo(0L)

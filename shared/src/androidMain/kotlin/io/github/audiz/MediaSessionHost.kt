@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,9 +18,10 @@ import android.view.KeyEvent
 import androidx.media.session.MediaButtonReceiver
 import io.github.audiz.util.AppLogger
 
-internal object MediaSessionHost {
+object MediaSessionHost {
     private const val SESSION_TAG = "YamSyncMediaSession"
     private const val STANDALONE_UP_DEDUP_MS = 1_000L
+    private const val CROSS_CHANNEL_DOWN_DEDUP_MS = 120L
 
     internal const val SUPPORTED_ACTIONS: Long =
         PlaybackStateCompat.ACTION_PLAY or
@@ -38,64 +40,68 @@ internal object MediaSessionHost {
             PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH
 
     private val lock = Any()
+    private val keyDedupLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile private var session: MediaSessionCompat? = null
-    private var lastHandledDownKeyCode: Int = KeyEvent.KEYCODE_UNKNOWN
-    private var lastHandledDownUptimeMs: Long = 0L
+    private var lastHandledKeyCode: Int = KeyEvent.KEYCODE_UNKNOWN
+    private var lastHandledDownTime: Long = -1L
+    private var lastHandledEventTime: Long = -1L
+    private var lastHandledWallUptimeMs: Long = 0L
 
     private val sessionCallback = object : MediaSessionCompat.Callback() {
         override fun onPrepare() {
-            AppLogger.d("MediaSessionHost", "onPrepare")
+            AppLogger.d("MediaSessionHost", "Callback: onPrepare")
             ensureControllerReady()
         }
 
         override fun onPrepareFromMediaId(mediaId: String?, extras: Bundle?) {
-            AppLogger.d("MediaSessionHost", "onPrepareFromMediaId($mediaId)")
+            AppLogger.d("MediaSessionHost", "Callback: onPrepareFromMediaId($mediaId)")
             ensureControllerReady()
         }
 
         override fun onPlay() {
-            dispatchPlay("onPlay")
+            dispatchPlay("MediaSession.onPlay")
         }
 
         override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
-            dispatchPlay("onPlayFromMediaId($mediaId)")
+            dispatchPlay("MediaSession.onPlayFromMediaId($mediaId)")
         }
 
         override fun onPlayFromSearch(query: String?, extras: Bundle?) {
-            dispatchPlay("onPlayFromSearch($query)")
+            dispatchPlay("MediaSession.onPlayFromSearch($query)")
         }
 
         override fun onPause() {
-            dispatchPause("onPause")
+            dispatchPause("MediaSession.onPause")
         }
 
         override fun onStop() {
             // Автомагнитолы часто шлют STOP вместо PAUSE при переключении источника или сворачивании;
             // переводим на паузу, не сбрасывая очередь и текущую позицию.
-            dispatchPause("onStop")
+            dispatchPause("MediaSession.onStop")
         }
 
         override fun onSkipToNext() {
-            dispatchNext("onSkipToNext")
+            dispatchNext("MediaSession.onSkipToNext")
         }
 
         override fun onSkipToPrevious() {
-            dispatchPrev("onSkipToPrevious")
+            dispatchPrev("MediaSession.onSkipToPrevious")
         }
 
         override fun onSeekTo(pos: Long) {
+            AppLogger.d("MediaSessionHost", "Callback: onSeekTo($pos)")
             ensureControllerReady()
             MediaPlaybackBridge.onSeek?.invoke(pos)
         }
 
         override fun onFastForward() {
-            dispatchFastForward()
+            dispatchFastForward("MediaSession.onFastForward")
         }
 
         override fun onRewind() {
-            dispatchRewind()
+            dispatchRewind("MediaSession.onRewind")
         }
 
         override fun onSetRating(rating: RatingCompat?) {
@@ -109,6 +115,7 @@ internal object MediaSessionHost {
         }
 
         override fun onCustomAction(action: String?, extras: Bundle?) {
+            AppLogger.d("MediaSessionHost", "Callback: onCustomAction($action)")
             ensureControllerReady()
             when (action) {
                 MediaPlaybackService.ACTION_TOGGLE_LIKE -> MediaPlaybackBridge.onToggleLike?.invoke()
@@ -118,32 +125,97 @@ internal object MediaSessionHost {
         }
 
         override fun onMediaButtonEvent(mediaButtonEvent: Intent): Boolean {
-            val keyEvent = extractKeyEvent(mediaButtonEvent) ?: return super.onMediaButtonEvent(mediaButtonEvent)
-            val now = SystemClock.uptimeMillis()
-            return when (keyEvent.action) {
-                KeyEvent.ACTION_DOWN -> {
-                    if (keyEvent.repeatCount > 0) return true
-                    lastHandledDownKeyCode = keyEvent.keyCode
-                    lastHandledDownUptimeMs = now
-                    dispatchMediaKeyCode(keyEvent.keyCode) || super.onMediaButtonEvent(mediaButtonEvent)
-                }
-                KeyEvent.ACTION_UP -> {
-                    val matchesHandledDown = keyEvent.keyCode == lastHandledDownKeyCode &&
-                        (now - lastHandledDownUptimeMs) <= STANDALONE_UP_DEDUP_MS
-                    if (matchesHandledDown) {
-                        lastHandledDownKeyCode = KeyEvent.KEYCODE_UNKNOWN
-                        true
-                    } else {
-                        // Часть виджетов на Android-магнитолах шлёт одиночный ACTION_UP без ACTION_DOWN.
-                        dispatchMediaKeyCode(keyEvent.keyCode) || super.onMediaButtonEvent(mediaButtonEvent)
-                    }
-                }
-                else -> super.onMediaButtonEvent(mediaButtonEvent)
+            val keyEvent = extractKeyEvent(mediaButtonEvent)
+            if (keyEvent == null) {
+                AppLogger.d("MediaSessionHost", "onMediaButtonEvent без KeyEvent: action=${mediaButtonEvent.action}")
+                return super.onMediaButtonEvent(mediaButtonEvent)
             }
+            return handleKeyEvent(keyEvent, "MediaSession.onMediaButtonEvent") ||
+                super.onMediaButtonEvent(mediaButtonEvent)
         }
     }
 
-    fun getOrCreate(context: Context): MediaSessionCompat {
+    fun isMediaKeyCode(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_MEDIA_PLAY,
+        KeyEvent.KEYCODE_MEDIA_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        KeyEvent.KEYCODE_HEADSETHOOK,
+        KeyEvent.KEYCODE_MEDIA_NEXT,
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+        KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD,
+        KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD,
+        KeyEvent.KEYCODE_MEDIA_STOP,
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+        KeyEvent.KEYCODE_MEDIA_REWIND -> true
+        else -> false
+    }
+
+    fun handleKeyEvent(keyEvent: KeyEvent, source: String): Boolean {
+        val keyCode = keyEvent.keyCode
+        val actionName = when (keyEvent.action) {
+            KeyEvent.ACTION_DOWN -> "DOWN"
+            KeyEvent.ACTION_UP -> "UP"
+            else -> keyEvent.action.toString()
+        }
+        AppLogger.d(
+            "MediaSessionHost",
+            "KeyEvent[$source]: action=$actionName code=$keyCode(${KeyEvent.keyCodeToString(keyCode)}) " +
+                "downTime=${keyEvent.downTime} eventTime=${keyEvent.eventTime} repeat=${keyEvent.repeatCount} scan=${keyEvent.scanCode}"
+        )
+
+        if (!isMediaKeyCode(keyCode)) return false
+        if (keyEvent.repeatCount > 0) return true
+
+        val shouldDispatch = synchronized(keyDedupLock) {
+            val now = SystemClock.uptimeMillis()
+            val sameKey = keyCode == lastHandledKeyCode
+            val sameDownTime = sameKey && keyEvent.downTime > 0L && keyEvent.downTime == lastHandledDownTime
+            val sameEventTime = sameKey && keyEvent.eventTime > 0L && keyEvent.eventTime == lastHandledEventTime
+            val elapsedMs = now - lastHandledWallUptimeMs
+
+            when (keyEvent.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    // Защита от двойного срабатывания, если один и тот же KeyEvent пришёл сразу в несколько каналов
+                    // (Activity, динамический ACTION_MEDIA_BUTTON receiver, MediaSession).
+                    if (sameDownTime || sameEventTime || (sameKey && elapsedMs in 0..CROSS_CHANNEL_DOWN_DEDUP_MS)) {
+                        AppLogger.d("MediaSessionHost", "KeyEvent[$source]: дубль DOWN отброшен (elapsed=${elapsedMs}ms)")
+                        false
+                    } else {
+                        lastHandledKeyCode = keyCode
+                        lastHandledDownTime = keyEvent.downTime
+                        lastHandledEventTime = keyEvent.eventTime
+                        lastHandledWallUptimeMs = now
+                        true
+                    }
+                }
+                KeyEvent.ACTION_UP -> {
+                    if (sameDownTime || sameEventTime || (sameKey && elapsedMs in 0..STANDALONE_UP_DEDUP_MS)) {
+                        false
+                    } else {
+                        // Часть виджетов и CAN-адаптеров на Android-магнитолах шлёт одиночный ACTION_UP без ACTION_DOWN.
+                        lastHandledKeyCode = keyCode
+                        lastHandledDownTime = keyEvent.downTime
+                        lastHandledEventTime = keyEvent.eventTime
+                        lastHandledWallUptimeMs = now
+                        true
+                    }
+                }
+                else -> false
+            }
+        }
+
+        if (!shouldDispatch) return true
+
+        val dispatch = { dispatchMediaKeyCode(keyCode, source) }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            dispatch()
+        } else {
+            mainHandler.post { dispatch() }
+        }
+        return true
+    }
+
+    internal fun getOrCreate(context: Context): MediaSessionCompat {
         session?.let { return it }
         return synchronized(lock) {
             session?.let { return@synchronized it }
@@ -161,6 +233,7 @@ internal object MediaSessionHost {
                     )
                     setSessionActivity(pi)
                 }
+                setPlaybackToLocal(AudioManager.STREAM_MUSIC)
                 setRatingType(RatingCompat.RATING_HEART)
                 setCallback(sessionCallback, mainHandler)
                 setPlaybackState(
@@ -176,26 +249,36 @@ internal object MediaSessionHost {
         }
     }
 
-    fun ensureActive(context: Context) {
+    internal fun ensureActive(context: Context) {
         val current = getOrCreate(context)
         if (!current.isActive) {
             current.isActive = true
         }
     }
 
-    fun updateMetadata(context: Context, metadata: MediaMetadataCompat) {
+    internal fun updateMetadata(context: Context, metadata: MediaMetadataCompat) {
         getOrCreate(context).setMetadata(metadata)
     }
 
-    fun updatePlaybackState(context: Context, state: PlaybackStateCompat) {
+    internal fun updatePlaybackState(context: Context, state: PlaybackStateCompat) {
         getOrCreate(context).setPlaybackState(state)
     }
 
-    fun handleMediaButtonIntent(context: Context, intent: Intent): KeyEvent? {
+    internal fun handleMediaButtonIntent(context: Context, intent: Intent): KeyEvent? {
         return MediaButtonReceiver.handleIntent(getOrCreate(context), intent)
     }
 
-    fun release() {
+    internal fun extractKeyEvent(intent: Intent?): KeyEvent? {
+        if (intent == null) return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+        }
+    }
+
+    internal fun release() {
         synchronized(lock) {
             val current = session ?: return
             session = null
@@ -208,46 +291,37 @@ internal object MediaSessionHost {
         }
     }
 
-    private fun extractKeyEvent(intent: Intent): KeyEvent? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
-        }
-    }
-
-    private fun dispatchMediaKeyCode(keyCode: Int): Boolean = when (keyCode) {
+    private fun dispatchMediaKeyCode(keyCode: Int, source: String): Boolean = when (keyCode) {
         KeyEvent.KEYCODE_MEDIA_PLAY -> {
-            dispatchPlay("KEYCODE_MEDIA_PLAY")
+            dispatchPlay("$source/KEYCODE_MEDIA_PLAY")
             true
         }
         KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-            dispatchPause("KEYCODE_MEDIA_PAUSE")
+            dispatchPause("$source/KEYCODE_MEDIA_PAUSE")
             true
         }
         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
-            dispatchTogglePlayPause("KEYCODE_MEDIA_PLAY_PAUSE")
+            dispatchTogglePlayPause("$source/KEYCODE_MEDIA_PLAY_PAUSE")
             true
         }
-        KeyEvent.KEYCODE_MEDIA_NEXT -> {
-            dispatchNext("KEYCODE_MEDIA_NEXT")
+        KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> {
+            dispatchNext("$source/${KeyEvent.keyCodeToString(keyCode)}")
             true
         }
-        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-            dispatchPrev("KEYCODE_MEDIA_PREVIOUS")
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD -> {
+            dispatchPrev("$source/${KeyEvent.keyCodeToString(keyCode)}")
             true
         }
         KeyEvent.KEYCODE_MEDIA_STOP -> {
-            dispatchPause("KEYCODE_MEDIA_STOP")
+            dispatchPause("$source/KEYCODE_MEDIA_STOP")
             true
         }
         KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-            dispatchFastForward()
+            dispatchFastForward("$source/KEYCODE_MEDIA_FAST_FORWARD")
             true
         }
         KeyEvent.KEYCODE_MEDIA_REWIND -> {
-            dispatchRewind()
+            dispatchRewind("$source/KEYCODE_MEDIA_REWIND")
             true
         }
         else -> false
@@ -290,13 +364,15 @@ internal object MediaSessionHost {
         MediaPlaybackBridge.onPrev?.invoke()
     }
 
-    private fun dispatchFastForward() {
+    private fun dispatchFastForward(source: String) {
+        AppLogger.d("MediaSessionHost", "Команда FAST_FORWARD ($source)")
         ensureControllerReady()
         val target = MediaPlaybackBridge.currentPositionMs + 15_000L
         MediaPlaybackBridge.onSeek?.invoke(target)
     }
 
-    private fun dispatchRewind() {
+    private fun dispatchRewind(source: String) {
+        AppLogger.d("MediaSessionHost", "Команда REWIND ($source)")
         ensureControllerReady()
         val target = (MediaPlaybackBridge.currentPositionMs - 15_000L).coerceAtLeast(0L)
         MediaPlaybackBridge.onSeek?.invoke(target)

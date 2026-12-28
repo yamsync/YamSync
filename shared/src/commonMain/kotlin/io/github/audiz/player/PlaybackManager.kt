@@ -994,7 +994,11 @@ class PlaybackManager(
 
     internal fun pause() {
         wasInterruptedBySystem = false
-        if (!isPlaying || isPaused) return
+        if (!isPlaying || isPaused) {
+            io.github.audiz.util.AppLogger.d("PlaybackManager", "pause() пропуск: isPlaying=$isPlaying, isPaused=$isPaused")
+            return
+        }
+        io.github.audiz.util.AppLogger.d("PlaybackManager", "pause(): trackId=$trackId, pos=$positionMs")
         positionMs = audioPlayer.getCurrentPositionMs()
         audioPlayer.pause()
         isPaused = true
@@ -1003,12 +1007,20 @@ class PlaybackManager(
 
     internal fun play() {
         wasInterruptedBySystem = false
-        if (isPlaying && !isPaused) return
+        if (isPlaying && !isPaused) {
+            io.github.audiz.util.AppLogger.d("PlaybackManager", "play() пропуск: уже играет")
+            return
+        }
         if (isPaused) {
+            io.github.audiz.util.AppLogger.d("PlaybackManager", "play() -> resumePausedPlayback (trackId=$trackId, pos=$positionMs)")
             resumePausedPlayback()
             return
         }
-        if (isPlayLoading || isNextLoading || isPrevLoading) return
+        if (isPlayLoading || isNextLoading || isPrevLoading) {
+            io.github.audiz.util.AppLogger.d("PlaybackManager", "play() пропуск: loading(play=$isPlayLoading, next=$isNextLoading, prev=$isPrevLoading)")
+            return
+        }
+        io.github.audiz.util.AppLogger.d("PlaybackManager", "play() старт: trackId=$trackId")
         if (trackId == null) {
             if (upNextQueue.state.pending.isNotEmpty()) {
                 playNextTrack(source = TrackPlaySource.PLAY)
@@ -1033,7 +1045,10 @@ class PlaybackManager(
     }
 
     private fun resumePausedPlayback() {
-        if (!audioPlayer.resume()) return
+        if (!audioPlayer.resume()) {
+            io.github.audiz.util.AppLogger.w("PlaybackManager", "resumePausedPlayback: audioPlayer.resume() вернул false (trackId=$trackId, pos=$positionMs)")
+            return
+        }
         isPaused = false
         systemMediaControls.updatePlaybackState(true, false, positionMs)
         startProgressPolling()
@@ -1984,6 +1999,7 @@ class PlaybackManager(
     }
 
     fun playNextTrack(currentId: String? = trackId, source: TrackPlaySource = TrackPlaySource.NEXT, crossfadeMs: Long = 0L) {
+        io.github.audiz.util.AppLogger.d("PlaybackManager", "playNextTrack(source=$source, currentId=${currentId ?: trackId})")
         lastPrevClickTimestamp = 0L
         if (source == TrackPlaySource.NEXT) setLoadingFor(source)
         playNextTarget(navigator.resolveNext(currentId ?: trackId), source, crossfadeMs)
@@ -2101,6 +2117,7 @@ class PlaybackManager(
             val now = currentTimeMillis()
             val currentPos = if (positionMs > 0L) positionMs else audioPlayer.getCurrentPositionMs()
             val timeSinceLastPrev = now - lastPrevClickTimestamp
+            io.github.audiz.util.AppLogger.d("PlaybackManager", "playPrevTrack(source=$source, pos=$currentPos, isPlaying=$isPlaying, isPaused=$isPaused)")
 
             if (trackId != null && currentPos > PREV_RESTART_THRESHOLD_MS && timeSinceLastPrev > PREV_DOUBLE_CLICK_WINDOW_MS) {
                 println("PlaybackManager: ⏮ Трек играет $currentPos мс (> 5 сек) -> перезапуск с начала")

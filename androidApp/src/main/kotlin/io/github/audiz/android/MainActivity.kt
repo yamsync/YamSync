@@ -3,8 +3,10 @@ package io.github.audiz.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -14,6 +16,8 @@ import io.github.audiz.App
 import io.github.audiz.AppContextHolder
 import io.github.audiz.DeepLinkHandler
 import io.github.audiz.MediaPlaybackBridge
+import io.github.audiz.MediaSessionHost
+import io.github.audiz.util.AppLogger
 
 class MainActivity : ComponentActivity() {
 
@@ -47,6 +51,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppContextHolder.appContext = applicationContext
+        volumeControlStream = AudioManager.STREAM_MUSIC
 
         val closeHandler: () -> Unit = {
             try {
@@ -146,6 +151,44 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         intent.dataString?.let { url ->
             DeepLinkHandler.handleUrl(url)
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (MediaSessionHost.isMediaKeyCode(event.keyCode)) {
+            if (MediaSessionHost.handleKeyEvent(event, "MainActivity.dispatchKeyEvent")) {
+                return true
+            }
+        } else if (shouldLogDiagnosticKeyEvent(event)) {
+            val actionName = if (event.action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"
+            AppLogger.d(
+                "MainActivity",
+                "KeyEvent: action=$actionName code=${event.keyCode}(${KeyEvent.keyCodeToString(event.keyCode)}) " +
+                    "scan=${event.scanCode} source=0x${event.source.toString(16)}"
+            )
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun shouldLogDiagnosticKeyEvent(event: KeyEvent): Boolean {
+        if ((event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) || event.repeatCount > 0) {
+            return false
+        }
+        if (event.unicodeChar != 0) return false
+        return when (event.keyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_DOWN,
+            KeyEvent.KEYCODE_VOLUME_MUTE,
+            KeyEvent.KEYCODE_BACK,
+            KeyEvent.KEYCODE_HOME,
+            KeyEvent.KEYCODE_APP_SWITCH,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_DEL,
+            KeyEvent.KEYCODE_FORWARD_DEL,
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            KeyEvent.KEYCODE_SHIFT_RIGHT -> false
+            else -> true
         }
     }
 

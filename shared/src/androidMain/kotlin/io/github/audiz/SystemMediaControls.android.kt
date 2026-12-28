@@ -73,6 +73,7 @@ actual class SystemMediaControls {
     ) {
         try {
             val coverChanged = MediaPlaybackBridge.currentCoverUri != coverUri
+            MediaPlaybackBridge.currentTrackId = trackId
             MediaPlaybackBridge.currentTitle = title
             MediaPlaybackBridge.currentArtist = artist
             MediaPlaybackBridge.currentCoverUri = coverUri
@@ -141,6 +142,10 @@ actual class SystemMediaControls {
         artwork: Bitmap?
     ): MediaMetadataCompat.Builder {
         val builder = MediaMetadataCompat.Builder()
+            .putString(
+                MediaMetadataCompat.METADATA_KEY_MEDIA_ID,
+                MediaPlaybackBridge.currentTrackId?.takeIf { it.isNotBlank() } ?: MediaPlaybackService.CURRENT_TRACK_MEDIA_ID
+            )
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)

@@ -7,7 +7,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -36,6 +38,7 @@ object MediaPlaybackBridge {
     var ensureControllerInitialized: (() -> Unit)? = null
     var releaseControllerHandler: (() -> Unit)? = null
 
+    var currentTrackId: String? = null
     var currentTitle: String = ""
     var currentArtist: String = ""
     var currentCoverUri: String? = null
@@ -64,7 +67,7 @@ class MediaPlaybackService : MediaBrowserServiceCompat() {
         const val NOTIFICATION_ID = 1001
         const val CHANNEL_ID = "media_playback_channel"
         const val MEDIA_ROOT_ID = "yamsync_root"
-        private const val CURRENT_TRACK_MEDIA_ID = "yamsync_current"
+        internal const val CURRENT_TRACK_MEDIA_ID = "yamsync_current"
 
         const val ACTION_PLAY = "io.github.audiz.ACTION_PLAY"
         const val ACTION_PAUSE = "io.github.audiz.ACTION_PAUSE"
@@ -84,6 +87,30 @@ class MediaPlaybackService : MediaBrowserServiceCompat() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var isMediaButtonReceiverRegistered = false
+
+    // Динамический ресивер ловит неявные broadcast'ы ACTION_MEDIA_BUTTON от сервисов автомагнитол
+    // (например, FYT/DuduOS com.syu.ms), которые на Android 8+ не доходят до манифестного MediaButtonReceiver.
+    private val dynamicMediaButtonReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_MEDIA_BUTTON) return
+            val keyEvent = MediaSessionHost.extractKeyEvent(intent)
+            val otherAudioActive = !MediaPlaybackBridge.isPlaying && isSystemMusicActive()
+            AppLogger.d(
+                "MediaPlaybackService",
+                "Dynamic ACTION_MEDIA_BUTTON: ordered=$isOrderedBroadcast, isPlaying=${MediaPlaybackBridge.isPlaying}, " +
+                    "otherAudioActive=$otherAudioActive, code=${keyEvent?.keyCode}"
+            )
+            if (keyEvent == null || otherAudioActive) return
+            ensureControllerReady()
+            val handled = MediaSessionHost.handleKeyEvent(keyEvent, "DynamicMediaButtonReceiver")
+            if (handled && isOrderedBroadcast) {
+                try {
+                    abortBroadcast()
+                } catch (_: Throwable) {}
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -92,6 +119,7 @@ class MediaPlaybackService : MediaBrowserServiceCompat() {
         // Регистрируем sessionToken сразу в onCreate, чтобы лаунчеры магнитол и MediaBrowser-клиенты
         // могли подключаться даже при холодном старте сервиса без открытой Activity.
         sessionToken = MediaSessionHost.getOrCreate(applicationContext).sessionToken
+        registerDynamicMediaButtonReceiver()
     }
 
     override fun onGetRoot(
@@ -152,23 +180,32 @@ class MediaPlaybackService : MediaBrowserServiceCompat() {
 
         when (action) {
             Intent.ACTION_MEDIA_BUTTON -> {
+                val keyEvent = MediaSessionHost.extractKeyEvent(intent)
+                AppLogger.d("MediaPlaybackService", "onStartCommand: ACTION_MEDIA_BUTTON code=${keyEvent?.keyCode}")
                 ensureControllerReady()
                 MediaSessionHost.handleMediaButtonIntent(applicationContext, intent)
             }
             ACTION_PLAY -> {
+                AppLogger.d("MediaPlaybackService", "onStartCommand: ACTION_PLAY")
                 ensureControllerReady()
                 MediaPlaybackBridge.onPlay?.invoke()
             }
-            ACTION_PAUSE -> MediaPlaybackBridge.onPause?.invoke()
+            ACTION_PAUSE -> {
+                AppLogger.d("MediaPlaybackService", "onStartCommand: ACTION_PAUSE")
+                MediaPlaybackBridge.onPause?.invoke()
+            }
             ACTION_TOGGLE -> {
+                AppLogger.d("MediaPlaybackService", "onStartCommand: ACTION_TOGGLE")
                 ensureControllerReady()
                 MediaPlaybackBridge.onTogglePlayPause?.invoke()
             }
             ACTION_NEXT -> {
+                AppLogger.d("MediaPlaybackService", "onStartCommand: ACTION_NEXT")
                 ensureControllerReady()
                 MediaPlaybackBridge.onNext?.invoke()
             }
             ACTION_PREV -> {
+                AppLogger.d("MediaPlaybackService", "onStartCommand: ACTION_PREV")
                 ensureControllerReady()
                 MediaPlaybackBridge.onPrev?.invoke()
             }
@@ -202,11 +239,45 @@ class MediaPlaybackService : MediaBrowserServiceCompat() {
     }
 
     override fun onDestroy() {
+        unregisterDynamicMediaButtonReceiver()
         if (activeInstance === this) {
             activeInstance = null
         }
         isInForeground = false
         super.onDestroy()
+    }
+
+    private fun isSystemMusicActive(): Boolean {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return try { am.isMusicActive } catch (_: Throwable) { false }
+    }
+
+    private fun registerDynamicMediaButtonReceiver() {
+        if (isMediaButtonReceiverRegistered) return
+        try {
+            val filter = IntentFilter(Intent.ACTION_MEDIA_BUTTON).apply {
+                priority = IntentFilter.SYSTEM_HIGH_PRIORITY - 1
+            }
+            ContextCompat.registerReceiver(
+                this,
+                dynamicMediaButtonReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            isMediaButtonReceiverRegistered = true
+        } catch (e: Throwable) {
+            AppLogger.e("MediaPlaybackService", "Ошибка регистрации dynamicMediaButtonReceiver: ${e.message}", e)
+        }
+    }
+
+    private fun unregisterDynamicMediaButtonReceiver() {
+        if (!isMediaButtonReceiverRegistered) return
+        try {
+            unregisterReceiver(dynamicMediaButtonReceiver)
+        } catch (_: Throwable) {
+        } finally {
+            isMediaButtonReceiverRegistered = false
+        }
     }
 
     internal fun stopForegroundServiceOnly() {
