@@ -304,7 +304,7 @@ class WaveHelpersTest {
             positiveAnchors = listOf(gregAnchor),
         )
 
-        val synced = OurWaveRemoteBatchBuilder.syncActiveAnchorEvents(
+        val synced = RemoteWaveRequestBuilder.syncActiveAnchorEvents(
             exportedEvents = listOf(prevRock, skipEv),
             sessionMood = lockedMood,
         )
@@ -314,7 +314,7 @@ class WaveHelpersTest {
         assertEquals(0L, synced.last().tsAgoSec)
 
         // When primary anchor is already the latest positive event followed by skips, preserve skip trail.
-        val unchanged = OurWaveRemoteBatchBuilder.syncActiveAnchorEvents(
+        val unchanged = RemoteWaveRequestBuilder.syncActiveAnchorEvents(
             exportedEvents = listOf(synced.last(), skipEv),
             sessionMood = lockedMood,
         )
@@ -330,7 +330,7 @@ class WaveHelpersTest {
             "enigma" to "t3",
             "gregorian" to "t4",
         )
-        val spaced = OurWaveRemoteBatchBuilder.spaceConsecutiveSameArtist(
+        val spaced = RemoteWaveReranker.spaceConsecutiveSameArtist(
             items = items,
             limit = 4,
             primaryArtistKey = { it.first },
@@ -394,7 +394,7 @@ class WaveHelpersTest {
             likedKeys = emptySet(),
         )
 
-        val lists = OurWaveRemoteBatchBuilder.buildSuppressionLists(
+        val lists = RemoteWaveRequestBuilder.buildSuppressionLists(
             hiddenArtists = emptySet(),
             likes = likes,
             profile = profile,
@@ -413,7 +413,7 @@ class WaveHelpersTest {
         assertFalse("enigma" in cooledLower, "Active positive anchor must stay protected")
         assertFalse("balanced liked" in cooledLower, "Moderately skipped liked artist must stay protected")
 
-        val tasteArtists = OurWaveRemoteBatchBuilder.buildRemoteTasteArtists(
+        val tasteArtists = RemoteWaveRequestBuilder.buildRemoteTasteArtists(
             profile = profile,
             likes = likes,
             aggTaste = agg,
@@ -452,7 +452,7 @@ class WaveHelpersTest {
             FakeItem("tail_low_2", "oxygene", score = -0.9f, localScore = -1.9f),
         )
 
-        val selected = OurWaveRemoteBatchBuilder.selectRerankedRemoteItems(
+        val selected = RemoteWaveReranker.selectRerankedRemoteItems(
             scored = items,
             phase = WaveMoodPhase.LOCKED,
             mode = OurWaveMode.PERSONAL,
@@ -492,7 +492,7 @@ class WaveHelpersTest {
             FakeItem("p1", "roxette", score = 1.8f, familyId = 2),
         )
 
-        val selected = OurWaveRemoteBatchBuilder.selectRerankedRemoteItems(
+        val selected = RemoteWaveReranker.selectRerankedRemoteItems(
             scored = items,
             phase = WaveMoodPhase.EXPLORING,
             mode = OurWaveMode.PERSONAL,
@@ -643,7 +643,7 @@ class WaveHelpersTest {
             FakeItem("v1", "vangelis", score = 1.2f, localScore = 0.8f),
         )
 
-        val selected = OurWaveRemoteBatchBuilder.selectRerankedRemoteItems(
+        val selected = RemoteWaveReranker.selectRerankedRemoteItems(
             scored = items,
             phase = WaveMoodPhase.LOCKED,
             mode = OurWaveMode.PERSONAL,
@@ -666,5 +666,45 @@ class WaveHelpersTest {
                 "Back-to-back same artist at #${i - 1}/#$i: ${selected.map { it.artist }}",
             )
         }
+    }
+
+    @Test
+    fun postSkipTailActionRespectsLockedCooldownAndReplenishThreshold() {
+        assertEquals(
+            OurWaveBatchController.PostSkipTailAction.QUIET_LOCKED_REFRESH,
+            OurWaveBatchController.resolvePostSkipTailAction(
+                shouldRebuildTail = false,
+                exploringRebuildInFlight = false,
+                phase = WaveMoodPhase.LOCKED,
+                consecutiveMoodSkips = 2,
+                canRunQuietLockedRefresh = true,
+                remainingAhead = 5,
+                replenishThreshold = 3,
+            ),
+        )
+        assertEquals(
+            OurWaveBatchController.PostSkipTailAction.NONE,
+            OurWaveBatchController.resolvePostSkipTailAction(
+                shouldRebuildTail = false,
+                exploringRebuildInFlight = false,
+                phase = WaveMoodPhase.LOCKED,
+                consecutiveMoodSkips = 3,
+                canRunQuietLockedRefresh = true,
+                remainingAhead = 5,
+                replenishThreshold = 3,
+            ),
+        )
+        assertEquals(
+            OurWaveBatchController.PostSkipTailAction.REPLENISH_AHEAD,
+            OurWaveBatchController.resolvePostSkipTailAction(
+                shouldRebuildTail = false,
+                exploringRebuildInFlight = false,
+                phase = WaveMoodPhase.LOCKED,
+                consecutiveMoodSkips = 2,
+                canRunQuietLockedRefresh = false,
+                remainingAhead = 3,
+                replenishThreshold = 3,
+            ),
+        )
     }
 }

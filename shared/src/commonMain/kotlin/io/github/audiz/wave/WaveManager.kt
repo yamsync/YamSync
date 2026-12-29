@@ -310,7 +310,6 @@ class WaveManager(
         private const val MAX_WAVE_PAST_TRACKS = 20
         private const val OUR_WAVE_REPLENISH_THRESHOLD = 3
         private const val ROTOR_REPLENISH_THRESHOLD = 4
-        private const val LOCKED_TAIL_REFRESH_SKIP_THRESHOLD = 2
         val ALL_STYLE_PRESETS: List<ThematicWavePreset> = WavePresetHistoryStore.ALL_STYLE_PRESETS
         val LOCAL_FALLBACK_CATEGORIES: List<WaveThemeCategory> = WavePresetHistoryStore.LOCAL_FALLBACK_CATEGORIES
     }
@@ -898,17 +897,7 @@ class WaveManager(
             }
         }
 
-        playbackManager?.playTrack(
-            targetTrackId = track.id,
-            targetTrackTitle = track.title,
-            targetArtistName = track.artists.joinToString { it.name },
-            targetAlbumId = track.albums.firstOrNull()?.id,
-            targetCoverUri = track.coverUri,
-            isManualSelection = false,
-            isWave = true,
-            source = source,
-            crossfadeMs = crossfadeMs
-        )
+        launchWavePlayback(track, source, crossfadeMs)
     }
 
     fun playWaveTrackDirect(track: FullTrackInfo, source: TrackPlaySource = TrackPlaySource.PLAY, crossfadeMs: Long = 0L) {
@@ -926,6 +915,10 @@ class WaveManager(
         }
         onTrackPlaybackStarted(track)
         AppLogger.d("WaveManager", "🌊 Волна: Воспроизведение трека из истории: ${track.title}")
+        launchWavePlayback(track, source, crossfadeMs)
+    }
+
+    private fun launchWavePlayback(track: FullTrackInfo, source: TrackPlaySource, crossfadeMs: Long) {
         playbackManager?.playTrack(
             targetTrackId = track.id,
             targetTrackTitle = track.title,
@@ -935,7 +928,7 @@ class WaveManager(
             isManualSelection = false,
             isWave = true,
             source = source,
-            crossfadeMs = crossfadeMs
+            crossfadeMs = crossfadeMs,
         )
     }
 
@@ -1100,14 +1093,7 @@ class WaveManager(
         if (oldTrack != null) recordPastTrack(oldTrack)
         waveFutureTracks.clear()
 
-        val exploringRebuildInFlight = ourWaveBatchController.activeTailRebuildPhase == WaveMoodPhase.EXPLORING &&
-            replenishmentJob?.isActive == true &&
-            feedbackCoordinator.sessionMood.phase == WaveMoodPhase.EXPLORING
-        val shouldReplaceQueueImmediately = moodAction.shouldRebuildTail &&
-            moodAction.triggeredSkipStreak > 0 &&
-            ourWaveEngine != null &&
-            !exploringRebuildInFlight
-        if (shouldReplaceQueueImmediately) {
+        if (ourWaveBatchController.shouldReplaceQueueImmediatelyOnSkip(moodAction)) {
             // Drop stale tracks from the rejected phase so the next track starts directly from the new batch.
             val keepCount = (waveCurrentIndex + 1).coerceIn(0, waveTracks.size)
             while (waveTracks.size > keepCount) {
@@ -1122,29 +1108,14 @@ class WaveManager(
         if (nextIndex != null) {
             playWaveTrackInternal(nextIndex, source, crossfadeMs, triggerReplenish = false)
             val nextTrack = waveTracks[waveCurrentIndex]
-            if (!exploringRebuildInFlight && moodAction.shouldRebuildTail) {
-                ourWaveBatchController.rebuildTail(
-                    triggerTrack = oldTrack,
-                    currentPlayingTrack = nextTrack,
-                    reason = moodAction.reason,
-                )
-            } else {
-                val remainingAhead = waveTracks.size - (waveCurrentIndex + 1)
-                val shouldRefreshLockedTailAfterSkips =
-                    feedbackCoordinator.sessionMood.phase == WaveMoodPhase.LOCKED &&
-                        feedbackCoordinator.sessionMood.consecutiveMoodSkips == LOCKED_TAIL_REFRESH_SKIP_THRESHOLD &&
-                        ourWaveBatchController.canRunQuietLockedRefresh()
-                if (shouldRefreshLockedTailAfterSkips) {
-                    ourWaveBatchController.markQuietLockedRefresh()
-                    ourWaveBatchController.rebuildTail(
-                        triggerTrack = oldTrack,
-                        currentPlayingTrack = nextTrack,
-                        reason = "освежение хвоста после скипов",
-                    )
-                } else if (remainingAhead <= replenishThreshold()) {
-                    ourWaveBatchController.replenishAhead(oldTrack, nextTrack)
-                }
-            }
+            val remainingAhead = waveTracks.size - (waveCurrentIndex + 1)
+            ourWaveBatchController.handlePostSkipTail(
+                oldTrack = oldTrack,
+                nextTrack = nextTrack,
+                moodAction = moodAction,
+                remainingAhead = remainingAhead,
+                replenishThreshold = replenishThreshold(),
+            )
         } else {
             ourWaveBatchController.loadNextBatch(oldTrack, crossfadeMs = crossfadeMs, source = source)
         }

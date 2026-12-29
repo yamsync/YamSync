@@ -34,6 +34,54 @@ internal class OurWaveBatchController(
         lastQuietLockedRefreshAtMs = nowMs
     }
 
+    fun shouldReplaceQueueImmediatelyOnSkip(moodAction: SessionMoodAction): Boolean =
+        shouldReplaceQueueImmediately(
+            shouldRebuildTail = moodAction.shouldRebuildTail,
+            triggeredSkipStreak = moodAction.triggeredSkipStreak,
+            hasEngine = engineProvider() != null,
+            exploringRebuildInFlight = isExploringRebuildInFlightNow(),
+        )
+
+    fun handlePostSkipTail(
+        oldTrack: FullTrackInfo?,
+        nextTrack: FullTrackInfo,
+        moodAction: SessionMoodAction,
+        remainingAhead: Int,
+        replenishThreshold: Int,
+    ) {
+        val action = resolvePostSkipTailAction(
+            shouldRebuildTail = moodAction.shouldRebuildTail,
+            exploringRebuildInFlight = isExploringRebuildInFlightNow(),
+            phase = feedbackCoordinator.sessionMood.phase,
+            consecutiveMoodSkips = feedbackCoordinator.sessionMood.consecutiveMoodSkips,
+            canRunQuietLockedRefresh = canRunQuietLockedRefresh(),
+            remainingAhead = remainingAhead,
+            replenishThreshold = replenishThreshold,
+        )
+        when (action) {
+            PostSkipTailAction.REBUILD_TAIL -> rebuildTail(
+                triggerTrack = oldTrack,
+                currentPlayingTrack = nextTrack,
+                reason = moodAction.reason,
+            )
+            PostSkipTailAction.QUIET_LOCKED_REFRESH -> {
+                markQuietLockedRefresh()
+                rebuildTail(
+                    triggerTrack = oldTrack,
+                    currentPlayingTrack = nextTrack,
+                    reason = "освежение хвоста после скипов",
+                )
+            }
+            PostSkipTailAction.REPLENISH_AHEAD -> replenishAhead(oldTrack, nextTrack)
+            PostSkipTailAction.NONE -> Unit
+        }
+    }
+
+    private fun isExploringRebuildInFlightNow(): Boolean =
+        activeTailRebuildPhase == WaveMoodPhase.EXPLORING &&
+            host.isReplenishmentActive &&
+            feedbackCoordinator.sessionMood.phase == WaveMoodPhase.EXPLORING
+
     fun clearAnchor() {
         anchorTrack = null
     }
@@ -499,10 +547,42 @@ internal class OurWaveBatchController(
         }
     }
 
+    internal enum class PostSkipTailAction {
+        REBUILD_TAIL,
+        QUIET_LOCKED_REFRESH,
+        REPLENISH_AHEAD,
+        NONE,
+    }
+
     companion object {
         private const val PROXY_RECOVERY_DEBOUNCE_MS = 12_000L
         private const val QUIET_LOCKED_REFRESH_COOLDOWN_MS = 15_000L
         private const val LOCKED_REPLENISH_REPLACE_SKIP_THRESHOLD = 1
+        private const val LOCKED_TAIL_REFRESH_SKIP_THRESHOLD = 2
+
+        internal fun shouldReplaceQueueImmediately(
+            shouldRebuildTail: Boolean,
+            triggeredSkipStreak: Int,
+            hasEngine: Boolean,
+            exploringRebuildInFlight: Boolean,
+        ): Boolean = shouldRebuildTail && triggeredSkipStreak > 0 && hasEngine && !exploringRebuildInFlight
+
+        internal fun resolvePostSkipTailAction(
+            shouldRebuildTail: Boolean,
+            exploringRebuildInFlight: Boolean,
+            phase: WaveMoodPhase,
+            consecutiveMoodSkips: Int,
+            canRunQuietLockedRefresh: Boolean,
+            remainingAhead: Int,
+            replenishThreshold: Int,
+        ): PostSkipTailAction = when {
+            !exploringRebuildInFlight && shouldRebuildTail -> PostSkipTailAction.REBUILD_TAIL
+            phase == WaveMoodPhase.LOCKED &&
+                consecutiveMoodSkips == LOCKED_TAIL_REFRESH_SKIP_THRESHOLD &&
+                canRunQuietLockedRefresh -> PostSkipTailAction.QUIET_LOCKED_REFRESH
+            remainingAhead <= replenishThreshold -> PostSkipTailAction.REPLENISH_AHEAD
+            else -> PostSkipTailAction.NONE
+        }
 
         internal fun computeKeepCount(
             currentIndex: Int,
