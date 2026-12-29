@@ -4,25 +4,37 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.SnapshotStateList
 import io.github.audiz.DispatcherIO
 import io.github.audiz.TrackPlaySource
 import io.github.audiz.TracksListOrigin
 import io.github.audiz.api.MusicRepository
-import io.github.audiz.external.isYouTubeArtistId
 import io.github.audiz.external.normalizeCanonicalTrackId
-import io.github.audiz.getTracksFromLocalPaths
 import io.github.audiz.likes.toLikedTrackEntry
 import io.github.audiz.loadPlaylistTracksCache
-import io.github.audiz.models.*
+import io.github.audiz.local.LocalMediaManager
+import io.github.audiz.models.ChartCollection
+import io.github.audiz.models.ChartPositionInfo
+import io.github.audiz.models.CustomMediaSource
+import io.github.audiz.models.FolderListing
+import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.models.LastPlaybackSession
+import io.github.audiz.models.LocalPlaylist
+import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.player.PlaybackManager
 import io.github.audiz.player.PlaybackSessionManager
 import io.github.audiz.playlist.PlaylistManager
-import io.github.audiz.local.LocalMediaManager
 import io.github.audiz.savePlaylistTracksCache
-import io.github.audiz.scanDownloadedTracks
 import io.github.audiz.util.AppLogger
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 class TrackListCoordinator(
     private val scope: CoroutineScope,
@@ -40,7 +52,7 @@ class TrackListCoordinator(
         albumId: Long?,
         isManualSelection: Boolean,
         isWave: Boolean,
-        source: TrackPlaySource
+        source: TrackPlaySource,
     ) -> Unit,
     private val onSetTracksListVisible: (Boolean) -> Unit,
     private val onLoadingChanged: (Boolean) -> Unit,
@@ -49,6 +61,36 @@ class TrackListCoordinator(
     private val getAccessToken: () -> String = { "" },
 ) {
     private val coordinatorScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+
+    private val localLoader = LocalTrackListLoader(
+        coordinator = this,
+        localMediaManager = localMediaManager,
+        playlistManager = playlistManager,
+        playbackManager = playbackManager,
+        getMusicStoragePath = getMusicStoragePath,
+        onPlayTrack = onPlayTrack,
+        onSetTracksListVisible = onSetTracksListVisible,
+        onError = onError,
+    )
+
+    private val remoteLoader = RemoteTrackListLoader(
+        coordinator = this,
+        repository = repository,
+        playlistManager = playlistManager,
+        hasActiveSearch = hasActiveSearch,
+        getLocalHistoryTracks = getLocalHistoryTracks,
+        getAccessToken = getAccessToken,
+        onPlayTrack = onPlayTrack,
+        onError = onError,
+    )
+
+    private val sessionRestorer = TrackListSessionRestorer(
+        coordinator = this,
+        playlistManager = playlistManager,
+        localMediaManager = localMediaManager,
+        getMusicStoragePath = getMusicStoragePath,
+        onSetTracksListVisible = onSetTracksListVisible,
+    )
 
     fun dispose() {
         coordinatorScope.cancel()
@@ -111,8 +153,27 @@ class TrackListCoordinator(
     var chartTrackPositions by mutableStateOf<Map<String, ChartPositionInfo>>(emptyMap())
         private set
 
-    private fun recordSession(session: LastPlaybackSession) {
+    internal fun recordSession(session: LastPlaybackSession) {
         if (!isBrowsingPreview) playbackSessionManager.recordSession(session)
+    }
+
+    internal fun updateChartTrackPositions(positions: Map<String, ChartPositionInfo>) {
+        chartTrackPositions = positions
+    }
+
+    internal fun setLocalTrackList(tracks: List<FullTrackInfo>) {
+        replaceTracks(tracks)
+        allTrackIds = tracks.map { it.id }
+        canLoadMore = false
+    }
+
+    internal fun prependTrackIfMissing(trackInfo: FullTrackInfo) {
+        if (loadedTracks.none { it.id == trackInfo.id }) {
+            loadedTracks.add(0, trackInfo)
+        }
+        if (!allTrackIds.contains(trackInfo.id)) {
+            allTrackIds = listOf(trackInfo.id) + allTrackIds
+        }
     }
 
     var currentScreenTitle by mutableStateOf("Загружено треков")
@@ -132,13 +193,32 @@ class TrackListCoordinator(
     var activeQueueFolderPath by mutableStateOf<String?>(null)
     var activeQueueFolderName by mutableStateOf<String?>(null)
 
-    private val pageSize = 100
+    internal val pageChunkSize = 100
     private var currentOffset = 0
     private var isChunkLoading = false
     var currentCacheKey: String? by mutableStateOf(null)
         private set
     private var paginationJob: Job? = null
     private var isCoordinatorLoading = false
+
+    internal val isLoadingNow: Boolean
+        get() = isCoordinatorLoading
+
+    internal fun setLoadingState(loading: Boolean, notifyUi: Boolean = true) {
+        isCoordinatorLoading = loading
+        if (notifyUi) onLoadingChanged(loading)
+    }
+
+    internal fun launchCoordinatorJob(block: suspend CoroutineScope.() -> Unit): Job {
+        return coordinatorScope.launch(Dispatchers.Main.immediate) {
+            try {
+                block()
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                AppLogger.e("TrackListCoordinator", "❌ Ошибка в корутине: ${t.message}")
+            }
+        }
+    }
 
     fun resetBrowsedFolder() {
         activeBrowsedFolderSource = null
@@ -189,8 +269,8 @@ class TrackListCoordinator(
         val cleanId = trackId.removePrefix("local:")
         val matcher: (FullTrackInfo) -> Boolean = {
             it.id == trackId || it.realId == trackId ||
-            it.id.removePrefix("local:") == cleanId ||
-            it.realId?.removePrefix("local:") == cleanId
+                it.id.removePrefix("local:") == cleanId ||
+                it.realId?.removePrefix("local:") == cleanId
         }
         originalLoadedTracks.removeAll(matcher)
         loadedTracks.removeAll(matcher)
@@ -209,27 +289,11 @@ class TrackListCoordinator(
         }
     }
 
-    private fun launchSafe(block: suspend CoroutineScope.() -> Unit): Job {
-        return coordinatorScope.launch(Dispatchers.Main.immediate) {
-            try {
-                block()
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                AppLogger.e("TrackListCoordinator", "❌ Ошибка в корутине: ${t.message}")
-            }
-        }
-    }
-
-    private fun setLoading(loading: Boolean, notifyUi: Boolean = true) {
-        isCoordinatorLoading = loading
-        if (notifyUi) onLoadingChanged(loading)
-    }
-
     suspend fun loadNextPageChunk(): Boolean {
         if (isChunkLoading) return false
         isChunkLoading = true
         return try {
-            val nextChunk = allTrackIds.drop(currentOffset).take(pageSize)
+            val nextChunk = allTrackIds.drop(currentOffset).take(pageChunkSize)
             if (nextChunk.isNotEmpty()) {
                 val details = withContext(DispatcherIO) {
                     repository.getTracksDetails(nextChunk)
@@ -270,7 +334,7 @@ class TrackListCoordinator(
         initialChartPositions: Map<String, ChartPositionInfo> = emptyMap(),
         onTracksLoaded: (() -> Unit)? = null,
         fetchIdsAndTracksBlock: (suspend () -> Pair<List<String>, List<FullTrackInfo>>)? = null,
-        fetchIdsBlock: (suspend () -> List<String>)? = null
+        fetchIdsBlock: (suspend () -> List<String>)? = null,
     ) {
         paginationJob?.cancel()
         isDownloadedTracksScreen = false
@@ -292,9 +356,9 @@ class TrackListCoordinator(
 
         resetPagination()
         chartTrackPositions = initialChartPositions
-        setLoading(true, notifyUi = openScreen)
+        setLoadingState(true, notifyUi = openScreen)
 
-        paginationJob = launchSafe {
+        paginationJob = launchCoordinatorJob {
             if (openScreen) onError(null)
             yield()
             try {
@@ -355,7 +419,9 @@ class TrackListCoordinator(
                             if (detail != null) {
                                 playbackManager.setInitialTrack(detail)
                             }
-                        } catch (e: Exception) { if (e is CancellationException) throw e }
+                        } catch (e: Exception) {
+                            if (e is CancellationException) throw e
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -385,7 +451,8 @@ class TrackListCoordinator(
                         currentScreenTitle = "$cleanTitle [Офлайн-кеш]"
                         onError(null)
                         if (restoreTrackId != null) {
-                            val target = fallbackCached.firstOrNull { it.id == restoreTrackId || it.realId == restoreTrackId } ?: fallbackCached.firstOrNull()
+                            val target = fallbackCached.firstOrNull { it.id == restoreTrackId || it.realId == restoreTrackId }
+                                ?: fallbackCached.firstOrNull()
                             if (target != null) {
                                 playbackManager.setInitialTrack(target)
                             }
@@ -395,7 +462,7 @@ class TrackListCoordinator(
                     }
                 }
             } finally {
-                setLoading(false, notifyUi = openScreen)
+                setLoadingState(false, notifyUi = openScreen)
             }
         }
     }
@@ -403,8 +470,8 @@ class TrackListCoordinator(
     fun loadNextPage() {
         if (!canLoadMore || isCoordinatorLoading || isChunkLoading) return
 
-        launchSafe {
-            setLoading(true)
+        launchCoordinatorJob {
+            setLoadingState(true)
             try {
                 loadNextPageChunk()
             } catch (e: Exception) {
@@ -422,12 +489,12 @@ class TrackListCoordinator(
                         canLoadMore = false
                         currentScreenTitle = "$cleanTitle [Офлайн-кеш]"
                         onError(null)
-                        return@launchSafe
+                        return@launchCoordinatorJob
                     }
                 }
                 onError(e.message ?: e.toString())
             } finally {
-                setLoading(false)
+                setLoadingState(false)
             }
         }
     }
@@ -435,7 +502,7 @@ class TrackListCoordinator(
     fun loadAllRemainingPages() {
         if (isLoadingAllPages || !canLoadMore) return
 
-        launchSafe {
+        launchCoordinatorJob {
             isLoadingAllPages = true
             try {
                 while (canLoadMore) {
@@ -454,106 +521,15 @@ class TrackListCoordinator(
         }
     }
 
-    fun loadDownloadedTracksPlaylist(restoreTrackId: String? = null, previewOnly: Boolean = false) {
-        if (isCoordinatorLoading) return
-        currentScreenTitle = "Загруженная музыка"
-        isDownloadedTracksScreen = true
-        onSetTracksListVisible(true)
-        tracksListOrigin = TracksListOrigin.HOME
-        if (!previewOnly) playlistManager.currentOpenUserPlaylist = null
-        activeBrowsedFolderSource = null
-        activeBrowsedFolderPath = null
-        activeQueueSource = null
-        activeQueueFolderPath = null
-        activeQueueFolderName = "Загруженная музыка"
-        if (!previewOnly) recordSession(
-            LastPlaybackSession(
-                type = LastPlaybackType.DOWNLOADED,
-                title = "Загруженная музыка",
-                lastTrackId = restoreTrackId
-            )
-        )
-        launchSafe {
-            setLoading(true)
-            onError(null)
-            resetPagination()
-            try {
-                val tracks = withContext(DispatcherIO) {
-                    scanDownloadedTracks(getMusicStoragePath())
-                }
-                if (tracks.isNotEmpty()) {
-                    replaceTracks(tracks)
-                    allTrackIds = tracks.map { it.id }
-                    canLoadMore = false
-                    AppLogger.d("TrackListCoordinator", "Загружено с диска ${tracks.size} треков без сетевых запросов")
-                    if (!previewOnly && restoreTrackId != null) {
-                        val target = tracks.firstOrNull { it.id == restoreTrackId } ?: tracks.firstOrNull()
-                        if (target != null) {
-                            playbackManager.setInitialTrack(target)
-                        }
-                    }
-                } else {
-                    onError("На диске не найдено аудиофайлов в папке:\n${getMusicStoragePath()}")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onError("Ошибка чтения файлов с диска: ${e.message}")
-                AppLogger.e("TrackListCoordinator", "Ошибка чтения файлов с диска: ${e.message}")
-            } finally {
-                setLoading(false)
-            }
-        }
-    }
+    fun loadDownloadedTracksPlaylist(restoreTrackId: String? = null, previewOnly: Boolean = false) =
+        localLoader.loadDownloadedTracksPlaylist(restoreTrackId, previewOnly)
 
     fun loadArtistTracks(
         artistId: String,
         artistName: String? = null,
         restoreTrackId: String? = null,
-        recordPlaybackSession: Boolean = true
-    ) {
-        val title = if (!artistName.isNullOrBlank()) "Треки: $artistName" else "Треки исполнителя"
-        val cacheKey = "artist_$artistId"
-        if (recordPlaybackSession) {
-            recordSession(
-                LastPlaybackSession(
-                    type = LastPlaybackType.ARTIST,
-                    artistId = artistId,
-                    artistName = artistName,
-                    title = title,
-                    lastTrackId = restoreTrackId
-                )
-            )
-        }
-        if (isYouTubeArtistId(artistId)) {
-            startPagination(
-                title = title,
-                artistId = artistId,
-                artistName = artistName,
-                cacheKey = cacheKey,
-                restoreTrackId = restoreTrackId,
-                updatePlaylistContext = recordPlaybackSession,
-                fetchIdsAndTracksBlock = {
-                    withContext(DispatcherIO) {
-                        repository.getYouTubeArtistTracks(artistId)
-                    }
-                },
-            )
-        } else {
-            startPagination(
-                title = title,
-                artistId = artistId,
-                artistName = artistName,
-                cacheKey = cacheKey,
-                restoreTrackId = restoreTrackId,
-                updatePlaylistContext = recordPlaybackSession,
-            ) {
-                withContext(DispatcherIO) {
-                    repository.getTrackIds(artistId).result
-                }
-            }
-        }
-    }
+        recordPlaybackSession: Boolean = true,
+    ) = remoteLoader.loadArtistTracks(artistId, artistName, restoreTrackId, recordPlaybackSession)
 
     fun loadPlaylist(
         playlist: PlaylistInfo,
@@ -561,102 +537,14 @@ class TrackListCoordinator(
         origin: TracksListOrigin? = null,
         openScreen: Boolean = true,
         onTracksLoaded: (() -> Unit)? = null,
-    ) {
-        val title = playlist.title.ifBlank { "Плейлист" }
-        val isUserPlaylist = playlistManager.userPlaylists.any { it.kind == playlist.kind }
-        val kind = playlist.kind
-        val uuid = playlist.playlistUuid
-        val cacheKey = when {
-            kind != null && kind > 0L && playlist.uid > 0L -> "playlist_${playlist.uid}_${kind}"
-            !uuid.isNullOrBlank() -> "playlist_$uuid"
-            else -> "playlist_${playlist.title}"
-        }
-        recordSession(
-            LastPlaybackSession(
-                type = LastPlaybackType.YANDEX_USER_PLAYLIST,
-                uid = playlist.uid,
-                kind = playlist.kind,
-                title = title,
-                uuid = playlist.playlistUuid,
-                lastTrackId = restoreTrackId
-            )
-        )
-        if (kind != null && kind > 0L && playlist.uid > 0L) {
-            startPagination(
-                title = title,
-                cacheKey = cacheKey,
-                origin = origin,
-                userPlaylist = if (isUserPlaylist) playlist else null,
-                restoreTrackId = restoreTrackId,
-                openScreen = openScreen,
-                onTracksLoaded = onTracksLoaded,
-                fetchIdsAndTracksBlock = {
-                    withContext(DispatcherIO) {
-                        repository.getPlaylistWithTracksByUidKind(playlist.uid, kind)
-                    }
-                }
-            )
-        } else if (!uuid.isNullOrBlank()) {
-            startPagination(
-                title = title,
-                cacheKey = cacheKey,
-                origin = origin,
-                userPlaylist = if (isUserPlaylist) playlist else null,
-                restoreTrackId = restoreTrackId,
-                openScreen = openScreen,
-                onTracksLoaded = onTracksLoaded,
-                fetchIdsAndTracksBlock = {
-                    withContext(DispatcherIO) {
-                        try {
-                            repository.getPlaylistWithTracksByUuid(uuid)
-                        } catch (e: Throwable) {
-                            if (e is CancellationException) throw e
-                            val fallbackKind = playlist.kind ?: 0L
-                            repository.getPlaylistWithTracksByUidKind(playlist.uid, fallbackKind)
-                        }
-                    }
-                }
-            )
-        } else {
-            val fallbackKind = kind ?: 0L
-            startPagination(
-                title = title,
-                cacheKey = cacheKey,
-                origin = origin,
-                userPlaylist = if (isUserPlaylist) playlist else null,
-                restoreTrackId = restoreTrackId,
-                openScreen = openScreen,
-                onTracksLoaded = onTracksLoaded,
-                fetchIdsAndTracksBlock = {
-                    withContext(DispatcherIO) {
-                        repository.getPlaylistWithTracksByUidKind(playlist.uid, fallbackKind)
-                    }
-                }
-            )
-        }
-    }
+    ) = remoteLoader.loadPlaylist(playlist, restoreTrackId, origin, openScreen, onTracksLoaded)
 
     fun loadAlbumTracks(
         albumId: Long,
         albumTitle: String,
         restoreTrackId: String? = null,
-        origin: TracksListOrigin? = null
-    ) {
-        val title = if (albumTitle.isNotBlank()) "Альбом: $albumTitle" else "Альбом"
-        val cacheKey = "album_$albumId"
-        recordSession(LastPlaybackSession(type = LastPlaybackType.ALBUM, albumId = albumId, title = albumTitle, lastTrackId = restoreTrackId))
-        startPagination(
-            title = title,
-            cacheKey = cacheKey,
-            restoreTrackId = restoreTrackId,
-            origin = origin ?: if (hasActiveSearch()) TracksListOrigin.SEARCH else TracksListOrigin.HOME,
-            fetchIdsAndTracksBlock = {
-                withContext(DispatcherIO) {
-                    repository.getAlbumWithTracks(albumId)
-                }
-            }
-        )
-    }
+        origin: TracksListOrigin? = null,
+    ) = remoteLoader.loadAlbumTracks(albumId, albumTitle, restoreTrackId, origin)
 
     fun loadChart(
         chartId: String,
@@ -666,428 +554,46 @@ class TrackListCoordinator(
         restoreTrackId: String? = null,
         openScreen: Boolean = true,
         onTracksLoaded: (() -> Unit)? = null,
-    ) {
-        val resolvedChartId = chartId.ifBlank { "russia" }
-        val title = chartTitle?.takeIf { it.isNotBlank() } ?: preloadedChart?.title ?: "Чарт"
-        val cacheKey = "chart_$resolvedChartId"
-        val initialPositions = preloadedChart?.tracks.orEmpty().mapNotNull { entry ->
-            entry.chart?.let { entry.track.id to it }
-        }.toMap()
-        recordSession(
-            LastPlaybackSession(
-                type = LastPlaybackType.YANDEX_CHART,
-                chartId = resolvedChartId,
-                title = title,
-                lastTrackId = restoreTrackId
-            )
-        )
-        startPagination(
-            title = title,
-            cacheKey = cacheKey,
-            origin = origin,
-            restoreTrackId = restoreTrackId,
-            openScreen = openScreen,
-            initialChartPositions = initialPositions,
-            onTracksLoaded = onTracksLoaded,
-            fetchIdsAndTracksBlock = {
-                val resolvedChart = withContext(DispatcherIO) {
-                    val fresh = if (preloadedChart != null && preloadedChart.tracks.size >= 15 && restoreTrackId == null) {
-                        preloadedChart
-                    } else {
-                        repository.getChart(resolvedChartId) ?: preloadedChart
-                    }
-                    fresh
-                }
-                if (resolvedChart != null && resolvedChart.tracks.isNotEmpty()) {
-                    val positions = resolvedChart.tracks.mapNotNull { entry ->
-                        entry.chart?.let { entry.track.id to it }
-                    }.toMap()
-                    withContext(Dispatchers.Main.immediate) {
-                        chartTrackPositions = positions
-                    }
-                    val richTracks = resolvedChart.tracks.map { it.track }
-                    Pair(richTracks.map { it.id }, richTracks)
-                } else {
-                    val uuid = resolvedChart?.playlistUuid ?: preloadedChart?.playlistUuid.orEmpty()
-                    val uid = resolvedChart?.uid ?: preloadedChart?.uid ?: 0L
-                    val kind = resolvedChart?.kind ?: preloadedChart?.kind ?: 0L
-                    when {
-                        uuid.isNotBlank() -> withContext(DispatcherIO) { repository.getPlaylistWithTracksByUuid(uuid) }
-                        uid > 0L && kind > 0L -> withContext(DispatcherIO) { repository.getPlaylistWithTracksByUidKind(uid, kind) }
-                        else -> throw IllegalStateException("Чарт '$title' временно недоступен")
-                    }
-                }
-            }
-        )
-    }
+    ) = remoteLoader.loadChart(chartId, chartTitle, preloadedChart, origin, restoreTrackId, openScreen, onTracksLoaded)
 
     fun loadPlaylistTracks(
         uid: Long,
         kind: Long,
         playlistTitle: String? = null,
         restoreTrackId: String? = null,
-        origin: TracksListOrigin? = null
-    ) {
-        val title = if (!playlistTitle.isNullOrBlank()) playlistTitle else "Треки плейлиста"
-        val cacheKey = "playlist_${uid}_${kind}"
-        recordSession(
-            LastPlaybackSession(
-                type = LastPlaybackType.YANDEX_USER_PLAYLIST,
-                uid = uid,
-                kind = kind,
-                title = title,
-                lastTrackId = restoreTrackId
-            )
-        )
-        startPagination(
-            title = title,
-            cacheKey = cacheKey,
-            origin = origin,
-            restoreTrackId = restoreTrackId,
-            fetchIdsAndTracksBlock = {
-                withContext(DispatcherIO) {
-                    repository.getPlaylistWithTracksByUidKind(uid, kind)
-                }
-            }
-        )
-    }
+        origin: TracksListOrigin? = null,
+    ) = remoteLoader.loadPlaylistTracks(uid, kind, playlistTitle, restoreTrackId, origin)
 
     fun loadPlaylistByUuid(
         uuid: String,
         playlistTitle: String? = null,
         restoreTrackId: String? = null,
-        origin: TracksListOrigin? = null
-    ) {
-        val title = playlistTitle ?: "Плейлист"
-        val cacheKey = "playlist_$uuid"
-        recordSession(
-            LastPlaybackSession(
-                type = LastPlaybackType.YANDEX_UUID,
-                uuid = uuid,
-                title = title,
-                lastTrackId = restoreTrackId
-            )
-        )
-        startPagination(
-            title = title,
-            cacheKey = cacheKey,
-            origin = origin,
-            restoreTrackId = restoreTrackId,
-            fetchIdsAndTracksBlock = {
-                withContext(DispatcherIO) {
-                    repository.getPlaylistWithTracksByUuid(uuid)
-                }
-            }
-        )
-    }
+        origin: TracksListOrigin? = null,
+    ) = remoteLoader.loadPlaylistByUuid(uuid, playlistTitle, restoreTrackId, origin)
 
-    fun loadLikesPlaylist(restoreTrackId: String? = null) {
-        recordSession(
-            LastPlaybackSession(
-                type = LastPlaybackType.YANDEX_LIKES,
-                title = "Мне нравится",
-                lastTrackId = restoreTrackId
-            )
-        )
-        startPagination(
-            title = "Мне нравится",
-            cacheKey = "likes",
-            restoreTrackId = restoreTrackId,
-            fetchIdsAndTracksBlock = {
-                playlistManager.awaitLikedStoreLoaded()
-                val (yandexIds, yandexTracks) = try {
-                    withContext(DispatcherIO) {
-                        val uuid = repository.getLikesPlaylistUuid()
-                        if (uuid.isBlank()) {
-                            emptyList<String>() to emptyList()
-                        } else {
-                            repository.getPlaylistWithTracksByUuid(uuid)
-                        }
-                    }
-                } catch (e: Throwable) {
-                    if (e is CancellationException) throw e
-                    emptyList<String>() to emptyList()
-                }
+    fun loadLikesPlaylist(restoreTrackId: String? = null) = remoteLoader.loadLikesPlaylist(restoreTrackId)
 
-                if (yandexTracks.isNotEmpty()) {
-                    playlistManager.likedTracksStore.mergeSyncedEntries(yandexTracks.map { it.toLikedTrackEntry() })
-                }
-
-                val yandexLookup = yandexTracks.mapTo(HashSet()) { it.toLikedTrackEntry().key }
-                val yandexIdLookup = yandexIds.mapTo(HashSet()) { normalizeCanonicalTrackId(it) }
-                val localAndExternalTracks = withContext(DispatcherIO) {
-                    playlistManager.getLikedTracksForList().filter { track ->
-                        val entryKey = track.toLikedTrackEntry().key
-                        val normId = normalizeCanonicalTrackId(track.id)
-                        entryKey !in yandexLookup && normId !in yandexIdLookup
-                    }
-                }
-                val mergedTracks = localAndExternalTracks + yandexTracks
-                val mergedIds = if (yandexTracks.isNotEmpty() || localAndExternalTracks.isNotEmpty()) {
-                    mergedTracks.map { it.id }
-                } else {
-                    yandexIds
-                }
-                mergedIds to mergedTracks
-            }
-        )
-    }
-
-    fun loadHistory(restoreTrackId: String? = null) {
-        recordSession(
-            LastPlaybackSession(
-                type = LastPlaybackType.YANDEX_HISTORY,
-                title = "История прослушиваний",
-                lastTrackId = restoreTrackId
-            )
-        )
-        startPagination(
-            title = "История прослушиваний",
-            cacheKey = "history",
-            restoreTrackId = restoreTrackId,
-            fetchIdsAndTracksBlock = {
-                val localTracks = getLocalHistoryTracks()
-                val yandexIds = if (getAccessToken().isNotBlank()) {
-                    try {
-                        withContext(DispatcherIO) {
-                            repository.getHistoryTrackIds()
-                        }
-                    } catch (e: Throwable) {
-                        if (e is CancellationException) throw e
-                        emptyList()
-                    }
-                } else {
-                    emptyList()
-                }
-                val localIdSet = localTracks.mapTo(HashSet(localTracks.size * 2)) { normalizeCanonicalTrackId(it.id) }
-                val extraYandexIds = yandexIds.filter { normalizeCanonicalTrackId(it) !in localIdSet }
-                val mergedIds = localTracks.map { it.id } + extraYandexIds
-                val initialYandexCount = (pageSize - localTracks.size).coerceAtLeast(0)
-                val initialYandexTracks = if (initialYandexCount > 0 && extraYandexIds.isNotEmpty()) {
-                    try {
-                        withContext(DispatcherIO) {
-                            repository.getTracksDetails(extraYandexIds.take(initialYandexCount)).result
-                        }
-                    } catch (e: Throwable) {
-                        if (e is CancellationException) throw e
-                        emptyList()
-                    }
-                } else {
-                    emptyList()
-                }
-                mergedIds to (localTracks + initialYandexTracks)
-            }
-        )
-    }
+    fun loadHistory(restoreTrackId: String? = null) = remoteLoader.loadHistory(restoreTrackId)
 
     fun openLocalPlaylist(
         playlist: LocalPlaylist,
         restoreTrackId: String? = null,
         autoPlayFirst: Boolean = false,
-        previewOnly: Boolean = false
-    ) {
-        if (isCoordinatorLoading) return
-        if (!previewOnly) {
-            recordSession(
-                LastPlaybackSession(
-                    type = LastPlaybackType.LOCAL_PLAYLIST,
-                    id = playlist.id,
-                    title = playlist.title,
-                    lastTrackId = restoreTrackId
-                )
-            )
-        }
-        currentScreenTitle = playlist.title
-        isDownloadedTracksScreen = true
-        onSetTracksListVisible(true)
-        tracksListOrigin = TracksListOrigin.HOME
-        if (!previewOnly) playlistManager.currentOpenUserPlaylist = null
-        activeBrowsedFolderSource = null
-        activeBrowsedFolderPath = null
-        activeQueueSource = null
-        activeQueueFolderPath = null
-        activeQueueFolderName = playlist.title
-        launchSafe {
-            setLoading(true)
-            onError(null)
-            resetPagination()
-            try {
-                val tracks = withContext(DispatcherIO) {
-                    getTracksFromLocalPaths(playlist.trackPaths)
-                }
-                if (tracks.isNotEmpty()) {
-                    replaceTracks(tracks)
-                    allTrackIds = tracks.map { it.id }
-                    canLoadMore = false
-                    AppLogger.d("TrackListCoordinator", "Открыт локальный плейлист '${playlist.title}' (${tracks.size} треков)")
-                    if (tracks.size < playlist.trackPaths.size) {
-                        AppLogger.d("TrackListCoordinator", "Найдено ${tracks.size} из ${playlist.trackPaths.size} треков плейлиста '${playlist.title}'")
-                    }
-                    if (!previewOnly && autoPlayFirst) {
-                        val target = restoreTrackId?.let { rid ->
-                            tracks.firstOrNull { it.id == rid || it.realId == rid }
-                        } ?: tracks.first()
-                        onPlayTrack(
-                            target.id,
-                            target.title,
-                            target.artists.firstOrNull()?.name ?: "",
-                            null,
-                            true,
-                            false,
-                            TrackPlaySource.PLAY
-                        )
-                    } else if (!previewOnly && restoreTrackId != null) {
-                        val target = tracks.firstOrNull { it.id == restoreTrackId || it.realId == restoreTrackId } ?: tracks.firstOrNull()
-                        if (target != null) {
-                            playbackManager.setInitialTrack(target)
-                        }
-                    } else if (!previewOnly) {
-                        val first = tracks.firstOrNull()
-                        if (first != null) {
-                            playbackManager.setInitialTrack(first)
-                        }
-                    }
-                } else {
-                    loadedTracks.clear()
-                    allTrackIds = emptyList()
-                    if (playlist.trackPaths.isEmpty()) {
-                        onError("Плейлист '${playlist.title}' пуст.")
-                    } else {
-                        onError("В плейлисте '${playlist.title}' ${playlist.trackPaths.size} трек(ов), но файлы еще не скачаны на это устройство. Откройте YamSync («Синхронизация») для быстрой загрузки файлов.")
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onError("Ошибка чтения плейлиста: ${e.message}")
-            } finally {
-                setLoading(false)
-            }
-        }
-    }
+        previewOnly: Boolean = false,
+    ) = localLoader.openLocalPlaylist(playlist, restoreTrackId, autoPlayFirst, previewOnly)
 
-    fun openCustomSource(source: CustomMediaSource, restoreTrackId: String? = null, previewOnly: Boolean = false) {
-        if (isCoordinatorLoading) return
-        if (!previewOnly) recordSession(
-            LastPlaybackSession(
-                type = LastPlaybackType.CUSTOM_SOURCE,
-                sourceId = source.id,
-                path = source.path,
-                title = source.name,
-                lastTrackId = restoreTrackId
-            )
-        )
-        currentScreenTitle = source.name
-        isDownloadedTracksScreen = true
-        onSetTracksListVisible(true)
-        tracksListOrigin = TracksListOrigin.HOME
-        if (!previewOnly) playlistManager.currentOpenUserPlaylist = null
-        val isDir = source.type == LocalSourceType.FOLDER
-        activeBrowsedFolderSource = null
-        activeBrowsedFolderPath = null
-        activeQueueSource = if (isDir) source else null
-        activeQueueFolderPath = if (isDir) source.path else null
-        activeQueueFolderName = source.name
-        launchSafe {
-            setLoading(true)
-            onError(null)
-            resetPagination()
-            try {
-                val tracks = withContext(DispatcherIO) {
-                    localMediaManager.getTracksForSource(source)
-                }
-                if (tracks.isNotEmpty()) {
-                    replaceTracks(tracks)
-                    allTrackIds = tracks.map { it.id }
-                    canLoadMore = false
-                    AppLogger.d("TrackListCoordinator", "Открыт пользовательский источник '${source.name}' (${tracks.size} треков)")
-                    if (!previewOnly && restoreTrackId != null) {
-                        val target = tracks.firstOrNull { it.id == restoreTrackId || it.realId == restoreTrackId } ?: tracks.firstOrNull()
-                        if (target != null) {
-                            playbackManager.setInitialTrack(target)
-                        }
-                    }
-                } else {
-                    onError("В источнике '${source.name}' нет доступных аудиофайлов.")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onError("Ошибка чтения источника: ${e.message}")
-            } finally {
-                setLoading(false)
-            }
-        }
-    }
+    fun openCustomSource(source: CustomMediaSource, restoreTrackId: String? = null, previewOnly: Boolean = false) =
+        localLoader.openCustomSource(source, restoreTrackId, previewOnly)
 
-    fun browseFolder(folderPath: String, rootPath: String? = null): FolderListing {
-        return localMediaManager.browseFolder(folderPath, rootPath)
-    }
+    fun browseFolder(folderPath: String, rootPath: String? = null): FolderListing =
+        localLoader.browseFolder(folderPath, rootPath)
 
     fun playFolder(
         folderPath: String,
         folderName: String,
         source: CustomMediaSource? = null,
-        isRecursive: Boolean = true
-    ) {
-        if (isCoordinatorLoading) return
-        recordSession(
-            LastPlaybackSession(
-                type = LastPlaybackType.CUSTOM_FOLDER,
-                sourceId = source?.id,
-                path = folderPath,
-                title = folderName,
-                isRecursive = isRecursive
-            )
-        )
-        activeBrowsedFolderSource = source
-        activeBrowsedFolderPath = folderPath
-        tracksListOrigin = if (source != null) TracksListOrigin.FOLDER_BROWSER else TracksListOrigin.HOME
-        activeQueueSource = source
-        activeQueueFolderPath = folderPath
-        activeQueueFolderName = folderName
-        currentScreenTitle = folderName
-        isDownloadedTracksScreen = true
-        onSetTracksListVisible(true)
-        playlistManager.currentOpenUserPlaylist = null
-        launchSafe {
-            setLoading(true)
-            onError(null)
-            resetPagination()
-            try {
-                val tracks = withContext(DispatcherIO) {
-                    if (isRecursive) {
-                        scanDownloadedTracks(folderPath)
-                    } else {
-                        localMediaManager.browseFolder(folderPath).tracks
-                    }
-                }
-                if (tracks.isNotEmpty()) {
-                    replaceTracks(tracks)
-                    allTrackIds = tracks.map { it.id }
-                    canLoadMore = false
-                    AppLogger.i("TrackListCoordinator", "Запущена папка '$folderName' (рекурсивно: $isRecursive, ${tracks.size} треков)")
-                    val first = tracks.first()
-                    onPlayTrack(
-                        first.id,
-                        first.title,
-                        first.artists.firstOrNull()?.name ?: "Unknown Artist",
-                        first.albums.firstOrNull()?.id,
-                        true,
-                        false,
-                        TrackPlaySource.PLAY
-                    )
-                } else {
-                    onError("В папке '$folderName' нет аудиофайлов.")
-                }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                onError("Ошибка чтения папки: ${e.message}")
-            } finally {
-                setLoading(false)
-            }
-        }
-    }
+        isRecursive: Boolean = true,
+    ) = localLoader.playFolder(folderPath, folderName, source, isRecursive)
 
     fun openFolderPlaylist(
         folderPath: String,
@@ -1096,286 +602,27 @@ class TrackListCoordinator(
         restoreTrackId: String? = null,
         isRecursive: Boolean = true,
         previewOnly: Boolean = false,
-        origin: TracksListOrigin = if (source != null) TracksListOrigin.FOLDER_BROWSER else TracksListOrigin.HOME
-    ) {
-        if (isCoordinatorLoading) return
-        if (!previewOnly) {
-            recordSession(
-                LastPlaybackSession(
-                    type = LastPlaybackType.CUSTOM_FOLDER,
-                    sourceId = source?.id,
-                    path = folderPath,
-                    title = folderName,
-                    isRecursive = isRecursive,
-                    lastTrackId = restoreTrackId
-                )
-            )
-        }
-        activeBrowsedFolderSource = source
-        activeBrowsedFolderPath = folderPath
-        tracksListOrigin = origin
-        activeQueueSource = source
-        activeQueueFolderPath = folderPath
-        activeQueueFolderName = folderName
-        currentScreenTitle = folderName
-        isDownloadedTracksScreen = true
-        onSetTracksListVisible(true)
-        if (!previewOnly) playlistManager.currentOpenUserPlaylist = null
-        launchSafe {
-            setLoading(true)
-            onError(null)
-            resetPagination()
-            try {
-                val tracks = withContext(DispatcherIO) {
-                    if (isRecursive) {
-                        scanDownloadedTracks(folderPath)
-                    } else {
-                        localMediaManager.browseFolder(folderPath).tracks
-                    }
-                }
-                if (tracks.isNotEmpty()) {
-                    replaceTracks(tracks)
-                    allTrackIds = tracks.map { it.id }
-                    canLoadMore = false
-                    AppLogger.d("TrackListCoordinator", "Восстановлена папка '$folderName' (рекурсивно: $isRecursive, ${tracks.size} треков)")
-                    if (!previewOnly && restoreTrackId != null) {
-                        val target = tracks.firstOrNull { it.id == restoreTrackId || it.realId == restoreTrackId } ?: tracks.firstOrNull()
-                        if (target != null) {
-                            playbackManager.setInitialTrack(target)
-                        }
-                    }
-                } else {
-                    onError("В папке '$folderName' нет аудиофайлов.")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onError("Ошибка чтения папки: ${e.message}")
-            } finally {
-                setLoading(false)
-            }
-        }
-    }
+        origin: TracksListOrigin = if (source != null) TracksListOrigin.FOLDER_BROWSER else TracksListOrigin.HOME,
+    ) = localLoader.openFolderPlaylist(folderPath, folderName, source, restoreTrackId, isRecursive, previewOnly, origin)
 
     fun playSingleLocalTrack(
         track: FullTrackInfo,
         folderTracks: List<FullTrackInfo> = listOf(track),
         folderName: String? = null,
         folderPath: String? = null,
-        source: CustomMediaSource? = null
-    ) {
-        val title = folderName?.takeIf { it.isNotBlank() } ?: track.title
-        if (!folderPath.isNullOrBlank()) {
-            recordSession(
-                LastPlaybackSession(
-                    type = LastPlaybackType.CUSTOM_FOLDER,
-                    sourceId = source?.id,
-                    path = folderPath,
-                    title = title,
-                    isRecursive = false,
-                    lastTrackId = track.id,
-                    lastTrackTitle = track.title,
-                    lastArtistName = track.artists.firstOrNull()?.name,
-                    lastCoverUri = track.coverUri
-                )
-            )
-        } else if (source != null) {
-            recordSession(
-                LastPlaybackSession(
-                    type = LastPlaybackType.CUSTOM_SOURCE,
-                    sourceId = source.id,
-                    path = source.path,
-                    title = source.name,
-                    isRecursive = false,
-                    lastTrackId = track.id,
-                    lastTrackTitle = track.title,
-                    lastArtistName = track.artists.firstOrNull()?.name,
-                    lastCoverUri = track.coverUri
-                )
-            )
-        }
-        currentScreenTitle = title
-        activeBrowsedFolderSource = source
-        activeBrowsedFolderPath = folderPath
-        tracksListOrigin = if (source != null) TracksListOrigin.FOLDER_BROWSER else TracksListOrigin.HOME
-        activeQueueSource = source
-        activeQueueFolderPath = folderPath
-        activeQueueFolderName = title
-        isDownloadedTracksScreen = true
-        onSetTracksListVisible(true)
-        playlistManager.currentOpenUserPlaylist = null
-        resetPagination()
-        val queue = if (folderTracks.contains(track)) folderTracks else (listOf(track) + folderTracks)
-        replaceTracks(queue)
-        allTrackIds = queue.map { it.id }
-        canLoadMore = false
-        onPlayTrack(
-            track.id,
-            track.title,
-            track.artists.firstOrNull()?.name ?: "Unknown Artist",
-            track.albums.firstOrNull()?.id,
-            true,
-            false,
-            TrackPlaySource.PLAY
-        )
-    }
+        source: CustomMediaSource? = null,
+    ) = localLoader.playSingleLocalTrack(track, folderTracks, folderName, folderPath, source)
 
-    fun playTrackByExternalId(trackId: String) {
-        launchSafe {
-            try {
-                val response = withContext(DispatcherIO) {
-                    repository.getTracksDetails(listOf(trackId))
-                }
-                val trackInfo = response.result.firstOrNull()
-                if (trackInfo != null) {
-                    if (loadedTracks.none { it.id == trackInfo.id }) {
-                        loadedTracks.add(0, trackInfo)
-                    }
-                    if (!allTrackIds.contains(trackInfo.id)) {
-                        allTrackIds = listOf(trackInfo.id) + allTrackIds
-                    }
-                    val artistName = trackInfo.artists.firstOrNull()?.name ?: "Unknown Artist"
-                    val albumId = trackInfo.albums.firstOrNull()?.id
-                    onPlayTrack(
-                        trackInfo.id,
-                        trackInfo.title,
-                        artistName,
-                        albumId,
-                        true,
-                        false,
-                        TrackPlaySource.PLAY
-                    )
-                } else {
-                    onError("Трек не найден: $trackId")
-                }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                onError("Не удалось загрузить трек: ${e.message}")
-            }
-        }
-    }
+    fun playTrackByExternalId(trackId: String) = remoteLoader.playTrackByExternalId(trackId)
 
-    fun restorePlaylistSession(session: LastPlaybackSession, wasTracksListVisible: Boolean = true) {
-        when (session.type) {
-            LastPlaybackType.DOWNLOADED -> {
-                loadDownloadedTracksPlaylist(restoreTrackId = session.lastTrackId)
-                if (!wasTracksListVisible) onSetTracksListVisible(false)
-            }
-            LastPlaybackType.LOCAL_PLAYLIST -> {
-                launchSafe {
-                    if (playlistManager.localPlaylists.isEmpty()) {
-                        val list = withContext(DispatcherIO) {
-                            io.github.audiz.loadLocalPlaylists(getMusicStoragePath())
-                        }
-                        if (list.isNotEmpty()) {
-                            playlistManager.localPlaylists.clear()
-                            playlistManager.localPlaylists.addAll(list)
-                        }
-                    }
-                    val playlist = playlistManager.localPlaylists.firstOrNull {
-                        it.id == session.id || it.title.equals(session.title, ignoreCase = true)
-                    }
-                    if (playlist != null) {
-                        openLocalPlaylist(playlist, restoreTrackId = session.lastTrackId)
-                    } else {
-                        loadDownloadedTracksPlaylist(restoreTrackId = session.lastTrackId)
-                    }
-                    if (!wasTracksListVisible) onSetTracksListVisible(false)
-                }
-            }
-            LastPlaybackType.CUSTOM_SOURCE -> {
-                val path = session.path
-                val source = localMediaManager.customSources.firstOrNull { it.id == session.sourceId || it.path == path }
-                if (source != null) {
-                    openCustomSource(source, restoreTrackId = session.lastTrackId)
-                } else if (!path.isNullOrBlank()) {
-                    openFolderPlaylist(
-                        folderPath = path,
-                        folderName = session.title ?: "Папка",
-                        restoreTrackId = session.lastTrackId,
-                        isRecursive = session.isRecursive
-                    )
-                } else {
-                    loadDownloadedTracksPlaylist(restoreTrackId = session.lastTrackId)
-                }
-                if (!wasTracksListVisible) onSetTracksListVisible(false)
-            }
-            LastPlaybackType.CUSTOM_FOLDER -> {
-                val path = session.path
-                if (!path.isNullOrBlank()) {
-                    val source = localMediaManager.customSources.firstOrNull { it.id == session.sourceId || it.path == path }
-                    openFolderPlaylist(
-                        folderPath = path,
-                        folderName = session.title ?: "Папка",
-                        source = source,
-                        restoreTrackId = session.lastTrackId,
-                        isRecursive = session.isRecursive
-                    )
-                } else {
-                    loadDownloadedTracksPlaylist(restoreTrackId = session.lastTrackId)
-                }
-                if (!wasTracksListVisible) onSetTracksListVisible(false)
-            }
-            LastPlaybackType.YANDEX_USER_PLAYLIST -> {
-                val kind = session.kind
-                val uid = session.uid
-                val uuid = session.uuid
-                val title = session.title ?: "Плейлист"
-                if (kind != null && kind > 0L && uid != null && uid > 0L) {
-                    loadPlaylistTracks(uid, kind, title, restoreTrackId = session.lastTrackId)
-                } else if (!uuid.isNullOrBlank()) {
-                    loadPlaylistByUuid(uuid, title, restoreTrackId = session.lastTrackId)
-                } else {
-                    loadDownloadedTracksPlaylist(restoreTrackId = session.lastTrackId)
-                }
-                if (!wasTracksListVisible) onSetTracksListVisible(false)
-            }
-            LastPlaybackType.YANDEX_UUID -> {
-                val uuid = session.uuid
-                if (!uuid.isNullOrBlank()) {
-                    loadPlaylistByUuid(uuid, session.title, restoreTrackId = session.lastTrackId)
-                } else {
-                    loadDownloadedTracksPlaylist(restoreTrackId = session.lastTrackId)
-                }
-                if (!wasTracksListVisible) onSetTracksListVisible(false)
-            }
-            LastPlaybackType.YANDEX_CHART -> {
-                val chartId = session.chartId ?: "russia"
-                loadChart(chartId, chartTitle = session.title, restoreTrackId = session.lastTrackId)
-                if (!wasTracksListVisible) onSetTracksListVisible(false)
-            }
-            LastPlaybackType.YANDEX_LIKES -> {
-                loadLikesPlaylist(restoreTrackId = session.lastTrackId)
-                if (!wasTracksListVisible) onSetTracksListVisible(false)
-            }
-            LastPlaybackType.YANDEX_HISTORY -> {
-                loadHistory(restoreTrackId = session.lastTrackId)
-                if (!wasTracksListVisible) onSetTracksListVisible(false)
-            }
-            LastPlaybackType.ARTIST -> {
-                val artistId = session.artistId
-                if (!artistId.isNullOrBlank()) {
-                    loadArtistTracks(artistId, session.artistName, restoreTrackId = session.lastTrackId)
-                } else {
-                    loadDownloadedTracksPlaylist(restoreTrackId = session.lastTrackId)
-                }
-                if (!wasTracksListVisible) onSetTracksListVisible(false)
-            }
-            LastPlaybackType.ALBUM -> {
-                session.albumId?.let { loadAlbumTracks(it, session.title.orEmpty(), session.lastTrackId) }
-                if (!wasTracksListVisible) onSetTracksListVisible(false)
-            }
-            LastPlaybackType.WAVE -> {
-                // Волна обрабатывается WaveManager
-            }
-        }
-    }
+    fun restorePlaylistSession(session: LastPlaybackSession, wasTracksListVisible: Boolean = true) =
+        sessionRestorer.restorePlaylistSession(session, wasTracksListVisible)
 
     fun openQueueView(
         origin: TracksListOrigin = TracksListOrigin.HOME,
         isWaveMode: Boolean = false,
         waveTracks: List<FullTrackInfo> = emptyList(),
-        waveTitle: String? = null
+        waveTitle: String? = null,
     ) {
         if (isWaveMode && waveTracks.isNotEmpty()) {
             // Очередь Волны отображается напрямую из waveTracks через displayedTracks;
@@ -1406,7 +653,7 @@ class TrackListCoordinator(
         waveTracks: List<FullTrackInfo> = emptyList(),
         waveTitle: String? = null,
         isTracksListVisible: Boolean,
-        setTracksListVisible: (Boolean) -> Unit
+        setTracksListVisible: (Boolean) -> Unit,
     ) {
         if (isTracksListVisible) {
             setTracksListVisible(false)
