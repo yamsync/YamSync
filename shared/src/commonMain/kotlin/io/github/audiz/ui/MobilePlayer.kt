@@ -611,6 +611,7 @@ internal fun MobileFullPlayerSheet(
                         onManageTrackRemoval = inertPreviewAction,
                         onSaveOrManageTrack = inertPreviewAction,
                         onAddToPlaylist = inertPreviewAction,
+                        onOpenSleepTimer = previewAction(actions.onOpenSleepTimer != null),
                     )
                 }
                 Box(
@@ -846,6 +847,7 @@ private fun MobileFullPlayerPage(
             onSeek = actions.onSeek,
             modifier = Modifier.padding(top = 10.dp).then(controlModifier),
             interactive = !isPreview,
+            onOpenSleepTimer = actions.onOpenSleepTimer,
         )
 
         val playButtonSize = if (isNarrow) 58.dp else 68.dp

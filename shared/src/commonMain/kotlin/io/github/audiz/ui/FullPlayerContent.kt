@@ -239,6 +239,7 @@ internal fun FullPlayerTimeline(
     touchTargetHeight: Dp = 36.dp,
     thumbSize: Dp = 0.dp,
     interactive: Boolean = true,
+    onOpenSleepTimer: (() -> Unit)? = null,
 ) {
     var seekPreview by remember(state.trackId) { mutableStateOf<Float?>(null) }
     val currentMs = seekPreview?.let(state::positionAt) ?: state.currentPositionMs
@@ -270,24 +271,34 @@ internal fun FullPlayerTimeline(
                 modifier = Modifier.align(Alignment.CenterStart)
             )
 
-            val centerMeta = buildList {
-                state.trackSourceLabel?.let(::add)
-                state.bitrate?.takeIf { it > 0 }?.let { bitrate ->
-                    add(if (bitrate >= 1000) "${bitrate / 1000}M" else "${bitrate}k")
-                }
-            }.joinToString(" · ")
-            if (centerMeta.isNotEmpty()) {
-                Text(
-                    text = centerMeta,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.Normal
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.align(Alignment.Center)
+            val sleepLabel = state.sleepTimerLabel
+            if (sleepLabel != null && onOpenSleepTimer != null) {
+                SleepTimerChip(
+                    label = sleepLabel,
+                    onClick = if (interactive) onOpenSleepTimer else null,
+                    compact = true,
+                    modifier = Modifier.align(Alignment.Center),
                 )
+            } else {
+                val centerMeta = buildList {
+                    state.trackSourceLabel?.let(::add)
+                    state.bitrate?.takeIf { it > 0 }?.let { bitrate ->
+                        add(if (bitrate >= 1000) "${bitrate / 1000}M" else "${bitrate}k")
+                    }
+                }.joinToString(" · ")
+                if (centerMeta.isNotEmpty()) {
+                    Text(
+                        text = centerMeta,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Normal
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
             }
 
             Text(

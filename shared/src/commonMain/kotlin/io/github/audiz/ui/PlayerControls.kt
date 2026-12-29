@@ -1,11 +1,16 @@
 package io.github.audiz.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
@@ -30,11 +35,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.audiz.player.PlayerActions
 import io.github.audiz.player.PlayerUiState
 import kotlinx.coroutines.delay
@@ -321,12 +330,63 @@ internal fun FullPlayerAuxiliaryControls(
                         share()
                     }
                 },
+                sleepTimerLabel = state.sleepTimerLabel,
+                onOpenSleepTimer = actions.onOpenSleepTimer,
                 size = actionButtonSize,
                 iconSize = actionIconSize,
                 defaultTint = defaultActionTint,
                 modifier = controlModifier,
             )
         }
+    }
+}
+
+@Composable
+internal fun SleepTimerChip(
+    label: String,
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val container = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+    val border = primary.copy(alpha = 0.45f)
+    val clickModifier = if (onClick != null) {
+        Modifier
+            .clickable(onClick = onClick)
+            .pointerHoverIcon(PointerIcon.Hand)
+    } else {
+        Modifier
+    }
+
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(container, CircleShape)
+            .border(0.5.dp, border, CircleShape)
+            .then(clickModifier)
+            .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 2.dp else 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Bedtime,
+            contentDescription = "Таймер сна: $label",
+            tint = primary,
+            modifier = Modifier.size(if (compact) 11.dp else 13.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = if (compact) 10.sp else 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
+            ),
+            color = primary,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -338,6 +398,8 @@ internal fun PlayerMoreMenuButton(
     onOpenLyrics: (() -> Unit)?,
     onOpenTrackInfo: (() -> Unit)? = null,
     onShareTrack: (() -> Unit)?,
+    sleepTimerLabel: String? = null,
+    onOpenSleepTimer: (() -> Unit)? = null,
     size: Dp,
     iconSize: Dp,
     defaultTint: Color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
@@ -359,7 +421,11 @@ internal fun PlayerMoreMenuButton(
             }
         } else {
             val icon = if (justCopiedShare) Icons.Filled.Check else Icons.Filled.MoreVert
-            val tint = if (justCopiedShare) Color(0xFF1D9E75) else defaultTint
+            val tint = when {
+                justCopiedShare -> Color(0xFF1D9E75)
+                sleepTimerLabel != null -> MaterialTheme.colorScheme.primary
+                else -> defaultTint
+            }
             GhostIconButton(
                 icon = icon,
                 contentDescription = if (justCopiedShare) "Ссылка скопирована" else "Ещё действия",
@@ -428,6 +494,31 @@ internal fun PlayerMoreMenuButton(
                     onClick = {
                         menuExpanded = false
                         onShareTrack()
+                    },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                )
+            }
+            if (onOpenSleepTimer != null) {
+                val isTimerActive = sleepTimerLabel != null
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (isTimerActive) "Таймер сна · $sleepTimerLabel" else "Таймер сна",
+                            color = if (isTimerActive) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Bedtime,
+                            contentDescription = null,
+                            tint = if (isTimerActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onOpenSleepTimer()
                     },
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 )

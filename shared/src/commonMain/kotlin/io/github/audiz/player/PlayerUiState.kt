@@ -42,6 +42,7 @@ data class PlayerUiState(
     val trackId: String? = null,
     val trackArtists: List<FullArtistInfo> = emptyList(),
     val isSpectrumVisualizerEnabled: Boolean = true,
+    val sleepTimerLabel: String? = null,
 ) {
     val isActivelyPlaying: Boolean
         get() = isPlaying && !isPaused
@@ -94,6 +95,7 @@ data class PlayerActions(
     val onManageTrackRemoval: (() -> Unit)? = null,
     val onOpenEqualizer: (() -> Unit)? = null,
     val onOpenQueue: (() -> Unit)? = null,
+    val onOpenSleepTimer: (() -> Unit)? = null,
     val onOpenArtist: ((FullArtistInfo) -> Unit)? = null,
     val onExpandMobilePlayer: (() -> Unit)? = null,
     val onResetWave: (() -> Unit)? = null,

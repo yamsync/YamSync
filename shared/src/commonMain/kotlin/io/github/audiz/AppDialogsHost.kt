@@ -47,6 +47,8 @@ import io.github.audiz.ui.PlaylistsDialogUiState
 import io.github.audiz.ui.SettingsActions
 import io.github.audiz.ui.SettingsDialog
 import io.github.audiz.ui.SettingsState
+import io.github.audiz.ui.SleepTimerActions
+import io.github.audiz.ui.SleepTimerDialog
 import io.github.audiz.ui.TrackInfoDialog
 import io.github.audiz.ui.UpNextDialog
 import io.github.audiz.ui.WaveThemesActions
@@ -395,6 +397,20 @@ internal fun AppDialogsHost(
             onAddSimilarTrackToPlaylist = { simTrack ->
                 onDialogChange(AppDialog.AddToPlaylist(simTrack))
             },
+            onDismiss = { onDialogChange(null) },
+        )
+
+        AppDialog.SleepTimer -> SleepTimerDialog(
+            state = searchViewModel.sleepTimerState,
+            actions = SleepTimerActions(
+                onStartCountdown = searchViewModel.sleepTimerController::startCountdown,
+                onStartEndOfTrack = searchViewModel.sleepTimerController::startEndOfTrack,
+                onExtendMinutes = searchViewModel.sleepTimerController::extendBy,
+                onCancel = { searchViewModel.sleepTimerController.cancel() },
+                onToggleFinishCurrentTrack = searchViewModel.sleepTimerController::setFinishCurrentTrack,
+                onToggleFadeOut = searchViewModel.sleepTimerController::setFadeOutEnabled,
+                onCustomMinutesChange = searchViewModel.sleepTimerController::setCustomMinutes,
+            ),
             onDismiss = { onDialogChange(null) },
         )
 

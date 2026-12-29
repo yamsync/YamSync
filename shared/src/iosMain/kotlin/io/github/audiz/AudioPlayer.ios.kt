@@ -201,7 +201,7 @@ actual class AudioPlayer actual constructor() {
                 }
                 val totalMs = resolveEffectiveDurationMs(rawItemMs)
 
-                if (totalMs > 6000L && currentMs >= (totalMs - nearEndThresholdMs)) {
+                if (totalMs > 6000L && nearEndThresholdMs > 0L && currentMs >= (totalMs - nearEndThresholdMs)) {
                     if (!hasTriggeredNearEnd) {
                         hasTriggeredNearEnd = true
                         onNearEndListener?.invoke()

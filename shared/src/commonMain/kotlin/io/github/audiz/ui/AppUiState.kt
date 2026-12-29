@@ -47,6 +47,8 @@ sealed interface AppDialog {
 
     /** Информация о текущем треке (метаданные + справка из Википедии / Яндекс API). */
     data object TrackInfo : AppDialog
+
+    data object SleepTimer : AppDialog
 }
 
 @Stable

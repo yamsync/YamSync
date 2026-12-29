@@ -187,6 +187,13 @@ fun DesktopPlayerBar(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        state.sleepTimerLabel?.let { label ->
+                            SleepTimerChip(
+                                label = label,
+                                onClick = actions.onOpenSleepTimer,
+                                compact = true,
+                            )
+                        }
                         DesktopVolumeControl(
                             volume = state.volume,
                             onVolumeChange = actions.onVolumeChange,
@@ -289,6 +296,8 @@ fun DesktopPlayerBar(
                                     justCopiedShare = true
                                 }
                             },
+                            sleepTimerLabel = state.sleepTimerLabel,
+                            onOpenSleepTimer = actions.onOpenSleepTimer,
                             size = buttonSize,
                             iconSize = 17.dp,
                             defaultTint = MaterialTheme.colorScheme.onSurfaceVariant,

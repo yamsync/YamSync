@@ -265,6 +265,7 @@ private fun CompactFullPlayer(
                 barHeight = 7.dp,
                 touchTargetHeight = if (short) 30.dp else 44.dp,
                 thumbSize = 18.dp,
+                onOpenSleepTimer = actions.onOpenSleepTimer.takeIf { mobileControls },
             )
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {

@@ -44,6 +44,7 @@ internal class PlaybackProgressMonitor(
                     val audioDur = manager.audioPlayer.getDurationMs()
                     manager.syncPolledDuration(audioDur)
                     manager.systemMediaControls.updatePlaybackState(true, false, currentPos)
+                    manager.onPlaybackProgressTick?.invoke()
 
                     val totalDur = if (manager.durationMs > 0) manager.durationMs else audioDur
                     val activeId = manager.trackId
@@ -99,12 +100,13 @@ internal class PlaybackProgressMonitor(
                     } else {
                         leadHeadroomMs
                     }
-                    manager.audioPlayer.updateNearEndThreshold(triggerThresholdMs, totalDur)
+                    val stopAtTrackEnd = manager.shouldStopAtTrackEnd?.invoke() == true
+                    manager.audioPlayer.updateNearEndThreshold(if (stopAtTrackEnd) 0L else triggerThresholdMs, totalDur)
 
                     val isSilenceAtTail = AudioVisualizer.isSilenceDetectedInTail(currentPos, totalDur)
                     val isNearTrackEnd = crossfadeMs > 0L && currentPos >= (totalDur - triggerThresholdMs)
 
-                    if (!manager.hasTriggeredAutoAdvance && !manager.isSeeking && totalDur > 6000L &&
+                    if (!stopAtTrackEnd && !manager.hasTriggeredAutoAdvance && !manager.isSeeking && totalDur > 6000L &&
                         playedSinceStartMs > 3000L && (isNearTrackEnd || isSilenceAtTail)
                     ) {
                         manager.hasTriggeredAutoAdvance = true

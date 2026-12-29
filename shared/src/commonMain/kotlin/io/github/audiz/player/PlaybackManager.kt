@@ -66,6 +66,11 @@ class PlaybackManager(
     internal var resolveUnavailableExternalFallback: (suspend (FullTrackInfo) -> FullTrackInfo?)? = null
     internal var onTrackFallbackResolved: ((originalTrackId: String, resolvedTrack: FullTrackInfo) -> Unit)? = null
     internal var isRecordOnlyListened: () -> Boolean = { false }
+    internal var shouldStopAtTrackEnd: (() -> Boolean)? = null
+    internal var onTrackNaturallyCompletedForSleepTimer: (() -> Boolean)? = null
+    internal var onPlaybackProgressTick: (() -> Unit)? = null
+    internal var onPlaybackResumedOrStarted: (() -> Unit)? = null
+    @Volatile private var sleepFadeMultiplier: Float = 1f
 
     var isPlaying by mutableStateOf(false)
         private set
@@ -255,7 +260,7 @@ class PlaybackManager(
     }
 
     init {
-        audioPlayer.setVolume(volume)
+        applyEffectiveVolume()
 
         systemMediaControls.initialize(
             onPlay = ::play,
@@ -275,6 +280,7 @@ class PlaybackManager(
         // Аппаратный тайм-обсервер надёжно срабатывает в фоне и при выключенном экране на iOS.
         audioPlayer.setOnNearEndListener {
             scope.launch {
+                if (shouldStopAtTrackEnd?.invoke() == true) return@launch
                 val totalDur = if (durationMs > 0) durationMs else audioPlayer.getDurationMs()
                 val effectiveCrossfadeMs = effectiveCrossfadeMs(totalDur)
 
@@ -592,8 +598,17 @@ class PlaybackManager(
 
     fun changeVolume(newVolume: Float) {
         volume = newVolume
-        audioPlayer.setVolume(newVolume)
+        applyEffectiveVolume()
         saveAppConfig(AppConfigKeys.PLAYER_VOLUME, newVolume.toString())
+    }
+
+    internal fun setSleepFadeMultiplier(multiplier: Float) {
+        sleepFadeMultiplier = multiplier.coerceIn(0f, 1f)
+        applyEffectiveVolume()
+    }
+
+    private fun applyEffectiveVolume() {
+        audioPlayer.setVolume((volume * sleepFadeMultiplier).coerceIn(0f, 1f))
     }
 
     fun changeCrossfade(seconds: Int) {
@@ -868,6 +883,7 @@ class PlaybackManager(
     }
 
     private fun resumePausedPlayback() {
+        onPlaybackResumedOrStarted?.invoke()
         if (!audioPlayer.resume()) {
             AppLogger.w("PlaybackManager", "resumePausedPlayback: audioPlayer.resume() вернул false (trackId=$trackId, pos=$positionMs)")
             return
@@ -967,6 +983,7 @@ class PlaybackManager(
         }
         errorRecovery.resetForNewTrack(isManualSelection)
         wasInterruptedBySystem = false
+        onPlaybackResumedOrStarted?.invoke()
         progressMonitor.cancel()
         val effectiveCrossfade = if (crossfadeMs > 0L) crossfadeMs else 0L
         lastPrevClickTimestamp = 0L
@@ -1466,6 +1483,28 @@ class PlaybackManager(
                 prevPositionMs = prevPositionMs,
                 prevDurationMs = prevDurationMs,
             )
+            if (prevId != null && isNaturalCompletion && !interruptedByStreamFailure &&
+                onTrackNaturallyCompletedForSleepTimer?.invoke() == true
+            ) {
+                val allowCompleteSave = !isRecordOnlyListened() || listenTracker.hasReachedSaveThreshold(prevId)
+                if (allowCompleteSave && LocalStreamProxy.isRunning()) {
+                    LocalStreamProxy.onTrackCompleted(prevId, if (isCurrentTrackHQ) "2" else "1")
+                }
+                if (prevId == listenTracker.activeTrackId) {
+                    flushPlaybackOutcome(completed = true, endReason = PlaybackEndReason.NATURAL_END)
+                }
+                if (waveBridge?.isWaveMode == true && !isPlayingUpNextTrack) {
+                    waveBridge.reportWaveTrackFinished(prevId)
+                }
+                audioPlayer.stop()
+                isPlaying = false
+                isPaused = false
+                positionMs = 0L
+                hasTriggeredAutoAdvance = false
+                systemMediaControls.updatePlaybackState(false, true, 0L)
+                releasePlaybackWakeLock()
+                return@launch
+            }
             isPlaying = false
             trackId = null
             if (!interruptedByStreamFailure) {

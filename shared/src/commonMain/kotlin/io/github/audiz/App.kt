@@ -403,6 +403,7 @@ fun App(
                         )
                     }
                 },
+                onOpenSleepTimer = { dialog = AppDialog.SleepTimer },
                 onOpenArtist = if (playerState.artistName.isNotBlank() || playerState.trackArtists.isNotEmpty()) {
                     { artist ->
                         searchViewModel.openCurrentTrackArtist(artist) {
@@ -914,7 +915,10 @@ fun App(
                             isSaved = playerState.isLocalTrack || playerState.isSavedToDisk
                         )
                         PlayerBar(
-                            state = playerState.copy(currentPositionMs = searchViewModel.playerPositionMs),
+                            state = playerState.copy(
+                                currentPositionMs = searchViewModel.playerPositionMs,
+                                sleepTimerLabel = searchViewModel.sleepTimerChipLabel,
+                            ),
                             actions = playerActions,
                             modifier = if (isMobileUi) {
                                 Modifier.onGloballyPositioned { miniPlayerTopInRoot = it.positionInRoot().y }
@@ -934,7 +938,10 @@ fun App(
                     )
                 } else if (isLandscapeMobile) {
                     SplitPlayerLayout(
-                        state = playerState.copy(currentPositionMs = searchViewModel.playerPositionMs),
+                        state = playerState.copy(
+                            currentPositionMs = searchViewModel.playerPositionMs,
+                            sleepTimerLabel = searchViewModel.sleepTimerChipLabel,
+                        ),
                         actions = playerActions,
                         modifier = Modifier.padding(paddingValues),
                         mobileControls = true,
@@ -985,7 +992,10 @@ fun App(
                         ) Modifier.clipAboveMiniPlayer(miniPlayerTop) else Modifier
                         Box(Modifier.fillMaxSize().then(overlayModifier)) {
                             MobileFullPlayerSheet(
-                                state = playerState.copy(currentPositionMs = searchViewModel.playerPositionMs),
+                                state = playerState.copy(
+                                    currentPositionMs = searchViewModel.playerPositionMs,
+                                    sleepTimerLabel = searchViewModel.sleepTimerChipLabel,
+                                ),
                                 actions = playerActions,
                                 onDismiss = { nav.updateMobilePlayerExpanded(false) },
                                 modifier = Modifier.offset {
