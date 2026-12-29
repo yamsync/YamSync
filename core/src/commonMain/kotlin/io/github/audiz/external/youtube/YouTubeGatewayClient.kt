@@ -65,7 +65,7 @@ internal class YouTubeGatewayClient(
             install(HttpTimeout) {
                 requestTimeoutMillis = 45_000
                 connectTimeoutMillis = 8_000
-                socketTimeoutMillis = 30_000
+                socketTimeoutMillis = 40_000
             }
         }.also { ownedClient = it }
     }
@@ -149,7 +149,7 @@ internal class YouTubeGatewayClient(
 
     suspend fun fetchStreamRange(streamUrl: String, startByte: Long, endByte: Long): ByteArray {
         val (_, token) = requireGatewayConfig()
-        val maxAttempts = 3
+        val maxAttempts = 2
         for (attempt in 1..maxAttempts) {
             try {
                 val resp = httpClient().get(streamUrl) {
@@ -171,7 +171,10 @@ internal class YouTubeGatewayClient(
                         TAG,
                         "Gateway Range HTTP ${resp.status.value} (attempt $attempt/$maxAttempts) bytes=$startByte-$endByte",
                     )
-                    if (resp.status == HttpStatusCode.Gone || resp.status == HttpStatusCode.Unauthorized) {
+                    if (resp.status == HttpStatusCode.Gone ||
+                        resp.status == HttpStatusCode.Unauthorized ||
+                        resp.status == HttpStatusCode.Conflict
+                    ) {
                         return ByteArray(0)
                     }
                 }

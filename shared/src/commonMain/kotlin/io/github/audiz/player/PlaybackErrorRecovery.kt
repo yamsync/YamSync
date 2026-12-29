@@ -96,10 +96,21 @@ internal class PlaybackErrorRecovery {
         lastStreamInitFailure = null
     }
 
-    fun classifyPlaybackError(errorMsg: String, initFailure: StreamInitFailure?): String = when {
-        isYouTubeBotCheckText(initFailure?.errorMessage) -> YOUTUBE_BOT_CHECK_ERROR_MESSAGE
-        looksLikeNetworkText(errorMsg) || looksLikeNetworkText(initFailure?.errorMessage) -> NETWORK_ERROR_MESSAGE
-        else -> "Ошибка воспроизведения: $errorMsg"
+    fun classifyPlaybackError(errorMsg: String, initFailure: StreamInitFailure?): String {
+        val initMsg = initFailure?.errorMessage
+        if (isYouTubeGatewayErrorText(initMsg)) {
+            return when {
+                isGatewayTrackGoneText(initMsg) -> "Трек недоступен на YouTube"
+                initMsg?.contains("HTTP 401") == true ->
+                    "YouTube Gateway отклонил запрос — проверьте токен доступа в настройках"
+                else -> "YouTube Gateway не смог подобрать рабочий прокси — попробуйте ещё раз"
+            }
+        }
+        return when {
+            isYouTubeBotCheckText(initMsg) -> YOUTUBE_BOT_CHECK_ERROR_MESSAGE
+            looksLikeNetworkText(errorMsg) || looksLikeNetworkText(initMsg) -> NETWORK_ERROR_MESSAGE
+            else -> "Ошибка воспроизведения: $errorMsg"
+        }
     }
 
     suspend fun resolveBlockedExternalSource(
@@ -184,6 +195,16 @@ internal class PlaybackErrorRecovery {
 internal const val NETWORK_ERROR_MESSAGE = "Нет соединения с интернетом — не удалось загрузить трек"
 internal const val YOUTUBE_BOT_CHECK_ERROR_MESSAGE =
     "YouTube запросил проверку «вы не бот» — смените сервер прокси/VPN или настройте PO Token"
+
+private fun isYouTubeGatewayErrorText(text: String?): Boolean {
+    val t = text?.lowercase() ?: return false
+    return "youtube gateway" in t
+}
+
+private fun isGatewayTrackGoneText(text: String?): Boolean {
+    val t = text?.lowercase() ?: return false
+    return "http 410" in t || "недоступен на youtube" in t
+}
 
 private fun isYouTubeBotCheckText(text: String?): Boolean {
     val t = text?.lowercase() ?: return false
