@@ -6,15 +6,37 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.setValue
-import io.github.audiz.*
-import io.github.audiz.models.*
 import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.*
+import io.github.audiz.AppConfigKeys
+import io.github.audiz.DispatcherIO
+import io.github.audiz.currentTimeMillis
+import io.github.audiz.generateRandomSessionToken
+import io.github.audiz.getDeviceName
+import io.github.audiz.getLocalIpAddress
+import io.github.audiz.getPlatform
+import io.github.audiz.loadAppConfig
+import io.github.audiz.models.YamSyncDevice
+import io.github.audiz.models.YamSyncDiffState
+import io.github.audiz.models.YamSyncManifest
+import io.github.audiz.models.YamSyncMergePayload
+import io.github.audiz.models.YamSyncPlaylistDiff
+import io.github.audiz.models.YamSyncResolution
+import io.github.audiz.models.YamSyncTrack
+import io.github.audiz.models.YamSyncTransferProgress
+import io.github.audiz.saveAppConfig
+import io.github.audiz.util.AppLogger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
-import io.github.audiz.util.AppLogger
 import kotlin.concurrent.Volatile
 
 sealed interface YamSyncConnectionState {
@@ -25,30 +47,29 @@ sealed interface YamSyncConnectionState {
     data class Syncing(val message: String, val progress: Float) : YamSyncConnectionState
 }
 
-/** Трек на экране плейлиста: [isLocal] — файл уже есть здесь, [isDownloadable] — файл есть на другом устройстве. */
 data class YamSyncPlaylistTrackEntry(
     val track: YamSyncTrack,
     val isLocal: Boolean,
-    val isDownloadable: Boolean
+    val isDownloadable: Boolean,
 )
 
-/** Состояние синхронизации одного плейлиста: в очереди или скачано [done] из [total]. */
 data class YamSyncPlaylistProgress(
     val isQueued: Boolean = false,
     val done: Int = 0,
-    val total: Int = 0
+    val total: Int = 0,
 )
 
 class YamSyncManager(
     private val scope: CoroutineScope,
     private val getMusicStoragePath: () -> String,
-    private val onPlaylistsUpdated: () -> Unit
+    private val onPlaylistsUpdated: () -> Unit,
 ) {
     internal var trackLoudnessStore: io.github.audiz.player.TrackLoudnessStore? = null
     internal var artistSimilarityStore: io.github.audiz.wave.ArtistSimilarityStore? = null
     internal var trackPlayStatsStore: io.github.audiz.player.TrackPlayStatsStore? = null
     internal var tasteModelStore: io.github.audiz.wave.microai.TasteModelStore? = null
     internal var getLocalAccountFingerprint: (() -> String?)? = null
+
     var connectionState by mutableStateOf<YamSyncConnectionState>(YamSyncConnectionState.Disconnected)
         private set
 
@@ -56,10 +77,38 @@ class YamSyncManager(
     var errorMessage by mutableStateOf<String?>(null)
     var isDownloadingFiles by mutableStateOf(false)
         private set
-    var isSyncingWaveProfile by mutableStateOf(false)
-        private set
-    var waveProfileSyncMessage by mutableStateOf<String?>(null)
-        private set
+
+    private val client = YamSyncClient()
+
+    private val manifestBuilder = YamSyncManifestBuilder(
+        getMusicStoragePath = getMusicStoragePath,
+        getTrackLoudnessStore = { trackLoudnessStore },
+        getLocalAccountFingerprint = { getLocalAccountFingerprint?.invoke() },
+    )
+
+    private val transferExecutor = YamSyncTransferExecutor(
+        scope = scope,
+        client = client,
+        getMusicStoragePath = getMusicStoragePath,
+        getTrackLoudnessStore = { trackLoudnessStore },
+        onTransferProgress = { key, progress -> fileTransfers[key] = progress },
+    )
+
+    private val profileSync = YamSyncProfileSync(
+        scope = scope,
+        client = client,
+        getArtistSimilarityStore = { artistSimilarityStore },
+        getTrackPlayStatsStore = { trackPlayStatsStore },
+        getTasteModelStore = { tasteModelStore },
+        onStatusMessage = { statusMessage = it },
+        onErrorMessage = { errorMessage = it },
+    )
+
+    val isSyncingWaveProfile: Boolean
+        get() = profileSync.isSyncingWaveProfile
+
+    val waveProfileSyncMessage: String?
+        get() = profileSync.waveProfileSyncMessage
 
     val isDifferentAccountPeer: Boolean
         get() {
@@ -78,18 +127,12 @@ class YamSyncManager(
     val fileTransfers = mutableStateMapOf<String, YamSyncTransferProgress>()
     val knownDevices = mutableStateListOf<YamSyncKnownDevice>()
 
-    /** Прогресс синхронизации отдельных плейлистов (ключ — playlistId). Отсутствие ключа — плейлист не в работе. */
     val playlistSyncProgress = mutableStateMapOf<String, YamSyncPlaylistProgress>()
-    /** Сколько треков придётся скачать при синхронизации плейлиста (ключ — playlistId). */
     val playlistMissingCounts = mutableStateMapOf<String, Int>()
-
-    /** Треки, ожидающие скачивания с экрана плейлиста (ключ — matchKey). */
     val queuedTrackKeys = mutableStateSetOf<String>()
-    /** Увеличивается при каждом пересчёте различий — сигнал экрану плейлиста обновить список. */
     var diffVersion by mutableStateOf(0)
         private set
 
-    /** Запрос в очередь: весь плейлист ([tracks] == null) или только выбранные треки. */
     private class PlaylistSyncRequest(val playlistId: String, val tracks: List<YamSyncTrack>?)
 
     private val playlistSyncQueue = Channel<PlaylistSyncRequest>(Channel.UNLIMITED)
@@ -97,12 +140,10 @@ class YamSyncManager(
     private var activePlaylistSyncId: String? = null
     private var activePlaylistSyncJob: Job? = null
 
-    // 🔒 Сохраненные решения пользователя по слиянию плейлистов (защита от сброса при фоновом автообновлении)
     private val userResolutions = mutableMapOf<String, YamSyncResolution>()
     private val userExplicitlyUnselectedFiles = mutableSetOf<String>()
 
     private var activeServer: YamSyncServer? = null
-    private val client = YamSyncClient()
     private var activePairInfo: YamSyncPairInfo? = null
     @Volatile private var localManifestCache: YamSyncManifest? = null
     @Volatile private var localManifestBuiltAtMs: Long = 0L
@@ -130,7 +171,7 @@ class YamSyncManager(
             if (!jsonStr.isNullOrBlank()) {
                 val list = syncJson.decodeFromString(
                     ListSerializer(YamSyncKnownDevice.serializer()),
-                    jsonStr
+                    jsonStr,
                 )
                 knownDevices.clear()
                 knownDevices.addAll(list.sortedByDescending { it.lastSeenMs })
@@ -144,7 +185,7 @@ class YamSyncManager(
         try {
             val jsonStr = syncJson.encodeToString(
                 ListSerializer(YamSyncKnownDevice.serializer()),
-                knownDevices.toList()
+                knownDevices.toList(),
             )
             saveAppConfig(AppConfigKeys.YAMSYNC_KNOWN_DEVICES, jsonStr)
         } catch (e: Exception) {
@@ -162,7 +203,7 @@ class YamSyncManager(
             port = pairInfo.port,
             token = pairInfo.token,
             platform = pairInfo.platform,
-            lastSeenMs = currentTimeMillis()
+            lastSeenMs = currentTimeMillis(),
         )
         if (existingIdx >= 0) {
             knownDevices[existingIdx] = item
@@ -236,7 +277,7 @@ class YamSyncManager(
 
     private fun hasManifestChanged(old: YamSyncManifest?, fresh: YamSyncManifest): Boolean {
         if (old == null) return true
-        // Игнорируем generatedAt и device.id, иначе каждый ответ сервера считается новым манифестом
+        // Игнорируем generatedAt и device.id, иначе каждый ответ сервера считается новым манифестом.
         return old.playlists.size != fresh.playlists.size ||
             old.availableFiles.size != fresh.availableFiles.size ||
             old.playlists != fresh.playlists ||
@@ -291,9 +332,9 @@ class YamSyncManager(
                                     handleRemotePeerDisconnected("Связь с устройством потеряна")
                                 }
                             }
-                        }
+                        },
                     )
-                }
+                },
             )
         }
     }
@@ -312,205 +353,12 @@ class YamSyncManager(
     val connectedDevice: YamSyncDevice?
         get() = (connectionState as? YamSyncConnectionState.Connected)?.peer
 
-    private fun parseArtistAndTitleFromFileName(fileName: String): Pair<String, String> {
-        val rawName = fileName.substringBeforeLast('.')
-        val delimiters = listOf(" — ", " – ", " - ", "_—_", "_-_")
-        for (delim in delimiters) {
-            if (rawName.contains(delim)) {
-                val parts = rawName.split(delim, limit = 2)
-                val artist = parts[0].trim()
-                val title = parts[1].trim()
-                if (artist.isNotBlank() && title.isNotBlank()) {
-                    return artist to title
-                }
-            }
-        }
-
-        val slugDelimiters = listOf("---", "--")
-        for (delim in slugDelimiters) {
-            if (rawName.contains(delim)) {
-                val parts = rawName.split(delim, limit = 2)
-                val artist = parts[0].replace('-', ' ').replace('_', ' ').trim()
-                val title = parts[1].replace('-', ' ').replace('_', ' ').trim()
-                if (artist.isNotBlank() && title.isNotBlank()) {
-                    return artist to title
-                }
-            }
-        }
-
-        if (rawName.count { it == '-' } == 1) {
-            val parts = rawName.split('-', limit = 2)
-            val artist = parts[0].trim()
-            val title = parts[1].trim()
-            if (artist.length >= 2 && title.length >= 2) {
-                return artist to title
-            }
-        }
-
-        val cleanTitle = if (rawName.contains('-') && !rawName.contains(' ')) {
-            rawName.replace('-', ' ').trim()
-        } else {
-            rawName.trim()
-        }
-
-        return "Unknown Artist" to cleanTitle.ifBlank { "Track" }
-    }
-
     fun buildLocalManifest(): YamSyncManifest {
-        val basePath = getMusicStoragePath()
-        val localPls = loadLocalPlaylists(basePath)
-        val downloadedTracks = scanDownloadedTracks(basePath)
-
-        val localDevice = YamSyncDevice(
-            id = "device_${currentTimeMillis()}",
-            name = getDeviceName(),
-            platform = getPlatform().name,
-            ip = getLocalIpAddress(),
-            port = activeServer?.port ?: 43594,
-            accountFingerprint = getLocalAccountFingerprint?.invoke(),
-        )
-
-        val availableFiles = mutableListOf<YamSyncTrack>()
-        val seenAvailablePaths = mutableSetOf<String>()
-        val seenAvailableFileNames = mutableSetOf<String>()
-        val availableByFileNameLower = HashMap<String, YamSyncTrack>()
-        val newPathsByMatchKey = HashMap<String, String>()
-
-        fun registerPath(key: String?, targetPath: String) {
-            if (key.isNullOrBlank()) return
-            newPathsByMatchKey[key.trim().lowercase()] = targetPath
-        }
-
-        fun registerTrackPath(track: YamSyncTrack, targetPath: String) {
-            val fn = track.fileName
-            registerPath(fn, targetPath)
-            registerPath(sanitizeKeepSpaces(fn), targetPath)
-            registerPath(track.checksum, targetPath)
-            registerPath(track.matchKey, targetPath)
-        }
-
-        fun addTrackIfNew(cleanPath: String, track: FullTrackInfo) {
-            val fn = cleanPath.substringAfterLast('/').substringAfterLast('\\')
-            if (fn.isBlank()) return
-            val fnLower = fn.lowercase()
-            val pathLower = cleanPath.lowercase()
-            if (pathLower in seenAvailablePaths || fnLower in seenAvailableFileNames) return
-
-            val artistName = track.artists.firstOrNull()?.name?.trim()?.ifBlank { "Unknown Artist" } ?: "Unknown Artist"
-            val titleName = track.title.trim().ifBlank { fn.substringBeforeLast('.') }
-            val syncTrack = YamSyncTrack(
-                fileName = fn,
-                artist = artistName,
-                title = titleName,
-                album = track.albums.firstOrNull()?.title ?: "",
-                durationMs = track.durationMs,
-                fileSize = getFileSize(cleanPath),
-                checksum = "${artistName.lowercase()}_${titleName.lowercase()}",
-                sourceFolder = detectSourceFolder(cleanPath),
-                loudnessDb = trackLoudnessStore?.findLoudnessDb(cleanPath, artistName, titleName),
-            )
-            availableFiles.add(syncTrack)
-            seenAvailablePaths.add(pathLower)
-            seenAvailableFileNames.add(fnLower)
-            availableByFileNameLower[fnLower] = syncTrack
-            availableByFileNameLower[sanitizeKeepSpaces(fn).lowercase()] = syncTrack
-            registerTrackPath(syncTrack, cleanPath)
-        }
-
-        for (track in downloadedTracks) {
-            val cleanPath = track.realId?.ifBlank { track.id.removePrefix("local:") } ?: track.id.removePrefix("local:")
-            addTrackIfNew(cleanPath, track)
-        }
-
-        val allPlaylistPaths = localPls.flatMap { it.trackPaths }.distinct()
-        val playlistTracksInfo = getTracksFromLocalPaths(allPlaylistPaths)
-        for (track in playlistTracksInfo) {
-            val cleanPath = track.realId?.ifBlank { track.id.removePrefix("local:") } ?: track.id.removePrefix("local:")
-            addTrackIfNew(cleanPath, track)
-        }
-
-        // Для путей из плейлистов, которые не вернулись в getTracksFromLocalPaths, но реально есть на диске
-        for (pl in localPls) {
-            for (path in pl.trackPaths) {
-                val clean = path.removePrefix("local:").removePrefix("file://").removePrefix("file:")
-                val fn = clean.substringAfterLast('/').substringAfterLast('\\')
-                if (fn.isBlank()) continue
-                val fnLower = fn.lowercase()
-                val cleanFnLower = sanitizeKeepSpaces(fn).lowercase()
-                if (fnLower in seenAvailableFileNames || cleanFnLower in availableByFileNameLower) continue
-
-                val existing = when {
-                    localFileExists(clean) -> clean
-                    localFileExists(path) -> path
-                    else -> resolveLocalPath(clean).takeIf { localFileExists(it) }
-                }
-                if (existing != null) {
-                    val (artist, title) = parseArtistAndTitleFromFileName(fn)
-                    val syncTrack = YamSyncTrack(
-                        fileName = fn,
-                        artist = artist,
-                        title = title,
-                        durationMs = 0L,
-                        fileSize = getFileSize(existing),
-                        checksum = "${artist.lowercase()}_${title.lowercase()}",
-                        sourceFolder = detectSourceFolder(existing),
-                        loudnessDb = trackLoudnessStore?.findLoudnessDb(existing, artist, title),
-                    )
-                    availableFiles.add(syncTrack)
-                    seenAvailablePaths.add(existing.lowercase())
-                    seenAvailableFileNames.add(fnLower)
-                    availableByFileNameLower[fnLower] = syncTrack
-                    availableByFileNameLower[cleanFnLower] = syncTrack
-                    registerTrackPath(syncTrack, existing)
-                }
-            }
-        }
-
-        val availableIndex by lazy(LazyThreadSafetyMode.NONE) {
-            YamSyncDiffEngine.TrackLookupIndex(availableFiles)
-        }
-
-        val syncPlaylists = localPls.map { pl ->
-            val plTracks = pl.trackPaths.mapNotNull { path ->
-                val fileName = path.substringAfterLast('/').substringAfterLast('\\')
-                val cleanFileName = sanitizeKeepSpaces(fileName)
-                availableByFileNameLower[fileName.lowercase()]
-                    ?: availableByFileNameLower[cleanFileName.lowercase()]
-                    ?: availableIndex.findFirstMatch(YamSyncTrack(fileName = fileName, artist = "", title = ""))
-                    ?: run {
-                        val (artist, title) = parseArtistAndTitleFromFileName(fileName)
-                        YamSyncTrack(
-                            fileName = fileName,
-                            artist = artist,
-                            title = title,
-                            durationMs = 0L,
-                            fileSize = 0L,
-                            checksum = "${artist.lowercase()}_${title.lowercase()}"
-                        )
-                    }
-            }.distinctBy { it.matchKey }
-
-            YamSyncPlaylist(
-                id = pl.id,
-                title = pl.title,
-                description = pl.description,
-                createdAt = pl.createdAt,
-                updatedAt = pl.updatedAt,
-                tracks = plTracks
-            )
-        }
-
-        localFilePathsByMatchKey = newPathsByMatchKey
-        val now = currentTimeMillis()
-        val manifest = YamSyncManifest(
-            device = localDevice,
-            playlists = syncPlaylists,
-            availableFiles = availableFiles,
-            generatedAt = now
-        )
-        localManifestCache = manifest
-        localManifestBuiltAtMs = now
-        return manifest
+        val built = manifestBuilder.buildLocalManifest(activeServer?.port ?: 43594)
+        localFilePathsByMatchKey = built.pathsByMatchKey
+        localManifestCache = built.manifest
+        localManifestBuiltAtMs = built.manifest.generatedAt
+        return built.manifest
     }
 
     private class DiffSnapshot(
@@ -518,7 +366,7 @@ class YamSyncManager(
         val remoteMan: YamSyncManifest,
         val resolvedDiffs: List<YamSyncPlaylistDiff>,
         val missingFiles: List<YamSyncTrack>,
-        val playlistMissingCounts: Map<String, Int>
+        val playlistMissingCounts: Map<String, Int>,
     )
 
     private fun handleRemoteManifest(remoteMan: YamSyncManifest) {
@@ -568,7 +416,7 @@ class YamSyncManager(
         remoteMan: YamSyncManifest,
         savedResolutions: Map<String, YamSyncResolution>,
         existingById: Map<String, YamSyncResolution>,
-        existingByTitle: Map<String, YamSyncResolution>
+        existingByTitle: Map<String, YamSyncResolution>,
     ): DiffSnapshot {
         val rawDiffs = YamSyncDiffEngine.calculateDiff(localMan, remoteMan)
 
@@ -597,7 +445,7 @@ class YamSyncManager(
             remoteMan = remoteMan,
             resolvedDiffs = resolvedDiffs,
             missingFiles = missing,
-            playlistMissingCounts = counts
+            playlistMissingCounts = counts,
         )
     }
 
@@ -605,7 +453,7 @@ class YamSyncManager(
         localManifestCache = snapshot.localMan
         remoteManifestCache = snapshot.remoteMan
 
-        // Обновляем список плейлистов без резкого сброса (без .clear()) во избежание мерцания UI
+        // Обновляем список плейлистов точечно без .clear() во избежание мерцания UI.
         val newMap = snapshot.resolvedDiffs.associateBy { it.playlistId }
         playlistDiffs.removeAll { it.playlistId !in newMap }
         snapshot.resolvedDiffs.forEachIndexed { index, diff ->
@@ -629,7 +477,7 @@ class YamSyncManager(
 
     private fun applyMissingFilesToState(
         missing: List<YamSyncTrack>,
-        counts: Map<String, Int>
+        counts: Map<String, Int>,
     ) {
         val newMissingKeys = missing.mapTo(HashSet(missing.size)) { it.matchKey }
         missingFiles.clear()
@@ -662,105 +510,16 @@ class YamSyncManager(
         applyMissingFilesToState(missing, counts)
     }
 
-    /** Плейлист, который есть только на другом устройстве, всегда забираем целиком. */
     fun effectiveResolution(diff: YamSyncPlaylistDiff): YamSyncResolution =
         if (diff.state == YamSyncDiffState.NEW_REMOTE) YamSyncResolution.TAKE_REMOTE else diff.resolution
 
-    private fun resolveFilePathInternal(fileName: String, checksum: String): String? {
-        val rawName = fileName.trim()
-        if (rawName.isBlank() || rawName.contains("..") || rawName.startsWith("/") || rawName.startsWith("\\") || (rawName.length >= 2 && rawName[1] == ':')) {
-            return null
-        }
-        val safeName = rawName.substringAfterLast('/').substringAfterLast('\\').trim()
-        if (safeName.isBlank()) return null
-
-        val cleanFn = sanitizeKeepSpaces(safeName).trim()
-        val base = getMusicStoragePath().trim()
-
-        fun verify(candidate: String?): String? {
-            if (candidate.isNullOrBlank()) return null
-            val clean = candidate.trim().removePrefix("local:").removePrefix("file://").removePrefix("file:")
-            val res = resolveLocalPath(clean)
-            if (res.isNotBlank() && localFileExists(res)) return res
-            if (localFileExists(clean)) return clean
-            return null
-        }
-
-        val direct = localFilePathsByMatchKey[cleanFn.lowercase()]
-            ?: localFilePathsByMatchKey[safeName.lowercase()]
-            ?: if (checksum.isNotBlank()) localFilePathsByMatchKey[checksum.trim().lowercase()] else null
-        verify(direct)?.let { return it }
-
-        if (base.isNotBlank()) {
-            verify("$base/$cleanFn")?.let { return it }
-            verify("$base/$safeName")?.let { return it }
-        }
-
-        val cachedTrack = localManifestCache?.availableFiles?.firstOrNull {
-            it.fileName.equals(safeName, ignoreCase = true) ||
-            it.fileName.equals(cleanFn, ignoreCase = true) ||
-            (checksum.isNotBlank() && it.checksum.equals(checksum, ignoreCase = true)) ||
-            (checksum.isNotBlank() && it.matchKey.equals(checksum, ignoreCase = true)) ||
-            YamSyncDiffEngine.areTracksMatching(
-                it,
-                YamSyncTrack(fileName = safeName, artist = "", title = "", checksum = checksum)
-            )
-        }
-        if (cachedTrack != null) {
-            val directCached = localFilePathsByMatchKey[cachedTrack.matchKey] ?: localFilePathsByMatchKey[cachedTrack.fileName.lowercase()]
-            verify(directCached)?.let { return it }
-
-            if (base.isNotBlank()) {
-                val cleanArt = sanitizeDirName(cachedTrack.artist.ifBlank { "Unknown Artist" })
-                val fn = sanitizeKeepSpaces(cachedTrack.fileName)
-                val candidates = listOf(
-                    "$base/YamSync/$cleanArt/$fn",
-                    "$base/$cleanArt/$fn",
-                    "$base/HQ/$cleanArt/$fn",
-                    "$base/LQ/$cleanArt/$fn",
-                    "$base/YamSync/$fn",
-                    "$base/$fn",
-                    "$base/HQ/$fn",
-                    "$base/LQ/$fn"
-                )
-                for (cand in candidates) {
-                    verify(cand)?.let { return it }
-                }
-            }
-        }
-
-        if (base.isNotBlank()) {
-            val downloaded = scanDownloadedTracks(base)
-            val byName = downloaded.firstOrNull {
-                val p = it.realId ?: it.id.removePrefix("local:")
-                val fn = p.substringAfterLast('/').substringAfterLast('\\')
-                fn.equals(safeName, ignoreCase = true) || fn.equals(cleanFn, ignoreCase = true) ||
-                YamSyncDiffEngine.areTracksMatching(
-                    YamSyncTrack(fileName = fn, artist = it.artists.firstOrNull()?.name ?: "", title = it.title),
-                    YamSyncTrack(fileName = safeName, artist = "", title = "", checksum = checksum)
-                )
-            }
-            if (byName != null) {
-                val p = byName.realId ?: byName.id.removePrefix("local:")
-                verify(p)?.let { return it }
-            }
-
-            if (checksum.isNotBlank()) {
-                val cleanCheck = checksum.trim().lowercase()
-                val byChecksum = downloaded.firstOrNull {
-                    val artist = it.artists.firstOrNull()?.name?.trim()?.lowercase() ?: ""
-                    val title = it.title.trim().lowercase()
-                    "${artist}_${title}" == cleanCheck
-                }
-                if (byChecksum != null) {
-                    val p = byChecksum.realId ?: byChecksum.id.removePrefix("local:")
-                    verify(p)?.let { return it }
-                }
-            }
-        }
-
-        return null
-    }
+    private fun resolveFilePathInternal(fileName: String, checksum: String): String? =
+        manifestBuilder.resolveFilePath(
+            fileName = fileName,
+            checksum = checksum,
+            cachedManifest = localManifestCache,
+            pathsByMatchKey = localFilePathsByMatchKey,
+        )
 
     fun startHosting() {
         stopHosting()
@@ -784,9 +543,7 @@ class YamSyncManager(
             localDevice = localDevice,
             getManifest = { getOrBuildLocalManifest() },
             resolveFilePath = { fileName, checksum -> resolveFilePathInternal(fileName, checksum) },
-            onMergeReceived = { payload ->
-                applyRemoteMergedPlaylists(payload.playlists)
-            },
+            onMergeReceived = { payload -> transferExecutor.applyRemoteMergedPlaylists(payload.playlists) },
             onClientConnected = { clientDevice ->
                 scope.launch(Dispatchers.Main) {
                     val pairInfo = YamSyncPairInfo(
@@ -794,7 +551,7 @@ class YamSyncManager(
                         port = clientDevice.port,
                         token = token,
                         name = clientDevice.name,
-                        platform = clientDevice.platform
+                        platform = clientDevice.platform,
                     )
                     activePairInfo = pairInfo
                     consecutivePollFailures = 0
@@ -819,7 +576,7 @@ class YamSyncManager(
                     handleRemotePeerDisconnected("Клиент отключился")
                 }
             },
-            onWaveProfileExchange = ::handleIncomingWaveProfile,
+            onWaveProfileExchange = profileSync::handleIncomingWaveProfile,
         )
 
         val assignedPort = server.start()
@@ -831,7 +588,7 @@ class YamSyncManager(
             port = assignedPort,
             token = token,
             name = getDeviceName(),
-            platform = getPlatform().name
+            platform = getPlatform().name,
         )
         hostPairInfo = pairInfo
 
@@ -880,14 +637,14 @@ class YamSyncManager(
                 accountFingerprint = getLocalAccountFingerprint?.invoke(),
             )
 
-            // Запускаем сервер на клиенте с динамическим портом (0), чтобы хост мог при необходимости запрашивать файлы
+            // Поднимаем сервер на динамическом порту, чтобы хост мог запрашивать файлы обратно.
             val clientServer = YamSyncServer(
                 initialPort = 0,
                 token = token,
                 localDevice = clientDev,
                 getManifest = { getOrBuildLocalManifest() },
                 resolveFilePath = { fileName, checksum -> resolveFilePathInternal(fileName, checksum) },
-                onMergeReceived = { payload -> applyRemoteMergedPlaylists(payload.playlists) },
+                onMergeReceived = { payload -> transferExecutor.applyRemoteMergedPlaylists(payload.playlists) },
                 onClientConnected = { },
                 onManifestReceived = { remoteMan -> handleRemoteManifest(remoteMan) },
                 onClientDisconnected = {
@@ -895,7 +652,7 @@ class YamSyncManager(
                         handleRemotePeerDisconnected("Сервер разорвал соединение")
                     }
                 },
-                onWaveProfileExchange = ::handleIncomingWaveProfile,
+                onWaveProfileExchange = profileSync::handleIncomingWaveProfile,
             )
             val assignedPort = clientServer.start()
             activeServer = clientServer
@@ -920,7 +677,7 @@ class YamSyncManager(
                     stopBackgroundSyncPolling()
                     connectionState = YamSyncConnectionState.Disconnected
                     errorMessage = "Не удалось подключиться: ${err.message}"
-                }
+                },
             )
         }
     }
@@ -932,7 +689,9 @@ class YamSyncManager(
             scope.launch(DispatcherIO) {
                 try {
                     client.notifyDisconnect(pair.ip, pair.port, token)
-                } catch (e: Exception) { if (e is CancellationException) throw e }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                }
             }
         }
         handleRemotePeerDisconnected("Связь разорвана")
@@ -943,7 +702,7 @@ class YamSyncManager(
         scope.launch(DispatcherIO) {
             val localMan = buildLocalManifest()
 
-            // Если удаленный порт <= 0, хост полагается на полученный кэш манифеста без сетевых вызовов в несуществующий порт
+            // Если удаленный порт <= 0, хост полагается на полученный кэш манифеста без сетевых вызовов в несуществующий порт.
             if (pair.port <= 0) {
                 val cached = remoteManifestCache
                 if (cached != null) {
@@ -975,9 +734,9 @@ class YamSyncManager(
                                     errorMessage = "Ошибка получения манифеста: ${getErr.message}"
                                 }
                             }
-                        }
+                        },
                     )
-                }
+                },
             )
         }
     }
@@ -1014,10 +773,6 @@ class YamSyncManager(
         }
     }
 
-    /**
-     * Поставить плейлист в очередь синхронизации. [resolution] — явно выбранное действие из меню,
-     * иначе используется текущее (по умолчанию «Объединить»).
-     */
     fun syncPlaylist(playlistId: String, resolution: YamSyncResolution? = null) {
         if (resolution != null) setResolution(playlistId, resolution)
         if (playlistSyncProgress.containsKey(playlistId)) return
@@ -1033,15 +788,10 @@ class YamSyncManager(
         playlistSyncQueue.trySend(PlaylistSyncRequest(playlistId, fresh))
     }
 
-    /** Убрать трек из очереди скачивания (если он ещё не начал скачиваться). */
     fun cancelTrackDownload(matchKey: String) {
         queuedTrackKeys.remove(matchKey)
     }
 
-    /**
-     * Треки плейлиста с отметкой, есть ли файл на этом устройстве и можно ли его скачать.
-     * Для отличающихся плейлистов показываются треки обеих версий.
-     */
     suspend fun loadPlaylistTracks(playlistId: String): List<YamSyncPlaylistTrackEntry> {
         val diff = playlistDiffs.firstOrNull { it.playlistId == playlistId } ?: return emptyList()
         val localMan = localManifestCache ?: return emptyList()
@@ -1060,7 +810,7 @@ class YamSyncManager(
             YamSyncDiagnostics.record(
                 "playlist_tracks_inspected", "title" to diff.title, "tracks" to entries.size,
                 "local" to entries.count { it.isLocal }, "downloadable" to entries.count { it.isDownloadable },
-                "missingFiles" to entries.filter { !it.isLocal }.joinToString(" | ") { it.track.fileName }
+                "missingFiles" to entries.filter { !it.isLocal }.joinToString(" | ") { it.track.fileName },
             )
             entries
         }
@@ -1083,11 +833,9 @@ class YamSyncManager(
         playlistSyncWorker = scope.launch(Dispatchers.Main) {
             for (request in playlistSyncQueue) {
                 val playlistId = request.playlistId
-                // Пропускаем то, что отменили, пока ждали в очереди
                 val tracks = request.tracks?.filter { it.matchKey in queuedTrackKeys }
                 if (tracks == null && playlistSyncProgress[playlistId]?.isQueued != true) continue
                 if (tracks != null && tracks.isEmpty()) continue
-                // Не пересекаемся с ручной загрузкой на вкладке «Треки»
                 snapshotFlow { isDownloadingFiles }.first { !it }
 
                 val job = launch {
@@ -1104,10 +852,6 @@ class YamSyncManager(
         }
     }
 
-    /**
-     * Скачать отдельные треки плейлиста. Плейлист у себя дополняется только этими треками
-     * (или создаётся с ними), чтобы файлы не оказались вне плейлиста.
-     */
     private suspend fun runTracksDownload(playlistId: String, tracks: List<YamSyncTrack>) {
         YamSyncDiagnostics.record("selected_tracks_start", "playlistId" to playlistId, "selected" to tracks.size)
         val diff = playlistDiffs.firstOrNull { it.playlistId == playlistId }
@@ -1124,11 +868,12 @@ class YamSyncManager(
             val toAdd = tracks.filter { t -> base.tracks.none { YamSyncDiffEngine.areTracksMatching(it, t) } }
             if (toAdd.isNotEmpty()) {
                 val updated = base.copy(tracks = base.tracks + toAdd, updatedAt = currentTimeMillis())
-                withContext(DispatcherIO) { applyRemoteMergedPlaylists(listOf(updated)) }
+                withContext(DispatcherIO) { transferExecutor.applyRemoteMergedPlaylists(listOf(updated)) }
             }
-            val result = downloadTracksInternal(
-                pair, tracks,
-                shouldSkip = { it.matchKey !in queuedTrackKeys }
+            val result = transferExecutor.downloadTracks(
+                pair = pair,
+                toDownload = tracks,
+                shouldSkip = { it.matchKey !in queuedTrackKeys },
             ) { _, _, track -> queuedTrackKeys.remove(track.matchKey) }
             reportDownloadResult(result)
         } finally {
@@ -1148,7 +893,7 @@ class YamSyncManager(
             YamSyncDiagnostics.record(
                 "playlist_sync_skipped", "playlistId" to playlistId, "hasDiff" to (diff != null),
                 "hasPeer" to (pair != null), "hasLocalManifest" to (localMan != null),
-                "hasRemoteManifest" to (remoteMan != null)
+                "hasRemoteManifest" to (remoteMan != null),
             )
             return
         }
@@ -1161,20 +906,18 @@ class YamSyncManager(
         YamSyncDiagnostics.record(
             "playlist_sync_start", "playlistId" to playlistId, "title" to diff.title,
             "state" to diff.state, "resolution" to resolution, "tracks" to merged.tracks.size,
-            "localFiles" to localMan.availableFiles.size, "remoteFiles" to remoteMan.availableFiles.size
+            "localFiles" to localMan.availableFiles.size, "remoteFiles" to remoteMan.availableFiles.size,
         )
 
         isDownloadingFiles = true
         errorMessage = null
         playlistSyncProgress[playlistId] = YamSyncPlaylistProgress()
         try {
-            // 1. Сохраняем итоговый плейлист у себя под своим id, чтобы не создать дубликат
             if (resolution != YamSyncResolution.KEEP_LOCAL) {
                 val localCopy = merged.copy(id = diff.localPlaylist?.id ?: merged.id)
-                withContext(DispatcherIO) { applyRemoteMergedPlaylists(listOf(localCopy)) }
+                withContext(DispatcherIO) { transferExecutor.applyRemoteMergedPlaylists(listOf(localCopy)) }
             }
 
-            // 2. Отправляем его на другое устройство под его id
             if (resolution != YamSyncResolution.TAKE_REMOTE && pair.port > 0) {
                 val remoteCopy = merged.copy(id = diff.remotePlaylist?.id ?: merged.id)
                 withContext(DispatcherIO) {
@@ -1189,17 +932,17 @@ class YamSyncManager(
             YamSyncDiagnostics.record(
                 "playlist_download_plan", "title" to diff.title,
                 "missingFiles" to missingOnDisk.size, "requestedFiles" to missing.size,
-                "skippedByResolution" to (resolution == YamSyncResolution.KEEP_LOCAL)
+                "skippedByResolution" to (resolution == YamSyncResolution.KEEP_LOCAL),
             )
             if (missing.isEmpty() && missingOnDisk.isNotEmpty()) {
                 YamSyncDiagnostics.record(
                     "playlist_missing_files_not_requested", "title" to diff.title,
-                    "files" to missingOnDisk.joinToString(" | ") { it.fileName }
+                    "files" to missingOnDisk.joinToString(" | ") { it.fileName },
                 )
             }
             if (missing.isNotEmpty()) {
                 playlistSyncProgress[playlistId] = YamSyncPlaylistProgress(done = 0, total = missing.size)
-                val result = downloadTracksInternal(pair, missing) { index, total, _ ->
+                val result = transferExecutor.downloadTracks(pair, missing) { index, total, _ ->
                     playlistSyncProgress[playlistId] = YamSyncPlaylistProgress(done = index - 1, total = total)
                 }
                 reportDownloadResult(result)
@@ -1229,7 +972,7 @@ class YamSyncManager(
         errorMessage = null
         scope.launch(Dispatchers.Main) {
             try {
-                val result = downloadTracksInternal(pair, toDownload) { index, total, track ->
+                val result = transferExecutor.downloadTracks(pair, toDownload) { index, total, track ->
                     statusMessage = "Загрузка: $index/$total (${track.title})"
                 }
                 reportDownloadResult(result)
@@ -1241,9 +984,7 @@ class YamSyncManager(
         }
     }
 
-    private class DownloadResult(val total: Int, val success: Int, val failed: Int, val errors: List<String>)
-
-    private fun reportDownloadResult(result: DownloadResult) {
+    private fun reportDownloadResult(result: YamSyncDownloadResult) {
         when {
             result.failed == 0 -> statusMessage = "Скачано треков: ${result.success}"
             result.success > 0 -> {
@@ -1257,398 +998,21 @@ class YamSyncManager(
         }
     }
 
-    /**
-     * Последовательно скачивает треки с другого устройства в папку YamSync и обновляет пути
-     * в локальных плейлистах. [onTrackStart] вызывается перед каждым треком (номер с единицы).
-     */
-    private suspend fun downloadTracksInternal(
-        pair: YamSyncPairInfo,
-        toDownload: List<YamSyncTrack>,
-        shouldSkip: (YamSyncTrack) -> Boolean = { false },
-        onTrackStart: (index: Int, total: Int, track: YamSyncTrack) -> Unit
-    ): DownloadResult {
-        val totalCount = toDownload.size
-        var successCount = 0
-        var failCount = 0
-        val errorDetails = mutableListOf<String>()
-        val basePath = getMusicStoragePath()
-        val downloadedFilePathsByFileName = mutableMapOf<String, String>()
-        val batchId = currentTimeMillis()
-        YamSyncDiagnostics.record("download_batch_start", "batchId" to batchId, "files" to totalCount, "storagePath" to basePath)
-
-        toDownload.forEachIndexed { i, track ->
-            if (shouldSkip(track)) {
-                YamSyncDiagnostics.record("file_download_skipped", "batchId" to batchId, "file" to track.fileName, "reason" to "removed_from_queue")
-                return@forEachIndexed
-            }
-            onTrackStart(i + 1, totalCount, track)
-            val cleanArtist = sanitizeDirName(track.artist.ifBlank { "Unknown Artist" })
-            val cleanFileName = sanitizeKeepSpaces(track.fileName)
-            val targetFolder = resolveTargetSyncFolder(track.sourceFolder)
-            val sep = if (basePath.contains('\\')) "\\" else "/"
-            val syncBasePath = "${basePath.trimEnd('/', '\\')}$sep$targetFolder"
-            val savedFilePath = "$syncBasePath$sep$cleanArtist$sep$cleanFileName"
-
-            YamSyncDiagnostics.record(
-                "file_save_start", "batchId" to batchId, "index" to (i + 1), "total" to totalCount,
-                "file" to track.fileName, "expectedBytes" to track.fileSize, "targetPath" to savedFilePath
-            )
-            val res = withContext(DispatcherIO) {
-                runCatching { openTrackFileWriter(syncBasePath, cleanArtist, cleanFileName) }.mapCatching { writer ->
-                    client.downloadTrackToFile(pair.ip, pair.port, pair.token, track, writer) { progress ->
-                        scope.launch(Dispatchers.Main) {
-                            fileTransfers[track.matchKey] = progress
-                        }
-                    }.getOrThrow()
-                }
-            }
-
-            withContext(DispatcherIO) {
-                YamSyncDiagnostics.record(
-                    "file_save_result", "batchId" to batchId, "file" to track.fileName,
-                    "targetPath" to savedFilePath, "success" to res.isSuccess,
-                    "receivedBytes" to res.getOrNull(), "exists" to localFileExists(savedFilePath),
-                    "storedBytes" to getFileSize(savedFilePath),
-                    "errorType" to res.exceptionOrNull()?.let { it::class.simpleName }
-                )
-            }
-            res.fold(
-                onSuccess = { size ->
-                    downloadedFilePathsByFileName[cleanFileName.lowercase()] = savedFilePath
-                    downloadedFilePathsByFileName[track.fileName.lowercase()] = savedFilePath
-                    track.loudnessDb?.let { db ->
-                        trackLoudnessStore?.recordSavedTrack(savedFilePath, track.artist, track.title, db)
-                    }
-                    successCount++
-                    fileTransfers[track.matchKey] = YamSyncTransferProgress(
-                        fileName = track.fileName,
-                        trackTitle = "${track.artist} — ${track.title}",
-                        bytesTransferred = size,
-                        totalBytes = size,
-                        isCompleted = true
-                    )
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) throw err
-                    failCount++
-                    val msg = err.message ?: err.toString()
-                    errorDetails.add("${track.title}: $msg")
-                    AppLogger.e("YamSyncManager", "YamSync: ❌ Ошибка скачивания файла ${track.fileName}: $msg", err)
-                    fileTransfers[track.matchKey] = YamSyncTransferProgress(
-                        fileName = track.fileName,
-                        trackTitle = "${track.artist} — ${track.title}",
-                        error = msg,
-                        isCompleted = true
-                    )
-                }
-            )
-        }
-
-        if (successCount > 0) {
-            withContext(DispatcherIO) {
-                val freshDownloaded = scanDownloadedTracks(basePath)
-                val freshPathByFileName = HashMap<String, String>(freshDownloaded.size * 2)
-                for (item in freshDownloaded) {
-                    val p = item.realId?.ifBlank { item.id.removePrefix("local:") } ?: item.id.removePrefix("local:")
-                    val fn = p.substringAfterLast('/').substringAfterLast('\\')
-                    freshPathByFileName[fn.lowercase()] = p
-                    freshPathByFileName[sanitizeKeepSpaces(fn).lowercase()] = p
-                }
-                val allLocal = loadLocalPlaylists(basePath)
-                val updatedLocal = allLocal.map { pl ->
-                    val updatedPaths = pl.trackPaths.map { originalPath ->
-                        val fileName = originalPath.substringAfterLast('/').substringAfterLast('\\')
-                        val cleanFileName = sanitizeKeepSpaces(fileName)
-                        val directSaved = downloadedFilePathsByFileName[cleanFileName.lowercase()]
-                            ?: downloadedFilePathsByFileName[fileName.lowercase()]
-                        val matchedPath = freshPathByFileName[fileName.lowercase()]
-                            ?: freshPathByFileName[cleanFileName.lowercase()]
-
-                        directSaved
-                            ?: matchedPath
-                            ?: resolveLocalPath(originalPath).takeIf { localFileExists(it) }
-                            ?: originalPath
-                    }.distinctBy { it.substringAfterLast('/').substringAfterLast('\\').lowercase() }
-                    pl.copy(trackPaths = updatedPaths)
-                }
-                saveLocalPlaylists(basePath, updatedLocal)
-                val indexedPaths = freshDownloaded.mapTo(HashSet()) { it.realId ?: it.id.removePrefix("local:") }
-                for (playlist in updatedLocal) {
-                    val notIndexed = playlist.trackPaths.filter { it !in indexedPaths }
-                    YamSyncDiagnostics.record(
-                        "playlist_paths_written", "batchId" to batchId, "title" to playlist.title,
-                        "tracks" to playlist.trackPaths.size, "pathsNotInStorageIndex" to notIndexed.size
-                    )
-                    if (notIndexed.isNotEmpty()) {
-                        YamSyncDiagnostics.record(
-                            "playlist_paths_not_indexed", "batchId" to batchId, "title" to playlist.title,
-                            "paths" to notIndexed.joinToString(" | ")
-                        )
-                    }
-                }
-            }
-        }
-        YamSyncDiagnostics.record(
-            "download_batch_finished", "batchId" to batchId,
-            "total" to totalCount, "success" to successCount, "failed" to failCount
-        )
-
-        return DownloadResult(totalCount, successCount, failCount, errorDetails)
-    }
-
-    private fun applyRemoteMergedPlaylists(remotePlaylists: List<YamSyncPlaylist>) {
-        val basePath = getMusicStoragePath()
-        val currentLocal = loadLocalPlaylists(basePath)
-        val downloadedTracks = scanDownloadedTracks(basePath)
-        val downloadedPathByFileName = HashMap<String, String>(downloadedTracks.size * 2)
-        val downloadedPathByTitle = HashMap<String, String>(downloadedTracks.size)
-        for (item in downloadedTracks) {
-            val p = item.realId?.ifBlank { item.id.removePrefix("local:") } ?: item.id.removePrefix("local:")
-            val fn = p.substringAfterLast('/').substringAfterLast('\\')
-            val fnLower = fn.lowercase()
-            if (fnLower !in downloadedPathByFileName) downloadedPathByFileName[fnLower] = p
-            val cleanFnLower = sanitizeKeepSpaces(fn).lowercase()
-            if (cleanFnLower !in downloadedPathByFileName) downloadedPathByFileName[cleanFnLower] = p
-            val t = item.title.trim().lowercase()
-            if (t.isNotEmpty() && t !in downloadedPathByTitle) downloadedPathByTitle[t] = p
-        }
-
-        val updatedList = remotePlaylists.map { syncPl ->
-            val trackPaths = syncPl.tracks.mapNotNull { syncTrack ->
-                val cleanArtist = sanitizeDirName(syncTrack.artist.ifBlank { "Unknown Artist" })
-                val cleanFileName = sanitizeKeepSpaces(syncTrack.fileName)
-                val targetFolder = resolveTargetSyncFolder(syncTrack.sourceFolder)
-                val sep = if (basePath.contains('\\')) "\\" else "/"
-                val fallbackCandidate = "${basePath.trimEnd('/', '\\')}$sep$targetFolder$sep$cleanArtist$sep$cleanFileName"
-                val legacyCandidate = "${basePath.trimEnd('/', '\\')}${sep}YamSync$sep$cleanArtist$sep$cleanFileName"
-
-                val existingOnDisk = resolveLocalPath(syncTrack.fileName).takeIf { localFileExists(it) }
-                    ?: resolveLocalPath(fallbackCandidate).takeIf { localFileExists(it) }
-                    ?: resolveLocalPath(legacyCandidate).takeIf { localFileExists(it) }
-                if (existingOnDisk != null) {
-                    syncTrack.loudnessDb?.let { db ->
-                        trackLoudnessStore?.recordSavedTrack(existingOnDisk, syncTrack.artist, syncTrack.title, db)
-                    }
-                    return@mapNotNull existingOnDisk
-                }
-
-                downloadedPathByFileName[syncTrack.fileName.lowercase()]
-                    ?: downloadedPathByFileName[cleanFileName.lowercase()]
-                    ?: downloadedPathByTitle[syncTrack.title.trim().lowercase()]
-                    ?: fallbackCandidate
-            }.distinctBy { it.substringAfterLast('/').substringAfterLast('\\').lowercase() }
-
-            LocalPlaylist(
-                id = syncPl.id,
-                title = syncPl.title,
-                description = syncPl.description,
-                createdAt = syncPl.createdAt,
-                updatedAt = syncPl.updatedAt,
-                trackPaths = trackPaths
-            )
-        }
-
-        val updatedIds = updatedList.map { it.id }.toSet()
-        val untouchedLocal = currentLocal.filter { it.id !in updatedIds }
-        val combinedPlaylists = updatedList + untouchedLocal
-
-        saveLocalPlaylists(basePath, combinedPlaylists)
-    }
-
     fun syncWaveProfile(mode: String = WAVE_SYNC_MERGE) {
         val connected = connectionState as? YamSyncConnectionState.Connected ?: return
-        if (isSyncingWaveProfile) return
-        val targetIp = connected.pairInfo.ip
-        val targetPort = connected.pairInfo.port
-        val token = connected.pairInfo.token
-        if (targetIp.isBlank() || targetPort <= 0) return
-
-        isSyncingWaveProfile = true
-        waveProfileSyncMessage = null
-        scope.launch {
-            try {
-                artistSimilarityStore?.awaitLoaded()
-                trackPlayStatsStore?.awaitLoaded()
-                tasteModelStore?.awaitLoaded()
-                val outgoing = if (mode == WAVE_SYNC_PULL_ONLY) {
-                    YamSyncWaveProfilePayload(mode = WAVE_SYNC_PULL_ONLY)
-                } else {
-                    exportLocalWaveProfile(mode)
-                }
-                val result = withContext(DispatcherIO) {
-                    client.exchangeWaveProfile(targetIp, targetPort, token, outgoing)
-                }
-                result.fold(
-                    onSuccess = { remote ->
-                        var mergedEdges = 0
-                        var mergedStats = 0
-                        var mergedReplicas = 0
-                        if (mode == WAVE_SYNC_MERGE || mode == WAVE_SYNC_PULL_ONLY) {
-                            mergedEdges = artistSimilarityStore?.mergeEdges(remote.similarityEdges) ?: 0
-                            mergedStats = trackPlayStatsStore?.mergeEntries(remote.trackStats.map { it.toStoreEntry() }) ?: 0
-                            mergedReplicas = tasteModelStore?.mergeReplicas(remote.microAiReplicas.mapValues { it.value.toStoreReplica() }) ?: 0
-                        }
-                        val totalArtists = artistSimilarityStore?.artistCount() ?: 0
-                        val replicaSuffix = if (mergedReplicas > 0) ", +$mergedReplicas реплик ИИ" else ""
-                        waveProfileSyncMessage = when (mode) {
-                            WAVE_SYNC_PUSH_ONLY -> "Профиль отправлен на ${connected.peer.name} (артистов в графе: $totalArtists)"
-                            WAVE_SYNC_PULL_ONLY -> "Получено с ${connected.peer.name}: +$mergedEdges связей, +$mergedStats треков$replicaSuffix"
-                            else -> "Синхронизировано: граф $totalArtists артистов (+$mergedEdges связей, +$mergedStats треков$replicaSuffix)"
-                        }
-                        statusMessage = waveProfileSyncMessage
-                    },
-                    onFailure = { err ->
-                        val msg = err.message.orEmpty()
-                        waveProfileSyncMessage = if ("UNSUPPORTED_WAVE_PROFILE_SYNC" in msg) {
-                            "Обновите приложение на ${connected.peer.name} для синхронизации Нашей Волны"
-                        } else {
-                            "Не удалось синхронизировать профиль: $msg"
-                        }
-                        errorMessage = waveProfileSyncMessage
-                    }
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                isSyncingWaveProfile = false
-            }
-        }
+        profileSync.syncWaveProfile(connected, mode)
     }
-
-    private fun handleIncomingWaveProfile(incoming: YamSyncWaveProfilePayload): YamSyncWaveProfilePayload {
-        if (incoming.mode != WAVE_SYNC_PULL_ONLY) {
-            val mergedEdges = artistSimilarityStore?.mergeEdges(incoming.similarityEdges) ?: 0
-            val mergedStats = trackPlayStatsStore?.mergeEntries(incoming.trackStats.map { it.toStoreEntry() }) ?: 0
-            val mergedReplicas = tasteModelStore?.mergeReplicas(incoming.microAiReplicas.mapValues { it.value.toStoreReplica() }) ?: 0
-            val totalArtists = artistSimilarityStore?.artistCount() ?: 0
-            val replicaSuffix = if (mergedReplicas > 0) ", +$mergedReplicas реплик ИИ" else ""
-            scope.launch(Dispatchers.Main) {
-                waveProfileSyncMessage = "Получен профиль волны: граф $totalArtists артистов (+$mergedEdges связей, +$mergedStats треков$replicaSuffix)"
-                statusMessage = waveProfileSyncMessage
-            }
-        }
-        return if (incoming.mode == WAVE_SYNC_PUSH_ONLY) {
-            YamSyncWaveProfilePayload(mode = WAVE_SYNC_PUSH_ONLY)
-        } else {
-            exportLocalWaveProfile(incoming.mode)
-        }
-    }
-
-    private fun exportLocalWaveProfile(mode: String): YamSyncWaveProfilePayload = YamSyncWaveProfilePayload(
-        version = 1,
-        mode = mode,
-        similarityEdges = artistSimilarityStore?.exportEdges().orEmpty(),
-        trackStats = trackPlayStatsStore?.exportEntries().orEmpty().map { it.toSyncStat() },
-        microAiReplicas = tasteModelStore?.exportReplicas().orEmpty().mapValues { it.value.toSyncReplica() },
-    )
-
-    private fun io.github.audiz.wave.microai.MicroAiDeviceReplica.toSyncReplica(): YamSyncMicroAiReplica =
-        YamSyncMicroAiReplica(
-            seq = seq,
-            stepCount = stepCount,
-            playCount = playCount,
-            skipCount = skipCount,
-            deltaBias = deltaBias,
-            deltaWeights = deltaWeights,
-            artistDeltas = artistDeltas.mapValues { (_, d) ->
-                YamSyncMicroAiArtistDelta(
-                    posW = d.posW,
-                    negW = d.negW,
-                    alpha = d.alpha,
-                    beta = d.beta,
-                    hourHist = d.hourHist,
-                )
-            },
-            tasteVectorEpoch = tasteVectorEpoch,
-            tasteVector = tasteVector,
-        )
-
-    private fun YamSyncMicroAiReplica.toStoreReplica(): io.github.audiz.wave.microai.MicroAiDeviceReplica =
-        io.github.audiz.wave.microai.MicroAiDeviceReplica(
-            seq = seq,
-            stepCount = stepCount,
-            playCount = playCount,
-            skipCount = skipCount,
-            deltaBias = deltaBias,
-            deltaWeights = deltaWeights,
-            artistDeltas = artistDeltas.mapValues { (_, d) ->
-                io.github.audiz.wave.microai.MicroAiArtistDelta(
-                    posW = d.posW,
-                    negW = d.negW,
-                    alpha = d.alpha,
-                    beta = d.beta,
-                    hourHist = d.hourHist,
-                )
-            },
-            tasteVectorEpoch = tasteVectorEpoch,
-            tasteVector = tasteVector,
-        )
-
-    private fun io.github.audiz.player.TrackPlayStatEntry.toSyncStat(): YamSyncTrackPlayStat = YamSyncTrackPlayStat(
-        key = key,
-        trackId = trackId,
-        artist = artist,
-        title = title,
-        version = version,
-        album = album,
-        year = year,
-        genre = genre,
-        coverUri = coverUri,
-        durationMs = durationMs,
-        playCount = playCount,
-        completedCount = completedCount,
-        skipCount = skipCount,
-        recentSkips = recentSkips,
-        decayedRecentPlays = decayedRecentPlays,
-        lastPlayedAt = lastPlayedAt,
-        lastCompletedAt = lastCompletedAt,
-        lastSkippedAt = lastSkippedAt,
-    )
-
-    private fun YamSyncTrackPlayStat.toStoreEntry(): io.github.audiz.player.TrackPlayStatEntry =
-        io.github.audiz.player.TrackPlayStatEntry(
-            key = key,
-            trackId = trackId,
-            artist = artist,
-            title = title,
-            version = version,
-            album = album,
-            year = year,
-            genre = genre,
-            coverUri = coverUri,
-            durationMs = durationMs,
-            playCount = playCount,
-            completedCount = completedCount,
-            skipCount = skipCount,
-            recentSkips = recentSkips,
-            decayedRecentPlays = decayedRecentPlays,
-            lastPlayedAt = lastPlayedAt,
-            lastCompletedAt = lastCompletedAt,
-            lastSkippedAt = lastSkippedAt,
-        )
 
     internal companion object {
         const val WAVE_SYNC_MERGE = "merge"
         const val WAVE_SYNC_PUSH_ONLY = "replace_remote"
         const val WAVE_SYNC_PULL_ONLY = "pull_only"
         private const val LOCAL_MANIFEST_TTL_MS = 30_000L
-        private val ALLOWED_SOURCE_FOLDERS = listOf("YouTube", "SoundCloud", "HQ", "LQ")
 
-        internal fun detectSourceFolder(path: String): String? {
-            val normalized = path.replace('\\', '/')
-            for (folder in ALLOWED_SOURCE_FOLDERS) {
-                if (normalized.contains("/$folder/", ignoreCase = true) ||
-                    normalized.startsWith("$folder/", ignoreCase = true)
-                ) {
-                    return folder
-                }
-            }
-            return null
-        }
+        internal fun detectSourceFolder(path: String): String? =
+            YamSyncManifestBuilder.detectSourceFolder(path)
 
-        internal fun resolveTargetSyncFolder(sourceFolder: String?): String {
-            val trimmed = sourceFolder?.trim().orEmpty()
-            return ALLOWED_SOURCE_FOLDERS.firstOrNull { it.equals(trimmed, ignoreCase = true) } ?: "YamSync"
-        }
+        internal fun resolveTargetSyncFolder(sourceFolder: String?): String =
+            YamSyncManifestBuilder.resolveTargetSyncFolder(sourceFolder)
     }
 }
