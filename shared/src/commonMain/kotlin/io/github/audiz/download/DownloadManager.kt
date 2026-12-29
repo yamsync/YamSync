@@ -15,6 +15,7 @@ import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.isExternalTrackId
 import io.github.audiz.external.isSoundCloudTrackId
 import io.github.audiz.external.isYouTubeTrackId
+import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.loadAppConfig
 import io.github.audiz.localFileExists
 import io.github.audiz.player.LocalTrackResolver
@@ -795,7 +796,7 @@ class DownloadManager(
         coverUri: String? = null
     ): ByteArray {
         val info = findTrackInfo?.invoke(trackId)
-        var effectiveCoverUri = coverUri ?: info?.coverUri
+        var effectiveCoverUri = resolveTrackCoverUri(coverUri ?: info?.coverUri, trackId)
         var effectiveAlbum = albumTitle ?: info?.albums?.firstOrNull()?.title
         var effectiveYear = year ?: info?.albums?.firstOrNull()?.year?.toString()
 

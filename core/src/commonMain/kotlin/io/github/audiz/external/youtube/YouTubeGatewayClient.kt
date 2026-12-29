@@ -6,6 +6,7 @@ import io.github.audiz.external.extractYouTubeBrowseId
 import io.github.audiz.external.makeYouTubeArtistId
 import io.github.audiz.external.makeYouTubeBrowseId
 import io.github.audiz.external.makeYouTubeTrackId
+import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.models.ArtistInfo
 import io.github.audiz.models.DownloadedTrackAudio
 import io.github.audiz.models.FullAlbumInfo
@@ -23,6 +24,7 @@ import io.github.audiz.network.ProxySettings
 import io.github.audiz.network.createPlatformHttpClient
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -363,6 +365,11 @@ internal class YouTubeGatewayClient(
             val resp = httpClient().get("$base/api/yt/image") {
                 applyGatewayAuth(settings.youtubeGatewayToken)
                 parameter("url", originalUrl)
+                timeout {
+                    requestTimeoutMillis = 22_000
+                    connectTimeoutMillis = 5_000
+                    socketTimeoutMillis = 15_000
+                }
             }
             if (!resp.status.isSuccess()) return null
             resp.bodyAsBytes().takeIf { it.isNotEmpty() }
@@ -413,12 +420,13 @@ internal class YouTubeGatewayClient(
         val resolvedArtists = normalized.artists
             .map { TrackArtistInfo(id = 0L, name = it) }
             .ifEmpty { listOf(TrackArtistInfo(id = 0L, name = "YouTube Music")) }
+        val trackId = makeYouTubeTrackId(videoId)
         return TrackInfo(
-            id = makeYouTubeTrackId(videoId),
+            id = trackId,
             title = normalized.title,
             durationMs = durationMs,
             artists = resolvedArtists,
-            coverUri = coverUrl,
+            coverUri = resolveTrackCoverUri(coverUrl, trackId),
             albums = albumTitle?.takeIf { it.isNotBlank() }?.let { listOf(FullAlbumInfo(id = 0L, title = it)) }
                 ?: emptyList(),
         )

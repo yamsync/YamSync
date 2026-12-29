@@ -5,6 +5,7 @@ import io.github.audiz.api.MusicRepository
 import io.github.audiz.external.isExternalTrackId
 import io.github.audiz.external.isSoundCloudMediaUrl
 import io.github.audiz.external.isYouTubeMediaUrl
+import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.loadPlaylistTracksCache
 import io.github.audiz.localFileExists
 import io.github.audiz.models.FullTrackInfo
@@ -62,7 +63,7 @@ class HomeMediaCoordinator(
     }
 
     private fun preferredTrackCoverUri(track: FullTrackInfo): String? {
-        val remote = track.coverUri?.takeIf { it.isNotBlank() && isCoverUriAllowed(it) }
+        val remote = resolveTrackCoverUri(track.coverUri, track.id)?.takeIf(::isCoverUriAllowed)
         if (remote != null) return remote
         val localRaw = track.realId?.takeIf(::isLocalTrackId) ?: track.id.takeIf(::isLocalTrackId) ?: return null
         val filePath = localRaw.removePrefix("local:")

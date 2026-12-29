@@ -8,6 +8,8 @@ import io.github.audiz.player.PlaybackEndReason
 import io.github.audiz.player.TrackPlayStatsView
 import io.github.audiz.sync.RecSysActivationTicket
 import io.github.audiz.wave.OurWaveMode
+import io.github.audiz.wave.RemoteTrackMetadataEnricher
+import io.github.audiz.wave.microai.ArtistCatalogGateway
 import io.github.audiz.wave.microai.ArtistVectorMap
 import io.github.audiz.wave.microai.LocalTrackCatalog
 import io.github.audiz.wave.microai.PersonalPack
@@ -497,5 +499,84 @@ class RemoteWaveClientTest {
             scope.cancel()
             server.stop(0)
         }
+    }
+
+    @Test
+    fun `remote wave and enricher populate YouTube fallback cover URLs`() = runBlocking {
+        val ytDto = RemoteTrackDto(
+            artist = "Artist YT",
+            title = "YouTube Only Track",
+            durationMs = 200_000L,
+            ytVideoId = "PJC0mHMC5fI",
+        )
+        val ytTrack = RemoteWaveCoordinator.toPlayableTrack(
+            dto = ytDto,
+            allowYandex = true,
+            allowYouTube = true,
+            preferYandex = true,
+            isDeadTrackId = { false },
+        )
+        assertNotNull(ytTrack)
+        assertEquals("yt:PJC0mHMC5fI", ytTrack.id)
+        assertEquals("https://i.ytimg.com/vi/PJC0mHMC5fI/mqdefault.jpg", ytTrack.coverUri)
+
+        val ymDto = RemoteTrackDto(
+            artist = "Artist Dual",
+            title = "Dual Track",
+            durationMs = 210_000L,
+            yandexTrackId = 1001L,
+            ytVideoId = "LqD43IgIT1Q",
+        )
+        val ymTrack = RemoteWaveCoordinator.toPlayableTrack(
+            dto = ymDto,
+            allowYandex = true,
+            allowYouTube = true,
+            preferYandex = true,
+            isDeadTrackId = { false },
+        )
+        assertNotNull(ymTrack)
+        assertEquals("1001", ymTrack.id)
+        assertNull(ymTrack.coverUri)
+
+        val ymNoDetail = FullTrackInfo(
+            id = "1002",
+            realId = "yt:-0OhRQCx2f0",
+            title = "Region Locked Without Cover",
+            artists = listOf(FullArtistInfo(id = 2L, name = "Artist Dual")),
+        )
+        val fakeGateway = object : ArtistCatalogGateway {
+            override suspend fun fetchYandexArtistTrackIds(ymArtistId: Long): List<String> = emptyList()
+            override suspend fun fetchYandexTracksDetails(trackIds: List<String>): List<FullTrackInfo> = listOf(
+                FullTrackInfo(
+                    id = "1001",
+                    title = "Dual Track",
+                    artists = listOf(FullArtistInfo(id = 1L, name = "Artist Dual")),
+                    coverUri = "avatars.yandex.net/get-music-content/1/cover/%%",
+                    available = false,
+                )
+            )
+            override suspend fun searchYouTubeArtistTracks(artistName: String, limit: Int): List<FullTrackInfo> = emptyList()
+        }
+
+        val enricher = RemoteTrackMetadataEnricher(catalogGateway = fakeGateway)
+        val enriched = enricher.enrich(
+            rawTracks = listOf(
+                ytTrack.copy(coverUri = null),
+                ymTrack,
+                ymNoDetail,
+            ),
+            allowYandex = true,
+            allowYouTube = true,
+        )
+
+        assertEquals(3, enriched.size)
+        assertEquals("yt:PJC0mHMC5fI", enriched[0].id)
+        assertEquals("https://i.ytimg.com/vi/PJC0mHMC5fI/mqdefault.jpg", enriched[0].coverUri)
+
+        assertEquals("yt:LqD43IgIT1Q", enriched[1].id)
+        assertEquals("avatars.yandex.net/get-music-content/1/cover/%%", enriched[1].coverUri)
+
+        assertEquals("yt:-0OhRQCx2f0", enriched[2].id)
+        assertEquals("https://i.ytimg.com/vi/-0OhRQCx2f0/mqdefault.jpg", enriched[2].coverUri)
     }
 }

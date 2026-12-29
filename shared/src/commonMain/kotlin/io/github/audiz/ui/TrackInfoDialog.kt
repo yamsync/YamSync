@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.models.ArtistYandexProfile
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
@@ -570,7 +571,7 @@ private fun SimilarTrackItemRow(
     onQueue: (() -> Unit)?,
     onAddToPlaylist: (() -> Unit)?,
 ) {
-    val thumb = rememberCoverBitmap(track.coverUri, 120)
+    val thumb = rememberCoverBitmap(resolveTrackCoverUri(track.coverUri, track.id), 120)
     var menuExpanded by remember { mutableStateOf(false) }
 
     Row(

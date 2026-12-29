@@ -2,6 +2,7 @@ package io.github.audiz.player
 
 import io.github.audiz.DispatcherIO
 import io.github.audiz.currentTimeMillis
+import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.likes.buildTrackTasteLookupKeys
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.likes.parseProviderTrackRef
@@ -290,7 +291,7 @@ internal class RecentPlaybackHistory(
                     durationMs = entry.durationMs,
                     artists = artistList,
                     albums = albumList,
-                    coverUri = entry.coverUri,
+                    coverUri = resolveTrackCoverUri(entry.coverUri, entry.trackId),
                 )
             )
         }

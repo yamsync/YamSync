@@ -1,5 +1,6 @@
 package io.github.audiz.likes
 
+import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
@@ -252,6 +253,6 @@ fun LikedTrackEntry.toPlaybackTrackInfo(
         durationMs = durationMs,
         artists = artistList,
         albums = albumList,
-        coverUri = coverUri,
+        coverUri = resolveTrackCoverUri(coverUri, resolvedId),
     )
 }

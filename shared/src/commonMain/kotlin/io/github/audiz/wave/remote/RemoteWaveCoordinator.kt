@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import io.github.audiz.DispatcherIO
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.currentTimeMillis
+import io.github.audiz.external.defaultYouTubeCoverUrl
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.getDeviceName
@@ -592,6 +593,7 @@ internal class RemoteWaveCoordinator(
                 title = title,
                 artists = listOf(FullArtistInfo(id = dto.yandexArtistId ?: 0L, name = artistName)),
                 albums = albums,
+                coverUri = defaultYouTubeCoverUrl(primaryId),
                 durationMs = dto.durationMs.coerceAtLeast(0L),
                 available = true,
             )

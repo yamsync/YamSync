@@ -14,6 +14,7 @@ import io.github.audiz.currentTimeMillis
 import io.github.audiz.dsp.AudioVisualizer
 import io.github.audiz.external.isExternalTrackId
 import io.github.audiz.external.isYouTubeTrackId
+import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.getFileSize
 import io.github.audiz.getTracksFromLocalPaths
 import io.github.audiz.likes.isUnavailableLikedTrackId
@@ -903,7 +904,7 @@ class PlaybackManager(
         durationMs = track.durationMs
         authoritativeDurationMs = track.durationMs.takeIf { it > 0L } ?: 0L
         positionMs = 0L
-        coverUri = track.coverUri
+        coverUri = resolveTrackCoverUri(track.coverUri, track.id)
         isPlaying = false
         isPaused = false
     }
@@ -915,7 +916,7 @@ class PlaybackManager(
         if (track.title.isNotBlank()) trackTitle = track.title
         if (track.artists.isNotEmpty()) artistName = track.artists.joinToString { it.name }
         albumId = track.albums.firstOrNull()?.id ?: albumId
-        coverUri = track.coverUri ?: coverUri
+        coverUri = resolveTrackCoverUri(track.coverUri ?: coverUri, track.id)
         onTrackMetadataChanged?.invoke(track)
         if (isPlaying || isPaused) {
             systemMediaControls.updateMetadata(
@@ -992,7 +993,7 @@ class PlaybackManager(
         val targetInfo = findTrackInfo(targetTrackId)
         val resolvedAlbumId = targetAlbumId ?: targetInfo?.albums?.firstOrNull()?.id
         val knownDuration = resolveKnownDurationMs(targetTrackId)
-        coverUri = targetCoverUri ?: targetInfo?.coverUri
+        coverUri = resolveTrackCoverUri(targetCoverUri ?: targetInfo?.coverUri, targetTrackId)
         if (isManualSelection) {
             val currentId = trackId
             if (currentId != null && currentId != targetTrackId) {
@@ -1130,7 +1131,7 @@ class PlaybackManager(
                         effectiveTrackId = fallback.id
                         effectiveAlbumId = fallback.albums.firstOrNull()?.id ?: effectiveAlbumId
                         if (coverUri.isNullOrBlank() || !repository.isImageUrlAllowed(coverUri!!)) {
-                            coverUri = fallback.coverUri ?: coverUri
+                            coverUri = resolveTrackCoverUri(fallback.coverUri, fallback.id) ?: coverUri
                         }
                         if (durationMs <= 0L && fallback.durationMs > 0L) {
                             durationMs = fallback.durationMs
@@ -1296,7 +1297,7 @@ class PlaybackManager(
                 }
 
                 if (LocalStreamProxy.isRunning()) {
-                    val resolvedCoverUri = findTrackInfo(targetTrackId)?.coverUri
+                    val resolvedCoverUri = resolveTrackCoverUri(findTrackInfo(targetTrackId)?.coverUri, targetTrackId)
                     coverUri = resolvedCoverUri
                     startProxyStream(
                         streamTrackId = targetTrackId,
@@ -1783,7 +1784,7 @@ class PlaybackManager(
         if (deferPreloadUntilStarted) {
             // Defer next-stream preload until onPlaybackStarted confirms playback so retries do not double external requests.
             queueManager.plannedNextTrack = calculateNextTrackCandidate()
-            CoverImageLoader.prefetch(queueManager.plannedNextTrack?.coverUri)
+            CoverImageLoader.prefetch(queueManager.plannedNextTrack?.let { resolveTrackCoverUri(it.coverUri, it.id) })
         } else {
             planNextAndPreload()
         }

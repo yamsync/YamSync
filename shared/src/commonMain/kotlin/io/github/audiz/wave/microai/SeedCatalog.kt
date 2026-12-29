@@ -1,6 +1,7 @@
 package io.github.audiz.wave.microai
 
 import io.github.audiz.DispatcherIO
+import io.github.audiz.external.defaultYouTubeCoverUrl
 import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
@@ -140,6 +141,7 @@ internal class SeedCatalog private constructor(
                     title = entry.title,
                     artists = artistInfo,
                     albums = albums,
+                    coverUri = defaultYouTubeCoverUrl(primaryId),
                     durationMs = entry.durationSec * 1_000L,
                     available = true,
                 )

@@ -1,6 +1,7 @@
 package io.github.audiz.wave.microai
 
 import io.github.audiz.DispatcherIO
+import io.github.audiz.external.defaultYouTubeCoverUrl
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
@@ -199,6 +200,7 @@ internal class PersonalPack private constructor(
             title = entry.title,
             artists = listOf(FullArtistInfo(id = entry.ymArtistId, name = entry.artistName)),
             albums = albums,
+            coverUri = defaultYouTubeCoverUrl(primaryId),
             durationMs = entry.durationSec * 1_000L,
             available = true,
         )

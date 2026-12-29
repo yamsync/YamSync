@@ -1,6 +1,7 @@
 package io.github.audiz.player
 
 import io.github.audiz.api.MusicRepository
+import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.models.DownloadedTrackAudio
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.saveTrackFile
@@ -50,7 +51,7 @@ internal class DownloadedAudioWriter(
         coverUri: String?,
     ): ByteArray {
         val info = findTrackInfo(trackId)
-        val effectiveCoverUri = coverUri ?: info?.coverUri
+        val effectiveCoverUri = resolveTrackCoverUri(coverUri ?: info?.coverUri, trackId)
         val coverBytes = effectiveCoverUri?.let { uri ->
             val url = CoverImageLoader.formatCoverUrl(uri, 600)
             if (url != null) repository.fetchImageBytes(url) else null

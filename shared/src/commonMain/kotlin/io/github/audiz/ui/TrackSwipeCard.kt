@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.models.FullTrackInfo
 
 @Composable
@@ -29,7 +30,8 @@ internal fun rememberTrackSwipeCover(
     produceState<ImageBitmap?>(null) {
         if (track != null) {
             val localCover = findLocalFile(track)?.let { CoverImageLoader.loadTrackThumbnail("local:$it", 600) }
-            value = localCover ?: track.coverUri?.let { CoverImageLoader.loadTrackThumbnail(it, 600) }
+            val remoteCover = resolveTrackCoverUri(track.coverUri, track.id)
+            value = localCover ?: remoteCover?.let { CoverImageLoader.loadTrackThumbnail(it, 600) }
         }
     }
 }

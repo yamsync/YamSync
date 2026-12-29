@@ -1,5 +1,7 @@
 package io.github.audiz.external.youtube
 
+import io.github.audiz.external.defaultYouTubeCoverUrl
+import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.network.ProxySettings
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -12,6 +14,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class YouTubeGatewayClientTest {
@@ -131,5 +134,32 @@ class YouTubeGatewayClientTest {
         assertEquals(3456789L, parsed.contentLengthBytes)
         assertEquals(215_500L, parsed.durationMs)
         assertEquals("Mozilla/5.0 TestAgent", parsed.userAgent)
+    }
+
+    @Test
+    fun resolvesDefaultYouTubeCoverUrlOnlyForValidTrackIds() {
+        assertEquals(
+            "https://i.ytimg.com/vi/PJC0mHMC5fI/mqdefault.jpg",
+            defaultYouTubeCoverUrl("yt:PJC0mHMC5fI"),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/-0OhRQCx2f0/mqdefault.jpg",
+            defaultYouTubeCoverUrl("yt:-0OhRQCx2f0:extra"),
+        )
+        assertNull(defaultYouTubeCoverUrl("yt:artist:UC123456"))
+        assertNull(defaultYouTubeCoverUrl("yt:browse:MPREb_123"))
+        assertNull(defaultYouTubeCoverUrl("12345678"))
+        assertNull(defaultYouTubeCoverUrl("local:/music/a.mp3"))
+        assertNull(defaultYouTubeCoverUrl("sc:987654"))
+        assertNull(defaultYouTubeCoverUrl(null))
+
+        assertEquals(
+            "https://yt3.googleusercontent.com/custom=w600-h600-l90-rj",
+            resolveTrackCoverUri("https://yt3.googleusercontent.com/custom=w600-h600-l90-rj", "yt:PJC0mHMC5fI"),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/PJC0mHMC5fI/mqdefault.jpg",
+            resolveTrackCoverUri("   ", "yt:PJC0mHMC5fI"),
+        )
     }
 }

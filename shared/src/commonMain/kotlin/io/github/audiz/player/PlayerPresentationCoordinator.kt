@@ -8,6 +8,7 @@ import androidx.compose.runtime.snapshotFlow
 import io.github.audiz.DispatcherIO
 import io.github.audiz.TrackPlaySource
 import io.github.audiz.download.DownloadManager
+import io.github.audiz.external.defaultYouTubeCoverUrl
 import io.github.audiz.localFileExists
 import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
@@ -77,7 +78,8 @@ internal class PlayerPresentationCoordinator(
             }
             return playbackManager.coverUri
                 ?: getCurrentPlayingTrackInfo()?.coverUri
-                ?: if (waveManager.isWaveMode) waveManager.currentWaveTrack?.coverUri else null
+                ?: (if (waveManager.isWaveMode) waveManager.currentWaveTrack?.coverUri else null)
+                ?: defaultYouTubeCoverUrl(id ?: if (waveManager.isWaveMode) waveManager.currentWaveTrack?.id else null)
         }
 
     val isCurrentTrackLocal: Boolean

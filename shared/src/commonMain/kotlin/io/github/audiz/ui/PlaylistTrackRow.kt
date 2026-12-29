@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.audiz.models.ChartPositionInfo
+import io.github.audiz.external.defaultYouTubeCoverUrl
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.isUnavailableLikedTrackId
 import io.github.audiz.models.FullTrackInfo
@@ -308,6 +309,7 @@ private fun PlaylistTrackThumbnail(
     val coverUri = track.coverUri?.takeIf { it.isNotBlank() && CoverImageLoader.isCoverUriAllowed(it) }
         ?: track.realId?.takeIf(::isLocalTrackId)
         ?: track.id.takeIf(::isLocalTrackId)
+        ?: defaultYouTubeCoverUrl(track.id)?.takeIf { CoverImageLoader.isCoverUriAllowed(it) }
     var bitmap by remember(coverUri, thumbnailSize) {
         mutableStateOf(CoverImageLoader.peek(coverUri, thumbnailSize))
     }

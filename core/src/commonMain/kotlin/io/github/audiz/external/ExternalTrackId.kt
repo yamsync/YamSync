@@ -65,6 +65,19 @@ fun makeYouTubeBrowseId(browseId: String): String = "$YOUTUBE_BROWSE_PREFIX$brow
 
 fun makeSoundCloudTrackId(id: String): String = "$SOUNDCLOUD_TRACK_PREFIX$id"
 
+// mqdefault (320x180, 16:9) avoids the baked-in top/bottom black bars of hqdefault (4:3)
+// so square center-crop matches YouTube Music artwork cleanly and is available for every video.
+fun defaultYouTubeCoverUrl(trackId: String?): String? {
+    val raw = extractYouTubeVideoId(trackId)?.trim() ?: return null
+    if (raw.isEmpty() || raw.startsWith("artist:") || raw.startsWith("browse:")) return null
+    val videoId = raw.substringBefore(':').trim()
+    if (videoId.isEmpty() || !videoId.all { it.isLetterOrDigit() || it == '-' || it == '_' }) return null
+    return "https://i.ytimg.com/vi/$videoId/mqdefault.jpg"
+}
+
+fun resolveTrackCoverUri(coverUri: String?, trackId: String?): String? =
+    coverUri?.trim()?.takeIf { it.isNotEmpty() } ?: defaultYouTubeCoverUrl(trackId)
+
 fun isYouTubeMediaUrl(url: String): Boolean {
     val lower = url.lowercase()
     return "googlevideo.com" in lower ||

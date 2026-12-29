@@ -2,6 +2,7 @@ package io.github.audiz.player
 
 import io.github.audiz.DispatcherIO
 import io.github.audiz.api.MusicRepository
+import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.models.DownloadedTrackAudio
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.stream.LocalStreamProxy
@@ -83,7 +84,7 @@ internal class TrackPreloader(
         preloadJob?.cancel()
         nextTrack ?: return
         // Обложка следующего трека нужна сразу при переключении — загружаем её заранее
-        CoverImageLoader.prefetch(nextTrack.coverUri)
+        CoverImageLoader.prefetch(resolveTrackCoverUri(nextTrack.coverUri, nextTrack.id))
         val targetTrackId = nextTrack.id
         val cleanTitle = nextTrack.title.trim()
         val cleanArtist = nextTrack.artists.joinToString { it.name }.trim()
