@@ -83,6 +83,7 @@ internal fun AppDialogsHost(
         visible = nav.settingsExpanded,
         openWaveSectionOnShow = openWaveSectionOnShow,
         state = SettingsState(
+            autoSaveToDiskMode = searchViewModel.autoSaveToDiskMode,
             isRecordToDiskActive = searchViewModel.isRecordToDiskActive,
             isRecordOnlyListenedActive = searchViewModel.isRecordOnlyListenedActive,
             selectedQuality = searchViewModel.selectedQuality,
@@ -143,6 +144,7 @@ internal fun AppDialogsHost(
                 nav.settingsExpanded = false
                 openWaveSectionOnShow = false
             },
+            onSaveAutoSaveToDiskMode = { searchViewModel.setAutoSaveToDiskMode(it) },
             onToggleRecordToDisk = { searchViewModel.toggleRecordToDisk(it) },
             onToggleRecordOnlyListened = { searchViewModel.toggleRecordOnlyListened(it) },
             onSaveQuality = { searchViewModel.saveQuality(it) },

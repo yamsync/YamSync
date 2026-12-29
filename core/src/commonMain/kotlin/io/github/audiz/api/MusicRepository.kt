@@ -115,6 +115,9 @@ class MusicRepository(
     suspend fun searchInstant(query: String): SearchResults =
         searchClient.searchInstant(query).applyOverrides()
 
+    suspend fun searchYandexTracks(query: String, pageSize: Int = 12): SearchResults =
+        searchClient.searchInstant(query, pageSize = pageSize, types = "track").applyOverrides()
+
     suspend fun searchSuggestions(query: String): SearchResults =
         searchClient.searchInstant(query, pageSize = 6, types = "artist,track").applyOverrides()
 

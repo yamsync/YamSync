@@ -164,6 +164,27 @@ class TrackListCoordinator(
         allTrackIds = emptyList()
     }
 
+    fun replaceTrackById(oldTrackId: String, newTrack: FullTrackInfo) {
+        val cleanOld = oldTrackId.removePrefix("local:")
+        var changed = false
+        for (i in originalLoadedTracks.indices) {
+            val cur = originalLoadedTracks[i]
+            if (cur.id == oldTrackId || cur.realId == oldTrackId ||
+                cur.id.removePrefix("local:") == cleanOld ||
+                cur.realId?.removePrefix("local:") == cleanOld
+            ) {
+                originalLoadedTracks[i] = newTrack
+                changed = true
+            }
+        }
+        if (changed) {
+            allTrackIds = allTrackIds.map { id ->
+                if (id == oldTrackId || id.removePrefix("local:") == cleanOld) newTrack.id else id
+            }
+            syncLoadedTracksFromOriginal()
+        }
+    }
+
     fun removeTrack(trackId: String) {
         val cleanId = trackId.removePrefix("local:")
         val matcher: (FullTrackInfo) -> Boolean = {

@@ -104,6 +104,8 @@ fun ArtistTracksList(
     onManagePlaylistTrackRemoval: ((FullTrackInfo) -> Unit)? = null,
     onDownloadAllTracks: (() -> Unit)? = null,
     onDownloadSelectedTracks: ((List<FullTrackInfo>) -> Unit)? = null,
+    externalDownloadLabel: String? = null,
+    onDownloadExternalTracks: (() -> Unit)? = null,
     activeDownloadProgress: PlaylistDownloadProgress? = null,
     onCancelDownload: (() -> Unit)? = null,
     onDeleteLocalPlaylist: (() -> Unit)? = null,
@@ -308,7 +310,9 @@ fun ArtistTracksList(
             }
 
             val hasSortAction = onSelectSortField != null && tracks.size > 1
-            val hasDownloadAction = onDownloadAllTracks != null || onDownloadSelectedTracks != null
+            val hasDownloadAction = onDownloadAllTracks != null ||
+                onDownloadSelectedTracks != null ||
+                (externalDownloadLabel != null && onDownloadExternalTracks != null)
             val hasArtistAction = commonArtist != null && onArtistClick != null
             val hasAlbumsAction = albumsArtist != null && onOpenArtistAlbums != null
             val hasWaveAction = waveArtist != null && waveArtist.id > 0L && onStartArtistWave != null
@@ -406,6 +410,25 @@ fun ArtistTracksList(
                                     } else {
                                         isSelectionMode = true
                                     }
+                                }
+                            )
+                        }
+
+                        if (externalDownloadLabel != null && onDownloadExternalTracks != null && !isDownloadingThisList) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = externalDownloadLabel,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
+                                enabled = activeDownloadProgress == null,
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                onClick = {
+                                    menuExpanded = false
+                                    onDownloadExternalTracks()
                                 }
                             )
                         }

@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.audiz.DispatcherIO
 import io.github.audiz.currentTimeMillis
+import io.github.audiz.external.isExternalMediaUrl
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.readTextFile
 import io.github.audiz.synchronized
@@ -142,6 +143,62 @@ internal class LikedTracksStore(
         return synchronized(lock) {
             findEntryLocked(trackId, realId, title, artist, artists, version) != null
         }
+    }
+
+    fun findEntryByUnavailableId(trackId: String?): LikedTrackEntry? {
+        val key = extractLikedKeyFromUnavailableId(trackId) ?: return null
+        return synchronized(lock) { entriesByKey[key] }
+    }
+
+    fun linkMatchedTrack(existingTrack: FullTrackInfo, matchedTrack: FullTrackInfo): LikedTrackEntry? {
+        val refs = listOfNotNull(parseProviderTrackRef(matchedTrack.id), parseProviderTrackRef(matchedTrack.realId))
+        if (refs.isEmpty()) return null
+        startWriterIfNeeded()
+        val artistNames = existingTrack.artists.map { it.name }
+        val updatedEntry = synchronized(lock) {
+            val existing = findEntryLocked(
+                trackId = existingTrack.id,
+                realId = existingTrack.realId,
+                title = existingTrack.title,
+                artist = artistNames.joinToString(", "),
+                artists = artistNames,
+                version = existingTrack.version,
+            ) ?: extractLikedKeyFromUnavailableId(existingTrack.id)?.let { entriesByKey[it] }
+                ?: return@synchronized null
+
+            val newIds = LinkedHashMap(existing.sourceIds)
+            var changed = false
+            for (ref in refs) {
+                if (newIds[ref.provider] != ref.id) {
+                    newIds[ref.provider] = ref.id
+                    changed = true
+                }
+            }
+            val matchedAlbum = matchedTrack.albums.firstOrNull()
+            val incomingCover = matchedTrack.coverUri?.trim()?.takeIf { it.isNotEmpty() }
+            // Prefer Yandex cover over external URLs so thumbnails keep rendering when external sources are disabled.
+            val nextCover = when {
+                incomingCover != null && !isExternalMediaUrl(incomingCover) &&
+                    (existing.coverUri.isNullOrBlank() || isExternalMediaUrl(existing.coverUri)) -> incomingCover
+                else -> existing.coverUri
+            }
+            val nextEntry = existing.copy(
+                album = existing.album ?: matchedAlbum?.title?.trim()?.takeIf { it.isNotEmpty() },
+                year = existing.year ?: matchedAlbum?.year?.takeIf { it > 0 },
+                genre = existing.genre ?: matchedAlbum?.genre?.trim()?.takeIf { it.isNotEmpty() },
+                durationMs = if (existing.durationMs > 0L) existing.durationMs else matchedTrack.durationMs.coerceAtLeast(0L),
+                coverUri = nextCover,
+                sourceIds = newIds,
+            )
+            if (!changed && nextEntry == existing) return@synchronized existing
+            removeEntryLocked(existing)
+            putEntryLocked(nextEntry)
+            nextEntry
+        }
+        if (updatedEntry != null) {
+            notifyChanged()
+        }
+        return updatedEntry
     }
 
     fun findEntry(
@@ -351,6 +408,9 @@ internal class LikedTracksStore(
         artists: List<String>,
         version: String?,
     ): LikedTrackEntry? {
+        extractLikedKeyFromUnavailableId(trackId)?.let { key ->
+            entriesByKey[key]?.let { return it }
+        }
         parseProviderTrackRef(trackId)?.let { ref ->
             keyBySourceRef[ref.qualified]?.let { key ->
                 entriesByKey[key]?.let { return it }

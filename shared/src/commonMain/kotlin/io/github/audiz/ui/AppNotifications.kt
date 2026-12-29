@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package io.github.audiz.ui
 
 import androidx.compose.animation.AnimatedVisibility
@@ -39,6 +41,8 @@ data class AppNotification(
     val kind: AppNotificationKind,
     val actionLabel: String? = null,
     val onAction: (() -> Unit)? = null,
+    val secondaryActionLabel: String? = null,
+    val onSecondaryAction: (() -> Unit)? = null,
     val onClick: (() -> Unit)? = null,
     val autoDismissMs: Long = 3500L,
 )
@@ -54,6 +58,8 @@ class AppNotificationController {
         kind: AppNotificationKind? = null,
         actionLabel: String? = null,
         onAction: (() -> Unit)? = null,
+        secondaryActionLabel: String? = null,
+        onSecondaryAction: (() -> Unit)? = null,
         onClick: (() -> Unit)? = null,
         autoDismissMs: Long? = null,
     ) {
@@ -75,6 +81,8 @@ class AppNotificationController {
             kind = resolvedKind,
             actionLabel = actionLabel,
             onAction = onAction,
+            secondaryActionLabel = secondaryActionLabel,
+            onSecondaryAction = onSecondaryAction,
             onClick = onClick,
             autoDismissMs = duration,
         )
@@ -194,6 +202,8 @@ fun AppNotificationOverlay(
                 } else {
                     Modifier.weight(1f)
                 }
+                val hasPrimaryAction = notification.actionLabel != null && notification.onAction != null
+                val hasSecondaryAction = notification.secondaryActionLabel != null && notification.onSecondaryAction != null
                 Column(modifier = textModifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = notification.message,
@@ -211,18 +221,54 @@ fun AppNotificationOverlay(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (hasPrimaryAction && hasSecondaryAction) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(top = 2.dp),
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    notification.onAction?.invoke()
+                                    controller.dismiss()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.heightIn(min = 32.dp).pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Text(
+                                    text = notification.actionLabel.orEmpty(),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    notification.onSecondaryAction?.invoke()
+                                    controller.dismiss()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.heightIn(min = 32.dp).pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Text(
+                                    text = notification.secondaryActionLabel.orEmpty(),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
                 }
-                if (notification.actionLabel != null && notification.onAction != null) {
+                if (hasPrimaryAction && !hasSecondaryAction) {
                     TextButton(
                         onClick = {
-                            notification.onAction.invoke()
+                            notification.onAction?.invoke()
                             controller.dismiss()
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                     ) {
                         Text(
-                            text = notification.actionLabel,
+                            text = notification.actionLabel.orEmpty(),
                             maxLines = 1,
                             softWrap = false,
                         )

@@ -270,6 +270,26 @@ fun App(
                 }
             }
 
+            LaunchedEffect(searchViewModel) {
+                searchViewModel.externalExclusiveLikePrompts.collectLatest { track ->
+                    val sourceName = if (io.github.audiz.external.isSoundCloudTrackId(track.id)) "SoundCloud" else "YouTube"
+                    val promptText = if (searchViewModel.currentAccessToken.isNotBlank()) {
+                        "«${track.title}» нет в Яндексе — без $sourceName он станет недоступен"
+                    } else {
+                        "Без $sourceName «${track.title}» станет недоступен — сохранить на диск?"
+                    }
+                    notifications.show(
+                        rawMessage = promptText,
+                        kind = AppNotificationKind.INFO,
+                        actionLabel = "Сохранить",
+                        onAction = { searchViewModel.saveExternalTrackFromPrompt(track) },
+                        secondaryActionLabel = "Всегда",
+                        onSecondaryAction = { searchViewModel.enableAutoSaveExternalLikesAndSave(track) },
+                        autoDismissMs = 7_500L,
+                    )
+                }
+            }
+
             LaunchedEffect(searchViewModel.errorMessage) {
                 val error = searchViewModel.errorMessage ?: return@LaunchedEffect
                 val isMissingFilesError = error.contains("YamSync", ignoreCase = true) ||
@@ -762,6 +782,29 @@ fun App(
                         }
                         BackHandler(enabled = showTracksScreen, onBack = goBackFromTracks)
 
+                        val externalDownloadLabel = remember(
+                            isWaveQueue,
+                            searchViewModel.isDownloadedTracksScreen,
+                            searchViewModel.currentTrackListSourceKey,
+                            displayedTracks,
+                            searchViewModel.downloadVersion,
+                            searchViewModel.isYouTubeEnabled,
+                            searchViewModel.isSoundCloudEnabled,
+                        ) {
+                            if (isWaveQueue || searchViewModel.isDownloadedTracksScreen) {
+                                null
+                            } else {
+                                val pending = searchViewModel.getUndownloadedExternalTracksInCurrentList()
+                                if (pending.isEmpty()) {
+                                    null
+                                } else if (pending.all { io.github.audiz.external.isYouTubeTrackId(it.id) }) {
+                                    "Сохранить треки YouTube (${pending.size})"
+                                } else {
+                                    "Сохранить внешние треки (${pending.size})"
+                                }
+                            }
+                        }
+
                         ArtistTracksList(
                             contentPadding = PaddingValues(bottom = if (isCarUi) 0.dp else 16.dp),
                             onQueuePlaylistTrack = { track -> searchViewModel.addToUpNext(track) },
@@ -824,6 +867,10 @@ fun App(
                             } else null,
                             onDownloadSelectedTracks = if (!isWaveQueue && !searchViewModel.isDownloadedTracksScreen) {
                                 { selected -> searchViewModel.downloadSelectedTracksToLocal(selected) }
+                            } else null,
+                            externalDownloadLabel = externalDownloadLabel,
+                            onDownloadExternalTracks = if (externalDownloadLabel != null) {
+                                { searchViewModel.downloadExternalTracksInCurrentListToLocal() }
                             } else null,
                             activeDownloadProgress = searchViewModel.activePlaylistDownloadProgress,
                             onCancelDownload = { searchViewModel.cancelPlaylistDownload() },

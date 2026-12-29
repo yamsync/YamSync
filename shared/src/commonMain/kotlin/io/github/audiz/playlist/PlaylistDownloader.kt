@@ -121,7 +121,8 @@ internal class PlaylistDownloader(
         knownTracks: List<FullTrackInfo> = emptyList(),
         description: String = "",
         sourceKey: String? = null,
-        fetchTrackIds: (suspend () -> List<String>)? = null
+        fetchTrackIds: (suspend () -> List<String>)? = null,
+        createLocalPlaylist: Boolean = true,
     ) {
         if (activeDownloadJob?.isActive == true) {
             onStatusMessage("⚠️ Уже выполняется скачивание другого плейлиста (${activeDownloadProgress?.playlistTitle})")
@@ -150,7 +151,11 @@ internal class PlaylistDownloader(
             val failedTracks = mutableListOf<FailedDownloadTrack>()
             try {
                 onStatusMessage("⏳ Подготовка скачивания '$cleanTitle'...")
-                val localPl = findOrCreateSyncedLocalPlaylist(cleanTitle, description, resolvedSourceKey)
+                val localPl = if (createLocalPlaylist) {
+                    findOrCreateSyncedLocalPlaylist(cleanTitle, description, resolvedSourceKey)
+                } else {
+                    null
+                }
 
                 val rawTrackIds = try {
                     if (fetchTrackIds != null) {
@@ -452,7 +457,7 @@ internal class PlaylistDownloader(
                             }
                         }
 
-                        if (chunkHadResolved) {
+                        if (chunkHadResolved && localPl != null) {
                             val idx = localPlaylists.indexOfFirst { it.id == localPl.id }
                             if (idx >= 0) {
                                 val cur = localPlaylists[idx]
@@ -511,11 +516,13 @@ internal class PlaylistDownloader(
             } catch (e: Throwable) {
                 onStatusMessage("❌ Ошибка при скачивании плейлиста: ${e.message}")
             } finally {
-                withContext(NonCancellable) {
-                    val storagePath = getMusicStoragePath()
-                    withContext(DispatcherIO) {
-                        saveLocalPlaylists(storagePath, localPlaylists.toList())
-                        notifyLocalPlaylistsChanged()
+                if (createLocalPlaylist) {
+                    withContext(NonCancellable) {
+                        val storagePath = getMusicStoragePath()
+                        withContext(DispatcherIO) {
+                            saveLocalPlaylists(storagePath, localPlaylists.toList())
+                            notifyLocalPlaylistsChanged()
+                        }
                     }
                 }
                 activeDownloadProgress = null

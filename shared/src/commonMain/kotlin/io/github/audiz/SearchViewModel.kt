@@ -334,6 +334,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     /** Ошибки воспроизведения/загрузки трека: показываются поверх плеера закрываемым уведомлением. */
     val playbackErrors = playbackErrorEvents.receiveAsFlow()
 
+    private val externalExclusiveLikePromptEvents = Channel<FullTrackInfo>(Channel.CONFLATED)
+    val externalExclusiveLikePrompts = externalExclusiveLikePromptEvents.receiveAsFlow()
+
     var storageStatusMessage: String?
         get() = settingsManager.storageStatusMessage
         set(value) { settingsManager.storageStatusMessage = value }
@@ -393,11 +396,24 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val isMobileUi: Boolean
         get() = settingsManager.isMobileUi
 
+    val autoSaveToDiskMode: io.github.audiz.download.AutoSaveToDiskMode
+        get() = downloadManager.autoSaveMode
+    fun setAutoSaveToDiskMode(mode: io.github.audiz.download.AutoSaveToDiskMode) =
+        downloadManager.updateAutoSaveMode(mode)
+
     val isRecordToDiskActive: Boolean get() = downloadManager.isRecordToDiskActive
     fun toggleRecordToDisk(active: Boolean = !isRecordToDiskActive) = downloadManager.toggleRecordToDisk(active)
 
     val isRecordOnlyListenedActive: Boolean get() = downloadManager.isRecordOnlyListenedActive
     fun toggleRecordOnlyListened(active: Boolean = !isRecordOnlyListenedActive) = downloadManager.toggleRecordOnlyListened(active)
+
+    fun saveExternalTrackFromPrompt(track: FullTrackInfo) =
+        externalLikeSyncCoordinator.saveExternalTrackFromPrompt(track)
+
+    fun enableAutoSaveExternalLikesAndSave(track: FullTrackInfo) {
+        downloadManager.updateAutoSaveMode(io.github.audiz.download.AutoSaveToDiskMode.EXTERNAL_LIKES_ONLY)
+        externalLikeSyncCoordinator.saveExternalTrackFromPrompt(track)
+    }
 
     val isUiWatchdogActive: Boolean get() = settingsManager.isUiWatchdogEnabled
     fun toggleUiWatchdog(active: Boolean = !isUiWatchdogActive) = settingsManager.toggleUiWatchdog(active)
@@ -480,6 +496,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             waveManager.onNetworkOrProxyChanged()
             refreshYouTubeNewReleases(force = true)
         }
+        refreshLikesListIfOpen()
     }
 
     fun setSoundCloudEnabled(enabled: Boolean) {
@@ -493,6 +510,16 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 latestHistoryCoverUri = null
                 refreshLatestHistoryCover()
             }
+        }
+        refreshLikesListIfOpen()
+    }
+
+    private fun refreshLikesListIfOpen() {
+        if (trackListNavigation.active.currentCacheKey == "likes") {
+            trackListNavigation.active.loadLikesPlaylist()
+        }
+        if (trackListNavigation.isPreview && trackListCoordinator.currentCacheKey == "likes") {
+            trackListCoordinator.loadLikesPlaylist()
         }
     }
 
@@ -1456,7 +1483,32 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         it.trackLoudnessStore = trackLoudnessStore
         it.checkYouTubeAvailable = { youTubeAvailabilityMonitor.checkAvailability() }
         it.onYouTubeAvailable = { youTubeAvailabilityMonitor.markAvailable() }
+        it.isYouTubeEnabled = { settingsManager.isYouTubeEnabled }
+        it.isSoundCloudEnabled = { settingsManager.isSoundCloudEnabled }
+        it.resolveUnavailableExternalFallback = { track ->
+            externalLikeSyncCoordinator.resolvePlaybackFallback(track)
+        }
+        it.onTrackFallbackResolved = { originalTrackId, resolvedTrack ->
+            trackListNavigation.active.replaceTrackById(originalTrackId, resolvedTrack)
+            if (trackListNavigation.isPreview) {
+                trackListCoordinator.replaceTrackById(originalTrackId, resolvedTrack)
+            }
+        }
         it.isRecordOnlyListened = { downloadManager.isRecordOnlyListenedActive }
+    }
+
+    private val externalLikeSyncCoordinator: io.github.audiz.likes.ExternalLikeSyncCoordinator by lazy {
+        io.github.audiz.likes.ExternalLikeSyncCoordinator(
+            scope = viewModelScope,
+            repository = repository,
+            likedTracksStore = playlistManager.likedTracksStore,
+            downloadManager = downloadManager,
+            getAccessToken = { settingsManager.currentAccessToken },
+            isTrackStillLiked = { track -> playlistManager.isTrackLiked(track) },
+            onYandexLikeSynced = { yandexTrackId -> playlistManager.likedTrackIds.add(yandexTrackId) },
+            onStatusMessage = ::showMessage,
+            onPromptSaveExternalExclusive = { track -> externalExclusiveLikePromptEvents.trySend(track) },
+        )
     }
 
     val playlistManager: PlaylistManager = PlaylistManager(
@@ -1466,8 +1518,14 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getAccessToken = { settingsManager.currentAccessToken },
         downloadManager = downloadManager,
         onStatusMessage = ::showMessage,
-        onError = { errorMessage = it }
-    )
+        onError = { errorMessage = it },
+        isYouTubeEnabled = { settingsManager.isYouTubeEnabled },
+        isSoundCloudEnabled = { settingsManager.isSoundCloudEnabled },
+    ).also { manager ->
+        manager.onExternalTrackLiked = { track ->
+            externalLikeSyncCoordinator.onExternalTrackLiked(track)
+        }
+    }
 
     private val trackListNavigation = TrackListNavigation(createTrackListCoordinator())
 
@@ -2554,6 +2612,39 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             knownTracks = selectedTracks,
             description = active.viewedUserPlaylist?.description ?: "",
             sourceKey = sourceKey,
+        )
+    }
+
+    fun getUndownloadedExternalTracksInCurrentList(): List<FullTrackInfo> {
+        @Suppress("UNUSED_VARIABLE")
+        val version = downloadManager.downloadVersion
+        val active = trackListCoordinator
+        if (active.isDownloadedTracksScreen || active.currentCacheKey != "likes") return emptyList()
+        return active.loadedTracks.filter { track ->
+            val enabledExternal = (io.github.audiz.external.isYouTubeTrackId(track.id) && settingsManager.isYouTubeEnabled) ||
+                (io.github.audiz.external.isSoundCloudTrackId(track.id) && settingsManager.isSoundCloudEnabled)
+            if (!enabledExternal || isLocalTrackId(track.realId)) return@filter false
+            val artist = track.artists.firstOrNull()?.name?.trim().orEmpty()
+            val formattedTitle = LocalTrackResolver.formatTrackTitle(track.title, track.version)
+            downloadManager.getDownloadedTrackPath(artist, formattedTitle) == null &&
+                downloadManager.getDownloadedTrackPath(track.artists.joinToString(", ") { it.name }, formattedTitle) == null
+        }
+    }
+
+    fun downloadExternalTracksInCurrentListToLocal() {
+        val externalTracks = getUndownloadedExternalTracksInCurrentList()
+        if (externalTracks.isEmpty()) {
+            showMessage("✅ Все внешние любимые треки уже сохранены на диск")
+            return
+        }
+        val onlyYouTube = externalTracks.all { io.github.audiz.external.isYouTubeTrackId(it.id) }
+        val title = if (onlyYouTube) "Любимые из YouTube" else "Любимые внешние треки"
+        playlistManager.downloadTrackListToLocal(
+            title = title,
+            trackIds = externalTracks.map { it.id },
+            knownTracks = externalTracks,
+            sourceKey = "likes_external",
+            createLocalPlaylist = false,
         )
     }
 

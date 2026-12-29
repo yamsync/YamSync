@@ -4,6 +4,7 @@ import io.github.audiz.api.MusicRepository
 import io.github.audiz.api.decryptAesCtrChunk
 import io.github.audiz.core.CoreLogger
 import io.github.audiz.localFileExists
+import io.github.audiz.models.DownloadedTrackAudio
 import io.github.audiz.models.TrackStreamMeta
 import io.github.audiz.sanitizeKeepSpaces
 import io.github.audiz.saveTrackFile
@@ -34,6 +35,7 @@ actual object LocalStreamProxy {
         val artist: String,
     )
 
+    private const val MAX_EXPORT_AUDIO_BYTES = 40L * 1024L * 1024L
     private val proxyScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private val activeDownloadJobs = mutableMapOf<String, Job>()
     private val recentMetaByKey = mutableMapOf<String, PendingSaveMeta>()
@@ -115,6 +117,56 @@ actual object LocalStreamProxy {
             }
         } ?: return
         triggerBackgroundSave(pending.meta, cleanTrackId, quality, pending.title, pending.artist)
+    }
+
+    actual suspend fun exportSessionAudio(trackId: String, quality: String): DownloadedTrackAudio? {
+        val repo = repository ?: return null
+        val cleanTrackId = trackId.removePrefix("local:")
+        val pending = stateLock.let { lock ->
+            lock.lock()
+            try {
+                recentMetaByKey["$cleanTrackId:$quality"]
+                    ?: recentMetaByKey.entries.firstOrNull { it.key.startsWith("$cleanTrackId:") }?.value
+            } finally {
+                lock.unlock()
+            }
+        } ?: return null
+        val meta = pending.meta
+        val totalSize = meta.totalSizeBytes
+        if (totalSize <= 0L || totalSize > MAX_EXPORT_AUDIO_BYTES) return null
+
+        return withContext(Dispatchers.Default) {
+            try {
+                val result = ByteArray(totalSize.toInt())
+                val chunkSize = 256 * 1024L
+                var pos = 0L
+                while (pos < totalSize) {
+                    ensureActive()
+                    val end = minOf(pos + chunkSize - 1L, totalSize - 1L)
+                    val enc = repo.fetchEncryptedRange(meta.directUrl, pos, end)
+                    val expectedLen = (end - pos + 1L).toInt()
+                    if (enc.isEmpty()) return@withContext null
+                    val dec = decryptAesCtrChunk(enc, meta.aesKey, pos)
+                    val copyLen = minOf(dec.size, (totalSize - pos).toInt())
+                    if (copyLen <= 0) return@withContext null
+                    dec.copyInto(result, destinationOffset = pos.toInt(), startIndex = 0, endIndex = copyLen)
+                    pos += copyLen
+                    if (copyLen < expectedLen && pos < totalSize) return@withContext null
+                }
+                DownloadedTrackAudio(
+                    result = result,
+                    type = meta.codec,
+                    bitrate = meta.bitrate,
+                    loudnessDb = meta.loudnessDb,
+                    isExternalOverride = meta.isExternalOverride,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                CoreLogger.w("LocalStreamProxy", "Ошибка экспорта сессии $cleanTrackId: ${e.message}")
+                null
+            }
+        }
     }
 
     actual fun invalidateSession(trackId: String) {

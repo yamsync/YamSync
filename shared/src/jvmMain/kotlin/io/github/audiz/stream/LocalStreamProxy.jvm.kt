@@ -3,6 +3,7 @@ package io.github.audiz.stream
 import io.github.audiz.api.MusicRepository
 
 import io.github.audiz.api.decryptAesCtrChunk
+import io.github.audiz.models.DownloadedTrackAudio
 import io.github.audiz.models.TrackStreamMeta
 import io.github.audiz.sanitizeKeepSpaces
 import io.github.audiz.saveTrackFile
@@ -52,6 +53,7 @@ actual object LocalStreamProxy {
     private val proxyScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private const val MAX_SESSION_AGE_MS = 20L * 60_000L
+    private const val MAX_EXPORT_AUDIO_BYTES = 40L * 1024L * 1024L
 
     internal sealed interface SessionInitResult {
         data class Ready(val session: TrackStreamSession) : SessionInitResult
@@ -351,6 +353,43 @@ actual object LocalStreamProxy {
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 AppLogger.e("LocalStreamProxy", "💾 [StreamProxy] Ошибка сохранения прослушанного трека: ${e.message}", e)
+            }
+        }
+    }
+
+    actual suspend fun exportSessionAudio(trackId: String, quality: String): DownloadedTrackAudio? {
+        val cleanTrackId = trackId.removePrefix("local:")
+        val session = sessions["$cleanTrackId:$quality"]?.takeIf { it.isReusable() }
+            ?: sessions.values.firstOrNull { it.trackId == cleanTrackId && it.isReusable() }
+            ?: return null
+        val totalSize = session.totalSize
+        if (totalSize <= 0L || totalSize > MAX_EXPORT_AUDIO_BYTES || session.totalChunks <= 0) return null
+
+        return withContext(Dispatchers.IO) {
+            try {
+                val result = ByteArray(totalSize.toInt())
+                var offset = 0
+                for (i in 0 until session.totalChunks) {
+                    ensureActive()
+                    val chunk = session.getChunk(i) ?: return@withContext null
+                    val copyLen = minOf(chunk.size, result.size - offset)
+                    if (copyLen <= 0) break
+                    chunk.copyInto(result, destinationOffset = offset, startIndex = 0, endIndex = copyLen)
+                    offset += copyLen
+                }
+                if (offset.toLong() != totalSize) return@withContext null
+                DownloadedTrackAudio(
+                    result = result,
+                    type = session.meta.codec,
+                    bitrate = session.meta.bitrate,
+                    loudnessDb = session.meta.loudnessDb,
+                    isExternalOverride = session.meta.isExternalOverride,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLogger.w("LocalStreamProxy", "Ошибка экспорта сессии $cleanTrackId: ${e.message}")
+                null
             }
         }
     }

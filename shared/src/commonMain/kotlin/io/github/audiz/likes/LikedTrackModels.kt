@@ -21,6 +21,24 @@ const val PROVIDER_YANDEX = "ym"
 const val PROVIDER_YOUTUBE = "yt"
 const val PROVIDER_SOUNDCLOUD = "sc"
 
+const val UNAVAILABLE_LIKED_PREFIX = "liked:"
+const val UNAVAILABLE_LIKED_YOUTUBE_PREFIX = "liked:yt:"
+const val UNAVAILABLE_LIKED_SOUNDCLOUD_PREFIX = "liked:sc:"
+
+fun isUnavailableLikedTrackId(trackId: String?): Boolean =
+    trackId != null && trackId.startsWith(UNAVAILABLE_LIKED_PREFIX)
+
+fun extractLikedKeyFromUnavailableId(trackId: String?): String? {
+    val trimmed = trackId?.trim() ?: return null
+    val key = when {
+        trimmed.startsWith(UNAVAILABLE_LIKED_YOUTUBE_PREFIX) -> trimmed.removePrefix(UNAVAILABLE_LIKED_YOUTUBE_PREFIX)
+        trimmed.startsWith(UNAVAILABLE_LIKED_SOUNDCLOUD_PREFIX) -> trimmed.removePrefix(UNAVAILABLE_LIKED_SOUNDCLOUD_PREFIX)
+        trimmed.startsWith(UNAVAILABLE_LIKED_PREFIX) -> trimmed.removePrefix(UNAVAILABLE_LIKED_PREFIX)
+        else -> null
+    }
+    return key?.takeIf { it.isNotBlank() }
+}
+
 @Serializable
 data class LikedTrackEntry(
     val key: String,
@@ -202,7 +220,9 @@ fun LikedTrackEntry.toPlaybackTrackInfo(
     val resolvedId = when {
         primaryOnlineId != null -> primaryOnlineId
         !localFilePath.isNullOrBlank() -> "local:$localFilePath"
-        else -> "liked:$key"
+        !sourceIds[PROVIDER_YOUTUBE].isNullOrBlank() -> "$UNAVAILABLE_LIKED_YOUTUBE_PREFIX$key"
+        !sourceIds[PROVIDER_SOUNDCLOUD].isNullOrBlank() -> "$UNAVAILABLE_LIKED_SOUNDCLOUD_PREFIX$key"
+        else -> "$UNAVAILABLE_LIKED_PREFIX$key"
     }
     val resolvedRealId = when {
         !localFilePath.isNullOrBlank() -> localFilePath
@@ -228,7 +248,7 @@ fun LikedTrackEntry.toPlaybackTrackInfo(
         realId = resolvedRealId,
         title = title,
         version = version,
-        available = true,
+        available = primaryOnlineId != null || !localFilePath.isNullOrBlank(),
         durationMs = durationMs,
         artists = artistList,
         albums = albumList,

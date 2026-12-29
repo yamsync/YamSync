@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Color
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.audiz.models.ChartPositionInfo
 import io.github.audiz.external.normalizeCanonicalTrackId
+import io.github.audiz.likes.isUnavailableLikedTrackId
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.isLocalTrackId
 import io.github.audiz.wave.resolveTrackSourceShortLabel
@@ -124,6 +126,8 @@ internal fun PlaylistTrackRow(
         )
         .pointerHoverIcon(PointerIcon.Hand)
 
+    val isUnavailable = isUnavailableLikedTrackId(track.id)
+    val contentAlpha = if (isUnavailable) 0.52f else 1f
     val isOverridden = LocalTrackOverrideCatalog.current?.hasAudioOverride(track.id) == true
     val sourceWatermark = remember(track.id, track.realId, isOverridden) {
         val isLocal = isLocalTrackId(track.id) || isLocalTrackId(track.realId)
@@ -146,18 +150,21 @@ internal fun PlaylistTrackRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
             leadingContent?.invoke()
-            PlaylistTrackThumbnail(
-                track = track,
-                loadThumbnail = loadThumbnail,
-                displaySize = if (narrow) 44.dp else 52.dp,
-                isLiked = isLiked,
-                isInPlaylist = isInPlaylist,
-            )
+            Box(modifier = Modifier.alpha(contentAlpha)) {
+                PlaylistTrackThumbnail(
+                    track = track,
+                    loadThumbnail = loadThumbnail,
+                    displaySize = if (narrow) 44.dp else 52.dp,
+                    isLiked = isLiked,
+                    isInPlaylist = isInPlaylist,
+                )
+            }
             Spacer(Modifier.width(if (narrow) 8.dp else 10.dp))
             Layout(
                 modifier = Modifier.weight(1f),
                 content = {
                     Row(
+                        modifier = Modifier.alpha(contentAlpha),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -175,6 +182,7 @@ internal fun PlaylistTrackRow(
                         )
                     }
                     Row(
+                        modifier = Modifier.alpha(contentAlpha),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -190,6 +198,7 @@ internal fun PlaylistTrackRow(
                         TrackOverrideBadge(track.id)
                     }
                     Row(
+                        modifier = Modifier.alpha(contentAlpha),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -269,7 +278,9 @@ internal fun PlaylistTrackRow(
                         letterSpacing = 1.sp,
                         fontWeight = FontWeight.Bold,
                     ),
-                    color = (if (isActive) colors.primary else colors.onSurface).copy(alpha = 0.16f),
+                    color = (if (isActive) colors.primary else colors.onSurface).copy(
+                        alpha = if (isUnavailable) 0.44f else 0.16f
+                    ),
                     maxLines = 1,
                     softWrap = false,
                 )

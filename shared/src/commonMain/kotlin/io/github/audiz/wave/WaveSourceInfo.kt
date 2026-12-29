@@ -2,6 +2,9 @@ package io.github.audiz.wave
 
 import io.github.audiz.external.isSoundCloudTrackId
 import io.github.audiz.external.isYouTubeTrackId
+import io.github.audiz.likes.UNAVAILABLE_LIKED_PREFIX
+import io.github.audiz.likes.UNAVAILABLE_LIKED_SOUNDCLOUD_PREFIX
+import io.github.audiz.likes.UNAVAILABLE_LIKED_YOUTUBE_PREFIX
 
 enum class WaveEngineSource(
     val badgeLabel: String,
@@ -36,7 +39,9 @@ fun resolveTrackSourceShortLabel(
         isYouTubeTrackId(trimmed) -> "YT"
         isSoundCloudTrackId(trimmed) -> "SC"
         isOverridden -> "FckCensor"
-        trimmed.startsWith("liked:") -> null
+        trimmed.startsWith(UNAVAILABLE_LIKED_YOUTUBE_PREFIX) -> "YT · выкл"
+        trimmed.startsWith(UNAVAILABLE_LIKED_SOUNDCLOUD_PREFIX) -> "SC · выкл"
+        trimmed.startsWith(UNAVAILABLE_LIKED_PREFIX) -> "Офлайн"
         else -> "ЯМ"
     }
 }

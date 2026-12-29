@@ -64,8 +64,11 @@ class PlaylistManager(
     private val getAccessToken: () -> String,
     private val downloadManager: DownloadManager,
     private val onStatusMessage: (String) -> Unit = {},
-    private val onError: (String) -> Unit = {}
+    private val onError: (String) -> Unit = {},
+    private val isYouTubeEnabled: () -> Boolean = { true },
+    private val isSoundCloudEnabled: () -> Boolean = { true },
 ) {
+    internal var onExternalTrackLiked: ((FullTrackInfo) -> Unit)? = null
     private val coroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         AppLogger.e("PlaylistManager", "❌ Uncaught coroutine exception: ${throwable.message}")
     }
@@ -207,13 +210,22 @@ class PlaylistManager(
         hiddenRecommendationsStore.toggleHiddenArtist(artistName)
 
     internal fun getLikedTracksForList(): List<FullTrackInfo> {
+        val allowYandex = getAccessToken().isNotBlank()
+        val allowYouTube = isYouTubeEnabled()
+        val allowSoundCloud = isSoundCloudEnabled()
         return likedTracksStore.allEntriesSortedNewestFirst().map { entry ->
             val artistForPath = entry.artist.split(",").firstOrNull()?.trim().orEmpty()
-            val localPath = downloadManager.getDownloadedTrackPath(
-                artistName = artistForPath,
-                trackTitle = LocalTrackResolver.formatTrackTitle(entry.title, entry.version),
-            ) ?: downloadManager.getDownloadedTrackPath(entry.artist, entry.title)
-            entry.toPlaybackTrackInfo(localFilePath = localPath)
+            val formattedTitle = LocalTrackResolver.formatTrackTitle(entry.title, entry.version)
+            val localPath = downloadManager.getDownloadedTrackPath(artistForPath, formattedTitle)
+                ?: downloadManager.getDownloadedTrackPath(entry.artist, formattedTitle)
+                ?: downloadManager.getDownloadedTrackPath(entry.artist, entry.title)
+            entry.toPlaybackTrackInfo(
+                localFilePath = localPath,
+                allowYandex = allowYandex,
+                allowYouTube = allowYouTube,
+                allowSoundCloud = allowSoundCloud,
+                preferYandex = true,
+            )
         }
     }
 
@@ -1029,7 +1041,8 @@ class PlaylistManager(
         knownTracks: List<FullTrackInfo> = emptyList(),
         description: String = "",
         sourceKey: String? = null,
-        fetchTrackIds: (suspend () -> List<String>)? = null
+        fetchTrackIds: (suspend () -> List<String>)? = null,
+        createLocalPlaylist: Boolean = true,
     ) = playlistDownloader.downloadTrackListToLocal(
         title = title,
         trackIds = trackIds,
@@ -1037,6 +1050,7 @@ class PlaylistManager(
         description = description,
         sourceKey = sourceKey,
         fetchTrackIds = fetchTrackIds,
+        createLocalPlaylist = createLocalPlaylist,
     )
 
     fun exportLocalPlaylist(playlistId: String): String {
@@ -1274,27 +1288,53 @@ class PlaylistManager(
             }
         }
 
-        if (isLocalTrackId(trackId) || io.github.audiz.external.isExternalTrackId(trackId) || getAccessToken().isBlank()) return
-        val ymRef = parseProviderTrackRef(trackId)
-        if (ymRef?.provider != PROVIDER_YANDEX) return
+        if (!wasLiked && io.github.audiz.external.isExternalTrackId(trackId)) {
+            val externalTrack = rawTrack ?: candidateEntry?.toPlaybackTrackInfo(
+                allowYandex = false,
+                allowYouTube = true,
+                allowSoundCloud = true,
+                preferYandex = false,
+            )?.copy(id = trackId)
+            if (externalTrack != null && externalTrack.title.isNotBlank()) {
+                onExternalTrackLiked?.invoke(externalTrack)
+            }
+            return
+        }
+
+        if (getAccessToken().isBlank()) return
+
+        val ymRef = if (isLocalTrackId(trackId) || io.github.audiz.external.isExternalTrackId(trackId)) {
+            null
+        } else {
+            parseProviderTrackRef(trackId)?.takeIf { it.provider == PROVIDER_YANDEX }
+        }
+        val linkedYmId = if (wasLiked) {
+            ymRef?.id ?: removedStoreEntry?.sourceIds?.get(PROVIDER_YANDEX)?.takeIf { it.isNotBlank() }
+        } else {
+            ymRef?.id
+        }
+        if (linkedYmId.isNullOrBlank()) return
+
+        val effectiveTrackKey = if (ymRef != null) trackKey else linkedYmId
 
         launchSafe {
             if (wasLiked) {
-                val success = repository.unlikeTrack(trackKey)
+                val success = repository.unlikeTrack(effectiveTrackKey)
                 if (!success) {
                     restoreIdToSet(likedTrackIds, trackId)
+                    restoreIdToSet(likedTrackIds, linkedYmId)
                     if (removedStoreEntry != null) {
                         likedTracksStore.likeEntry(removedStoreEntry)
                     }
-                    AppLogger.e("PlaylistManager", "❌ Ошибка изменения статуса лайка на сервере для $trackKey, состояние откатано")
+                    AppLogger.e("PlaylistManager", "❌ Ошибка изменения статуса лайка на сервере для $effectiveTrackKey, состояние откатано")
                 } else {
-                    AppLogger.i("PlaylistManager", "✅ Статус лайка для $trackKey успешно обновлен на сервере")
+                    AppLogger.i("PlaylistManager", "✅ Статус лайка для $effectiveTrackKey успешно обновлен на сервере")
                 }
             } else {
                 if (wasDisliked) {
-                    repository.undislikeTrack(trackKey)
+                    repository.undislikeTrack(effectiveTrackKey)
                 }
-                val success = repository.likeTrack(trackKey)
+                val success = repository.likeTrack(effectiveTrackKey)
                 if (!success) {
                     removeIdFromSet(likedTrackIds, trackId)
                     if (addedStoreEntry != null) {
@@ -1308,13 +1348,13 @@ class PlaylistManager(
                     if (wasDisliked) {
                         restoreIdToSet(dislikedTrackIds, trackId)
                     }
-                    AppLogger.e("PlaylistManager", "❌ Ошибка изменения статуса лайка на сервере для $trackKey, состояние откатано")
+                    AppLogger.e("PlaylistManager", "❌ Ошибка изменения статуса лайка на сервере для $effectiveTrackKey, состояние откатано")
                 } else {
-                    AppLogger.i("PlaylistManager", "✅ Статус лайка для $trackKey успешно обновлен на сервере")
-                    if (addedStoreEntry == null && likedTracksStore.findEntry(trackId = ymRef.id) == null) {
+                    AppLogger.i("PlaylistManager", "✅ Статус лайка для $effectiveTrackKey успешно обновлен на сервере")
+                    if (addedStoreEntry == null && likedTracksStore.findEntry(trackId = linkedYmId) == null) {
                         val fetched = withContext(DispatcherIO) {
                             try {
-                                repository.getTracksDetails(listOf(ymRef.id)).result.firstOrNull()
+                                repository.getTracksDetails(listOf(linkedYmId)).result.firstOrNull()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Throwable) {

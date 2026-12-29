@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.addons.TrackOverrideUiState
 import io.github.audiz.api.PlusStatus
+import io.github.audiz.download.AutoSaveToDiskMode
 import io.github.audiz.network.ProxyScope
 import io.github.audiz.network.ProxySettings
 import io.github.audiz.network.ProxyTestResult
@@ -46,6 +47,7 @@ import io.github.audiz.player.VolumeNormalization
 import androidx.compose.ui.unit.dp
 
 data class SettingsState(
+    val autoSaveToDiskMode: AutoSaveToDiskMode = AutoSaveToDiskMode.OFF,
     val isRecordToDiskActive: Boolean = false,
     val isRecordOnlyListenedActive: Boolean = false,
     val selectedQuality: String = "1",
@@ -105,6 +107,7 @@ data class SettingsState(
 
 data class SettingsActions(
     val onClose: () -> Unit = {},
+    val onSaveAutoSaveToDiskMode: (AutoSaveToDiskMode) -> Unit = {},
     val onToggleRecordToDisk: (Boolean) -> Unit = {},
     val onToggleRecordOnlyListened: (Boolean) -> Unit = {},
     val onSaveQuality: (String) -> Unit = {},
@@ -358,7 +361,16 @@ private enum class SettingsSection(
             }
             "$norm · $crossfade"
         }
-        Downloads -> if (state.selectedQuality == "1") "Оптимальное качество" else "Максимальное качество"
+        Downloads -> {
+            val quality = if (state.selectedQuality == "1") "Оптимальное качество" else "Максимальное качество"
+            val autoSave = when (state.autoSaveToDiskMode) {
+                AutoSaveToDiskMode.OFF -> null
+                AutoSaveToDiskMode.EXTERNAL_LIKES_ONLY -> "Автосохранение YT/SC"
+                AutoSaveToDiskMode.LISTENED_80 -> "Автосохранение 80%"
+                AutoSaveToDiskMode.ALL -> "Автосохранение всех"
+            }
+            if (autoSave != null) "$quality · $autoSave" else quality
+        }
         Appearance -> {
             val theme = when (state.appTheme) {
                 "Light" -> "Светлая"

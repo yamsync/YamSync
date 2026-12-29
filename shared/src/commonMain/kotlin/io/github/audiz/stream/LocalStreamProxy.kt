@@ -1,6 +1,7 @@
 package io.github.audiz.stream
 
 import io.github.audiz.api.MusicRepository
+import io.github.audiz.models.DownloadedTrackAudio
 import io.github.audiz.models.TrackStreamMeta
 
 /**
@@ -24,6 +25,7 @@ expect object LocalStreamProxy {
     fun isRunning(): Boolean
     suspend fun preloadTrack(trackId: String, quality: String): String
     fun onTrackCompleted(trackId: String, quality: String)
+    suspend fun exportSessionAudio(trackId: String, quality: String): DownloadedTrackAudio?
     fun invalidateSession(trackId: String)
     fun invalidateAllSessions()
 }

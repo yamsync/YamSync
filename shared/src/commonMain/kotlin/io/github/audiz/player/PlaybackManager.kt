@@ -16,8 +16,13 @@ import io.github.audiz.saveAppConfig
 import io.github.audiz.AppConfigKeys
 import io.github.audiz.stream.LocalStreamProxy
 import io.github.audiz.api.MusicRepository
+import io.github.audiz.likes.UNAVAILABLE_LIKED_SOUNDCLOUD_PREFIX
+import io.github.audiz.likes.UNAVAILABLE_LIKED_YOUTUBE_PREFIX
+import io.github.audiz.likes.isUnavailableLikedTrackId
 import io.github.audiz.models.DownloadedTrackAudio
+import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.models.isLocalTrackId
 import io.github.audiz.DispatcherIO
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
@@ -167,7 +172,14 @@ class PlaybackManager(
     val upNextQueue = UpNextQueue()
     private var restoringUpNext = false
     private val queuePersistence = PlaybackQueuePersistence(scope)
-    private val navigator = PlaybackNavigator(upNextQueue, queueManager, queueSource, waveBridge, ::findTrackInfo)
+    private val navigator = PlaybackNavigator(
+        upNextQueue = upNextQueue,
+        queueManager = queueManager,
+        queueSource = queueSource,
+        waveBridge = waveBridge,
+        findTrackInfo = ::findTrackInfo,
+        isTrackPlayable = { !isUnavailableLikedTrackId(it.id) },
+    )
     private val audioWriter = DownloadedAudioWriter(repository, localTrackResolver, ::findTrackInfo)
     private val preloader = TrackPreloader(
         scope = scope,
@@ -379,6 +391,7 @@ class PlaybackManager(
         private const val SEEK_SIGNAL_MIN_DELTA_MS = 2_000L
         private const val REPLAY_SEEK_TARGET_MAX_MS = 5_000L
         private const val REPLAY_SEEK_MIN_ORIGIN_MS = 30_000L
+        private const val MAX_UNAVAILABLE_AUTO_SKIPS = 10
     }
 
     val audioPlayer = AudioPlayer()
@@ -387,7 +400,12 @@ class PlaybackManager(
     internal var trackLoudnessStore: TrackLoudnessStore? = null
     internal var checkYouTubeAvailable: (suspend () -> Boolean)? = null
     internal var onYouTubeAvailable: (() -> Unit)? = null
+    internal var isYouTubeEnabled: () -> Boolean = { true }
+    internal var isSoundCloudEnabled: () -> Boolean = { true }
+    internal var resolveUnavailableExternalFallback: (suspend (FullTrackInfo) -> FullTrackInfo?)? = null
+    internal var onTrackFallbackResolved: ((originalTrackId: String, resolvedTrack: FullTrackInfo) -> Unit)? = null
     internal var isRecordOnlyListened: () -> Boolean = { false }
+    private var consecutiveUnavailableSkips: Int = 0
 
     var isPlaying by mutableStateOf(false)
         private set
@@ -1136,7 +1154,10 @@ class PlaybackManager(
         } else if (confirmedPlayTrackId != null && confirmedPlayTrackId == targetTrackId && currentTrackListenedMs() >= 15_000L) {
             confirmedReplayCount++
         }
-        if (isManualSelection) clearUpNextForSelection()
+        if (isManualSelection) {
+            consecutiveUnavailableSkips = 0
+            clearUpNextForSelection()
+        }
         restoringUpNext = false
         if (!isManualSelection && !queueSelection) {
             val info = findTrackInfo(targetTrackId) ?: FullTrackInfo(id = targetTrackId, title = targetTrackTitle)
@@ -1201,10 +1222,19 @@ class PlaybackManager(
                 val existingFilePath = withContext(DispatcherIO) {
                     preloaded?.filePath?.takeIf {
                         preloaded.trackId == targetTrackId && preloaded.quality == selectedQuality && localFileExists(it)
-                    } ?: localTrackResolver.findLocalTrackFile(targetTrackId, cleanArtist, cleanTitle, selectedQuality)
+                    }
+                        ?: targetInfo?.realId?.takeIf { isLocalTrackId(it) }?.removePrefix("local:")?.takeIf { localFileExists(it) }
+                        ?: localTrackResolver.findLocalTrackFile(
+                            trackId = targetTrackId,
+                            artist = cleanArtist,
+                            title = cleanTitle,
+                            selectedQuality = selectedQuality,
+                            version = targetInfo?.version,
+                        )
                 }
 
                 if (existingFilePath != null) {
+                    consecutiveUnavailableSkips = 0
                     println("▶️ Играем с диска: $existingFilePath")
                     isNextLoading = false
                     isPrevLoading = false
@@ -1277,26 +1307,93 @@ class PlaybackManager(
                     return@launch
                 }
 
-                val effectiveTrackId = targetTrackId
-                val effectiveAlbumId = resolvedAlbumId
+                var effectiveTrackId = targetTrackId
+                var effectiveAlbumId = resolvedAlbumId
 
-                // 2.5. Быстрая проверка доступности YouTube до запуска прокси/FFmpeg (исключает 3-минутные таймауты).
-                if (io.github.audiz.external.isYouTubeTrackId(effectiveTrackId)) {
-                    val ytAvailable = checkYouTubeAvailable?.invoke() ?: true
-                    if (!ytAvailable) {
+                val isUnavailableLiked = isUnavailableLikedTrackId(effectiveTrackId)
+                val isYouTubeTrack = io.github.audiz.external.isYouTubeTrackId(effectiveTrackId)
+                val isSoundCloudTrack = io.github.audiz.external.isSoundCloudTrackId(effectiveTrackId)
+                val externalSourceBlocked = when {
+                    isUnavailableLiked -> true
+                    isYouTubeTrack -> !(checkYouTubeAvailable?.invoke() ?: true)
+                    isSoundCloudTrack -> !isSoundCloudEnabled()
+                    else -> false
+                }
+
+                if (externalSourceBlocked) {
+                    val fallbackSource = targetInfo ?: FullTrackInfo(
+                        id = effectiveTrackId,
+                        title = cleanTitle,
+                        durationMs = knownDuration,
+                        artists = cleanArtist.split(",")
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .map { FullArtistInfo(0L, it) },
+                        coverUri = coverUri,
+                    )
+                    val resolvedFallback = resolveUnavailableExternalFallback?.invoke(fallbackSource)
+                    if (resolvedFallback != null) {
+                        io.github.audiz.util.AppLogger.i(
+                            "PlaybackManager",
+                            "Переключение недоступного трека [$effectiveTrackId] на Яндекс [${resolvedFallback.id}]"
+                        )
+                        effectiveTrackId = resolvedFallback.id
+                        effectiveAlbumId = resolvedFallback.albums.firstOrNull()?.id ?: effectiveAlbumId
+                        if (coverUri.isNullOrBlank() || !repository.isImageUrlAllowed(coverUri!!)) {
+                            coverUri = resolvedFallback.coverUri ?: coverUri
+                        }
+                        if (durationMs <= 0L && resolvedFallback.durationMs > 0L) {
+                            durationMs = resolvedFallback.durationMs
+                            authoritativeDurationMs = resolvedFallback.durationMs
+                        }
+                        onTrackFallbackResolved?.invoke(targetTrackId, resolvedFallback)
+                        consecutiveUnavailableSkips = 0
+                    } else {
+                        val canAutoSkipInPlaylist = !isManualSelection &&
+                            !isWave &&
+                            upNextQueue.state.current?.inserted != true &&
+                            consecutiveUnavailableSkips < MAX_UNAVAILABLE_AUTO_SKIPS
+                        if (canAutoSkipInPlaylist) {
+                            consecutiveUnavailableSkips++
+                            io.github.audiz.util.AppLogger.d(
+                                "PlaybackManager",
+                                "Автопропуск недоступного трека [$effectiveTrackId] ($consecutiveUnavailableSkips/$MAX_UNAVAILABLE_AUTO_SKIPS)"
+                            )
+                            isNextLoading = false
+                            isPrevLoading = false
+                            isPlayLoading = false
+                            releasePlaybackWakeLock()
+                            playNextTrack(targetTrackId, source = TrackPlaySource.PLAY, crossfadeMs = 0L)
+                            return@launch
+                        }
+                        consecutiveUnavailableSkips = 0
                         io.github.audiz.util.AppLogger.w(
                             "PlaybackManager",
-                            "Остановка воспроизведения [$effectiveTrackId]: YouTube недоступен по результатам проверки"
+                            "Остановка воспроизведения [$effectiveTrackId]: источник недоступен и совпадение в Яндексе не найдено"
                         )
                         stopStalePlaybackAfterFailedSwitch()
                         isNextLoading = false
                         isPrevLoading = false
                         isPlayLoading = false
                         releasePlaybackWakeLock()
-                        onError("YouTube недоступен — проверьте прокси или VPN в настройках")
+                        val unavailableMessage = when {
+                            effectiveTrackId.startsWith(UNAVAILABLE_LIKED_YOUTUBE_PREFIX) ||
+                                (isYouTubeTrack && !isYouTubeEnabled()) ->
+                                "Трек доступен только на YouTube (отключён в настройках)"
+                            effectiveTrackId.startsWith(UNAVAILABLE_LIKED_SOUNDCLOUD_PREFIX) ||
+                                (isSoundCloudTrack && !isSoundCloudEnabled()) ->
+                                "Трек доступен только на SoundCloud (отключён в настройках)"
+                            isYouTubeTrack ->
+                                "YouTube недоступен — проверьте прокси или VPN в настройках"
+                            else ->
+                                "Трек недоступен без подключения к источнику"
+                        }
+                        onError(unavailableMessage)
                         skipFailedUpNext(targetTrackId)
                         return@launch
                     }
+                } else {
+                    consecutiveUnavailableSkips = 0
                 }
 
                 val isPreloadedInMemory = preloaded?.trackId == effectiveTrackId && preloaded.quality == selectedQuality && preloaded.audioData != null
@@ -2099,7 +2196,7 @@ class PlaybackManager(
                 println("PlaybackManager: Ошибка догрузки следующей страницы: ${e.message}")
                 if (source == TrackPlaySource.NEXT) isNextLoading = false
             }
-            val firstTrack = queueSource.getLoadedTracks().firstOrNull()
+            val firstTrack = queueSource.getLoadedTracks().firstOrNull { !isUnavailableLikedTrackId(it.id) }
             if (firstTrack != null) {
                 playNavigationTrack(firstTrack, source, crossfadeMs)
             } else if (source == TrackPlaySource.NEXT) {

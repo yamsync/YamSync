@@ -111,38 +111,51 @@ class DownloadManager(
     var downloadVersion by mutableStateOf(0)
         private set
 
-    var isRecordToDiskActive by mutableStateOf(loadAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK)?.toBooleanStrictOrNull() ?: false)
-        private set
-
-    var isRecordOnlyListenedActive by mutableStateOf(
-        loadAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK_ONLY_LISTENED)?.toBooleanStrictOrNull() ?: false
+    var autoSaveMode by mutableStateOf(
+        AutoSaveToDiskMode.fromConfig(
+            rawMode = loadAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK_MODE),
+            legacyRecordToDisk = loadAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK)?.toBooleanStrictOrNull(),
+            legacyOnlyListened = loadAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK_ONLY_LISTENED)?.toBooleanStrictOrNull(),
+        )
     )
         private set
+
+    val isRecordToDiskActive: Boolean
+        get() = autoSaveMode.savesPlaybackStream
+
+    val isRecordOnlyListenedActive: Boolean
+        get() = autoSaveMode.savesListenedPlayback
 
     fun incrementDownloadVersion() {
         localTrackResolver.invalidateCache()
         downloadVersion++
     }
 
-    fun toggleRecordToDisk(active: Boolean = !isRecordToDiskActive) {
-        isRecordToDiskActive = active
-        saveAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK, active.toString())
-        AppLogger.d("DownloadManager", "Record to disk установлен в: $active")
+    fun updateAutoSaveMode(mode: AutoSaveToDiskMode) {
+        if (autoSaveMode == mode) return
+        autoSaveMode = mode
+        saveAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK_MODE, mode.key)
+        saveAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK, mode.savesPlaybackStream.toString())
+        saveAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK_ONLY_LISTENED, mode.savesListenedPlayback.toString())
+        AppLogger.d("DownloadManager", "Auto-save mode установлен в: ${mode.key}")
 
-        // Если включили сохранение всех треков во время воспроизведения несохраненного трека — сохраняем его на диск
         val playingId = getPlayingTrackId()
-        if (active && !isRecordOnlyListenedActive && getPlayingFilePath() == null && playingId != null) {
+        if (mode == AutoSaveToDiskMode.ALL && getPlayingFilePath() == null && playingId != null) {
             downloadTrack(playingId, getPlayingTrackTitle(), getPlayingArtistName())
         }
     }
 
-    fun toggleRecordOnlyListened(active: Boolean = !isRecordOnlyListenedActive) {
-        isRecordOnlyListenedActive = active
-        saveAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK_ONLY_LISTENED, active.toString())
-        if (active && !isRecordToDiskActive) {
-            isRecordToDiskActive = true
-            saveAppConfig(io.github.audiz.AppConfigKeys.RECORD_TO_DISK, "true")
+    fun toggleRecordToDisk(active: Boolean = !isRecordToDiskActive) {
+        val next = when {
+            !active -> AutoSaveToDiskMode.OFF
+            autoSaveMode.savesListenedPlayback -> AutoSaveToDiskMode.LISTENED_80
+            else -> AutoSaveToDiskMode.ALL
         }
+        updateAutoSaveMode(next)
+    }
+
+    fun toggleRecordOnlyListened(active: Boolean = !isRecordOnlyListenedActive) {
+        updateAutoSaveMode(if (active) AutoSaveToDiskMode.LISTENED_80 else AutoSaveToDiskMode.ALL)
     }
 
     val isCurrentTrackSavingToDisk: Boolean
@@ -182,7 +195,8 @@ class DownloadManager(
                     return@launch
                 }
 
-                val audioData = repository.downloadTrackAudio(trackId, quality = quality)
+                val audioData = io.github.audiz.stream.LocalStreamProxy.exportSessionAudio(trackId, quality)
+                    ?: repository.downloadTrackAudio(trackId, quality = quality)
 
                 val rawExtension = audioData.type.substringBefore("-")
                 val extension = if (rawExtension.equals("aac", ignoreCase = true)) "m4a" else rawExtension
@@ -484,7 +498,8 @@ class DownloadManager(
                 val audioData = if (attempt == 1 && batchInfo != null) {
                     repository.downloadTrackAudioFromInfo(batchInfo)
                 } else {
-                    repository.downloadTrackAudio(trackId, quality = quality)
+                    (if (attempt == 1) io.github.audiz.stream.LocalStreamProxy.exportSessionAudio(trackId, quality) else null)
+                        ?: repository.downloadTrackAudio(trackId, quality = quality)
                 }
 
                 val rawExtension = audioData.type.substringBefore("-")

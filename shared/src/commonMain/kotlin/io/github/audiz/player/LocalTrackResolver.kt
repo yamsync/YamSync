@@ -203,14 +203,13 @@ class LocalTrackResolver(
 
             val fileArtist = sanitizeKeepSpaces(lowerArtist)
             val fileTitle = sanitizeKeepSpaces(lowerTitle)
-            val found = downloadedIndex["$lowerArtist::$lowerTitle"]
-                ?: downloadedIndex["$fileArtist::$fileTitle"]
-                ?: if (lowerArtist.isBlank()) {
-                    downloadedIndex["unknown artist::$fileTitle"]
-                } else {
-                    downloadedIndex["file:$fileArtist — $fileTitle"]
-                        ?: downloadedIndex["file:$fileArtist - $fileTitle"]
+            var found = lookupInIndex(lowerArtist, fileArtist, lowerTitle, fileTitle)
+            if (found == null && ',' in lowerArtist) {
+                val primaryLower = lowerArtist.substringBefore(',').trim()
+                if (primaryLower.isNotEmpty() && primaryLower != lowerArtist) {
+                    found = lookupInIndex(primaryLower, sanitizeKeepSpaces(primaryLower), lowerTitle, fileTitle)
                 }
+            }
 
             val result = if (found != null && localFileExists(found)) {
                 found
@@ -222,4 +221,18 @@ class LocalTrackResolver(
             return result
         }
     }
+
+    private fun lookupInIndex(
+        lowerArtist: String,
+        fileArtist: String,
+        lowerTitle: String,
+        fileTitle: String,
+    ): String? = downloadedIndex["$lowerArtist::$lowerTitle"]
+        ?: downloadedIndex["$fileArtist::$fileTitle"]
+        ?: if (lowerArtist.isBlank()) {
+            downloadedIndex["unknown artist::$fileTitle"]
+        } else {
+            downloadedIndex["file:$fileArtist — $fileTitle"]
+                ?: downloadedIndex["file:$fileArtist - $fileTitle"]
+        }
 }

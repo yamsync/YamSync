@@ -46,6 +46,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.audiz.YandexCookieService
+import io.github.audiz.download.AutoSaveToDiskMode
 import io.github.audiz.player.RecentPlaybackHistory
 import kotlin.math.roundToInt
 
@@ -159,56 +160,36 @@ private fun WaveLoopProtectionSettings(state: SettingsState, actions: SettingsAc
 
 @Composable
 private fun RecordToDiskSettings(state: SettingsState, actions: SettingsActions) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(
-                    text = "Сохранение треков на диск",
-                    style = MaterialTheme.typography.labelLarge
-                )
-                Text(
-                    text = "Автоматически сохранять воспроизводимые треки в постоянное хранилище",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = state.isRecordToDiskActive,
-                onCheckedChange = { actions.onToggleRecordToDisk(it) },
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(
-                    text = "Только прослушанные на 80%",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (state.isRecordToDiskActive) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                )
-                Text(
-                    text = "Пропущенные треки не сохраняются — файл запишется на диск, когда прослушано не менее 80%",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = state.isRecordToDiskActive && state.isRecordOnlyListenedActive,
-                onCheckedChange = { actions.onToggleRecordOnlyListened(it) },
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-            )
-        }
+    Text(
+        text = "Автосохранение на диск",
+        style = MaterialTheme.typography.labelLarge
+    )
+    Spacer(modifier = Modifier.height(6.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        SettingsRadioOptionRow(
+            selected = state.autoSaveToDiskMode == AutoSaveToDiskMode.OFF,
+            title = "Выключено",
+            description = "Треки не сохраняются на диск автоматически",
+            onClick = { actions.onSaveAutoSaveToDiskMode(AutoSaveToDiskMode.OFF) },
+        )
+        SettingsRadioOptionRow(
+            selected = state.autoSaveToDiskMode == AutoSaveToDiskMode.EXTERNAL_LIKES_ONLY,
+            title = "Только любимые из YouTube / SC",
+            description = "Сохранять лайкнутые внешние треки, которых нет в Яндекс Музыке (до 20 мин)",
+            onClick = { actions.onSaveAutoSaveToDiskMode(AutoSaveToDiskMode.EXTERNAL_LIKES_ONLY) },
+        )
+        SettingsRadioOptionRow(
+            selected = state.autoSaveToDiskMode == AutoSaveToDiskMode.LISTENED_80,
+            title = "Прослушанные на 80%",
+            description = "Пропущенные треки не сохраняются; любимые внешние треки без копии в Яндексе сохраняются сразу",
+            onClick = { actions.onSaveAutoSaveToDiskMode(AutoSaveToDiskMode.LISTENED_80) },
+        )
+        SettingsRadioOptionRow(
+            selected = state.autoSaveToDiskMode == AutoSaveToDiskMode.ALL,
+            title = "Все воспроизводимые",
+            description = "Автоматически сохранять все воспроизводимые треки в постоянное хранилище",
+            onClick = { actions.onSaveAutoSaveToDiskMode(AutoSaveToDiskMode.ALL) },
+        )
     }
 }
 
@@ -439,13 +420,13 @@ private fun DownloadQualitySettings(state: SettingsState, actions: SettingsActio
     )
     Spacer(modifier = Modifier.height(6.dp))
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        QualityOptionRow(
+        SettingsRadioOptionRow(
             selected = state.selectedQuality == "1",
             title = "Оптимальное (рекомендуется)",
             description = "Хороший звук, быстрый старт и заметно меньше трафика и места",
             onClick = { actions.onSaveQuality("1") },
         )
-        QualityOptionRow(
+        SettingsRadioOptionRow(
             selected = state.selectedQuality == "2",
             title = "Максимальное",
             description = "Выше битрейт, но больше расход трафика и вес файлов; на большинстве наушников разница почти не слышна",
@@ -455,7 +436,7 @@ private fun DownloadQualitySettings(state: SettingsState, actions: SettingsActio
 }
 
 @Composable
-private fun QualityOptionRow(
+private fun SettingsRadioOptionRow(
     selected: Boolean,
     title: String,
     description: String,
