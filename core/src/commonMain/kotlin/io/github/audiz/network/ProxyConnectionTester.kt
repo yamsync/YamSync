@@ -3,8 +3,10 @@ package io.github.audiz.network
 import io.github.audiz.core.CoreLogger
 import io.ktor.client.plugins.*
 import io.ktor.client.request.*
+import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.*
 import kotlin.time.TimeSource
 
 sealed interface ProxyTestResult {
@@ -58,6 +60,65 @@ object ProxyConnectionTester {
         } catch (e: Exception) {
             val message = formatProxyError(e)
             CoreLogger.w(TAG, "Проверка SoundCloud ($route): FAIL $message")
+            ProxyTestResult.Failure(message)
+        } finally {
+            client.close()
+        }
+    }
+
+    suspend fun testYouTubeGateway(settings: ProxySettings): ProxyTestResult {
+        val normalized = settings.normalized()
+        val baseUrl = normalized.normalizedGatewayUrl()
+        if (baseUrl.isEmpty()) {
+            return ProxyTestResult.Failure("Укажите адрес YouTube Gateway (например, http://127.0.0.1:20810)")
+        }
+        val client = createPlatformHttpClient(proxy = null) {
+            followRedirects = true
+            expectSuccess = false
+            install(HttpTimeout) {
+                requestTimeoutMillis = 8_000
+                connectTimeoutMillis = 5_000
+                socketTimeoutMillis = 8_000
+            }
+        }
+        return try {
+            val mark = TimeSource.Monotonic.markNow()
+            val response = client.get("$baseUrl/api/yt/health") {
+                if (normalized.youtubeGatewayToken.isNotBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer ${normalized.youtubeGatewayToken}")
+                }
+            }
+            val elapsedMs = mark.elapsedNow().inWholeMilliseconds
+            val result = when {
+                response.status == HttpStatusCode.Unauthorized ->
+                    ProxyTestResult.Failure("Неверный токен доступа к шлюзу (401)")
+                response.status.isSuccess() -> {
+                    val body = response.bodyAsText()
+                    val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull()
+                    val playReady = root?.get("play_ready")?.jsonPrimitive?.intOrNull ?: 0
+                    val apiReady = root?.get("api_ready")?.jsonPrimitive?.intOrNull ?: 0
+                    val totalSlots = root?.get("total_slots")?.jsonPrimitive?.intOrNull ?: 0
+                    val detail = "Play: $playReady · API: $apiReady · всего: $totalSlots"
+                    if (playReady > 0 || apiReady > 0 || totalSlots > 0) {
+                        ProxyTestResult.Success(latencyMs = elapsedMs, viaProxy = false, detail = detail)
+                    } else {
+                        ProxyTestResult.Failure("Шлюз отвечает, но активных слотов нет ($detail)")
+                    }
+                }
+                else -> ProxyTestResult.Failure("Шлюз вернул HTTP ${response.status.value}")
+            }
+            when (result) {
+                is ProxyTestResult.Success ->
+                    CoreLogger.i(TAG, "Проверка YouTube Gateway ($baseUrl): OK (${elapsedMs} мс, ${result.detail})")
+                is ProxyTestResult.Failure ->
+                    CoreLogger.w(TAG, "Проверка YouTube Gateway ($baseUrl): FAIL ${result.message}")
+            }
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = formatProxyError(e)
+            CoreLogger.w(TAG, "Проверка YouTube Gateway ($baseUrl): FAIL $message")
             ProxyTestResult.Failure(message)
         } finally {
             client.close()

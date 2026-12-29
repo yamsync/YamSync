@@ -7,7 +7,6 @@ on:
     paths:
       - 'core/**'
       - 'shared/**'
-      - 'youtube-extractor/**'
       - 'gradle/**'
       - 'build.gradle.kts'
       - 'settings.gradle.kts'

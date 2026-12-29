@@ -113,7 +113,6 @@ kotlin {
             kotlin.srcDir(generateSecurityConfig)
             kotlin.srcDir(generateBuildInfo)
             dependencies {
-                implementation(project(":youtube-extractor"))
                 implementation("io.ktor:ktor-client-core:3.0.0")
                 implementation("io.ktor:ktor-client-content-negotiation:3.0.0")
                 implementation("io.ktor:ktor-client-websockets:3.0.0")

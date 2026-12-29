@@ -94,6 +94,8 @@ data class SettingsState(
     val proxySettings: ProxySettings = ProxySettings(),
     val isTestingProxy: Boolean = false,
     val proxyTestResult: ProxyTestResult? = null,
+    val isTestingGateway: Boolean = false,
+    val gatewayTestResult: ProxyTestResult? = null,
     val tasteStatistics: io.github.audiz.wave.TasteStatisticsSnapshot? = null,
     val isTasteStatisticsLoading: Boolean = false,
     val isTasteExporting: Boolean = false,
@@ -153,6 +155,7 @@ data class SettingsActions(
     val onToggleSoundCloud: (Boolean) -> Unit = {},
     val onSaveProxySettings: (ProxySettings) -> Unit = {},
     val onTestProxyConnection: (ProxySettings) -> Unit = {},
+    val onTestYouTubeGateway: (ProxySettings) -> Unit = {},
     val onRefreshTasteStatistics: () -> Unit = {},
     val onExportWaveDiagnostics: () -> Unit = {},
     val onPlayTasteTrackList: (tracks: List<io.github.audiz.models.FullTrackInfo>, startTrack: io.github.audiz.models.FullTrackInfo?) -> Unit = { _, _ -> },
@@ -385,8 +388,13 @@ private enum class SettingsSection(
                 if (state.isYouTubeEnabled) add("YouTube")
                 if (state.isSoundCloudEnabled) add("SoundCloud")
             }
-            val sourcesLabel = if (enabledSources.isEmpty()) "Отключены" else enabledSources.joinToString(", ")
-            if (state.proxySettings.isConfigured) "$sourcesLabel · Прокси" else sourcesLabel
+            val tags = buildList {
+                add(if (enabledSources.isEmpty()) "Отключены" else enabledSources.joinToString(", "))
+                if (state.proxySettings.hasYouTubeGateway) add("Шлюз")
+                else if (state.proxySettings.ytDlpEnabled) add("yt-dlp")
+                if (state.proxySettings.isConfigured) add("Прокси")
+            }
+            tags.joinToString(" · ")
         }
         MyWave -> buildList {
             if (state.remoteWaveState.isConnected && state.remoteWaveState.isEnabled) {

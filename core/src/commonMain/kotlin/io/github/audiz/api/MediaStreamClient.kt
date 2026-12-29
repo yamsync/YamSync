@@ -251,28 +251,21 @@ class MediaStreamClient(
         if (directUrl.startsWith(SoundCloudClient.HLS_URL_PREFIX)) {
             return soundCloudClient.readHlsRange(directUrl, startByte, endByte)
         }
-        if (directUrl.startsWith(YouTubeMusicClient.HLS_URL_PREFIX)) {
-            return youTubeClient.readHlsRange(directUrl, startByte, endByte)
+        if (youTubeClient.isGatewayStreamUrl(directUrl)) {
+            return youTubeClient.fetchGatewayRange(directUrl, startByte, endByte)
         }
         val isOverride = isOverrideAudioUrl(directUrl)
         val external = isExternalMediaUrl(directUrl) || isOverride
         val isGoogleVideo = "googlevideo.com" in directUrl.lowercase()
         var currentBaseUrl = if (isGoogleVideo) youTubeClient.resolveCurrentUrl(directUrl) else directUrl
-        if (currentBaseUrl.startsWith(YouTubeMusicClient.HLS_URL_PREFIX)) {
-            return youTubeClient.readHlsRange(currentBaseUrl, startByte, endByte)
-        }
-        val httpClient = if (external) getExternalClient() else client
         val maxAttempts = when {
-            isGoogleVideo -> 5
+            isGoogleVideo -> 3
             external -> 3
             else -> 1
         }
 
-        var didFullReset = false
         for (attempt in 1..maxAttempts) {
-            if (currentBaseUrl.startsWith(YouTubeMusicClient.HLS_URL_PREFIX)) {
-                return youTubeClient.readHlsRange(currentBaseUrl, startByte, endByte)
-            }
+            val httpClient = if (external) getExternalClient() else client
             val requestUrl = if (isGoogleVideo) {
                 YouTubeMusicClient.appendRangeQuery(currentBaseUrl, startByte, endByte)
             } else {
@@ -305,12 +298,7 @@ class MediaStreamClient(
                         "Range request failed (attempt $attempt/$maxAttempts) with HTTP ${response.status.value} for bytes=$startByte-$endByte"
                     )
                     if (isGoogleVideo && response.status == HttpStatusCode.Forbidden && attempt < maxAttempts) {
-                        val refreshed = youTubeClient.refreshStreamUrl(
-                            failedUrl = currentBaseUrl,
-                            failedOffset = startByte,
-                            allowFullReset = !didFullReset,
-                            onFullReset = { didFullReset = true },
-                        )
+                        val refreshed = youTubeClient.refreshStreamUrl(currentBaseUrl)
                         if (refreshed != null) {
                             currentBaseUrl = refreshed
                             continue
@@ -339,6 +327,9 @@ class MediaStreamClient(
     suspend fun fetchImageBytes(url: String): ByteArray? {
         val cleanUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) "https://$url" else url
         if (!isImageUrlAllowed(cleanUrl)) return null
+        if (isYouTubeMediaUrl(cleanUrl) && youTubeClient.isGatewayConfigured) {
+            return youTubeClient.fetchGatewayImage(cleanUrl)
+        }
         return try {
             val external = isExternalMediaUrl(cleanUrl)
             val httpClient = if (external) getExternalClient() else client

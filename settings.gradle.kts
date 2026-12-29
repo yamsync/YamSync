@@ -28,5 +28,4 @@ plugins {
 include(":desktopApp")
 include(":shared")
 include(":core")
-include(":youtube-extractor")
 include(":androidApp")

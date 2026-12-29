@@ -159,9 +159,8 @@
 
 ## 🛠 Стек и структура проекта
 
-- **Стек:** Kotlin 2.x, Compose Multiplatform (Material 3), Ktor / OkHttp, QuickJS (`quickjs-kt`), ZXing, JavaFX + IIR DSP (Desktop), AVFoundation (iOS), Media3 ExoPlayer (Android).
-- **`:youtube-extractor`** — автономный KMP-модуль для получения аудиопотоков YouTube (с встроенным QuickJS-движком на базе `yt-dlp/ejs`).
-- **`:core`** — сетевой клиент Яндекс Музыки, SoundCloud, адаптер YouTube и модели данных.
+- **Стек:** Kotlin 2.x, Compose Multiplatform (Material 3), Ktor / OkHttp, ZXing, JavaFX + IIR DSP (Desktop), AVFoundation (iOS), Media3 ExoPlayer (Android).
+- **`:core`** — сетевой клиент Яндекс Музыки, SoundCloud, клиент YouTube Gateway (с опциональной поддержкой локального `yt-dlp` на Desktop) и модели данных.
 - **`:shared`** — общая бизнес-логика, Compose UI, менеджеры плейлистов, P2P-синхронизации, очереди и платформенные реализации (`jvmMain`, `androidMain`, `iosMain`).
 - **`:desktopApp`**, **`:androidApp`**, **`:iosApp`** — точки входа и сборка под конкретные платформы.
 

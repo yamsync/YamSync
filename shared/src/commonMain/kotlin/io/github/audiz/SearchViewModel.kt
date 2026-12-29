@@ -408,10 +408,14 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val isSoundCloudEnabled: Boolean get() = settingsManager.isSoundCloudEnabled
     val isTestingProxy: Boolean get() = settingsManager.isTestingProxy
     val proxyTestResult: ProxyTestResult? get() = settingsManager.proxyTestResult
+    val isTestingGateway: Boolean get() = settingsManager.isTestingGateway
+    val gatewayTestResult: ProxyTestResult? get() = settingsManager.gatewayTestResult
     private var proxyTestJob: Job? = null
+    private var gatewayTestJob: Job? = null
 
     fun saveProxySettings(settings: ProxySettings) {
         proxyTestJob?.cancel()
+        gatewayTestJob?.cancel()
         settingsManager.saveProxySettings(settings)
         youTubeAvailabilityMonitor.invalidate()
         homeFeedCoordinator.clearYouTubePool()
@@ -467,6 +471,17 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 if (settings.normalized() == repository.externalHttpClientHolder.currentProxy) {
                     repository.resetExternalSession()
                 }
+                youTubeAvailabilityMonitor.invalidate()
+                waveManager.onNetworkOrProxyChanged()
+            }
+        }
+    }
+
+    fun testYouTubeGateway(settings: ProxySettings) {
+        gatewayTestJob?.cancel()
+        gatewayTestJob = viewModelScope.launch {
+            settingsManager.testYouTubeGateway(settings)
+            if (settingsManager.gatewayTestResult is ProxyTestResult.Success) {
                 youTubeAvailabilityMonitor.invalidate()
                 waveManager.onNetworkOrProxyChanged()
             }

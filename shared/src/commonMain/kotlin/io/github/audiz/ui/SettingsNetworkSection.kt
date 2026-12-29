@@ -22,11 +22,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.audiz.DispatcherIO
+import io.github.audiz.external.youtube.PlatformYtDlpAudioSource
 import io.github.audiz.network.ProxyScope
 import io.github.audiz.network.ProxySettings
 import io.github.audiz.network.ProxyTestResult
 import io.github.audiz.network.ProxyType
 import io.github.audiz.network.parseProxyInput
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions) {
@@ -38,8 +41,22 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
     var portText by remember(saved) { mutableStateOf(saved.port.toString()) }
     var username by remember(saved) { mutableStateOf(saved.username) }
     var password by remember(saved) { mutableStateOf(saved.password) }
-    var poTokenUrl by remember(saved) { mutableStateOf(saved.poTokenProviderUrl) }
+    var gatewayUrl by remember(saved) { mutableStateOf(saved.youtubeGatewayUrl) }
+    var gatewayToken by remember(saved) { mutableStateOf(saved.youtubeGatewayToken) }
+    var ytDlpEnabled by remember(saved) { mutableStateOf(saved.ytDlpEnabled) }
+    var ytDlpPath by remember(saved) { mutableStateOf(saved.ytDlpPath) }
     var showPassword by remember { mutableStateOf(false) }
+    var showGatewayToken by remember { mutableStateOf(false) }
+    var detectedYtDlp by remember { mutableStateOf<String?>(null) }
+
+    val supportsYtDlp = PlatformYtDlpAudioSource.isSupportedOnPlatform
+    LaunchedEffect(supportsYtDlp, ytDlpEnabled, ytDlpPath) {
+        detectedYtDlp = if (supportsYtDlp && ytDlpEnabled) {
+            withContext(DispatcherIO) { PlatformYtDlpAudioSource.detectBinaryPath(ytDlpPath) }
+        } else {
+            null
+        }
+    }
 
     val parsedPort = portText.trim().toIntOrNull()
     val isPortValid = parsedPort != null && parsedPort in 1..65535
@@ -56,19 +73,161 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
         username = username.trim(),
         password = password,
         scope = scope,
-        poTokenProviderUrl = poTokenUrl.trim().trimEnd('/'),
+        youtubeGatewayUrl = gatewayUrl,
+        youtubeGatewayToken = gatewayToken,
+        ytDlpEnabled = ytDlpEnabled,
+        ytDlpPath = ytDlpPath,
     )
 
-    val hasChanges = buildDraft().normalized() != saved.normalized() ||
+    val draft = buildDraft()
+    val hasChanges = draft.normalized() != saved.normalized() ||
         (enabled && !isPortValid)
 
     ExternalSourceToggleRow(
         title = "YouTube Music",
-        subtitle = "Поиск, Наша Волна, новые релизы и свежие треки. На слабом устройстве загрузка треков может притормаживать и работать не быстро.",
+        subtitle = "Поиск, Наша Волна, новые релизы и свежие треки. Воспроизведение работает через YouTube Gateway (proxy-pool)${if (supportsYtDlp) " или локальный yt-dlp." else "."}",
         checked = state.isYouTubeEnabled,
         onCheckedChange = actions.onToggleYouTube,
     )
-    Spacer(Modifier.height(4.dp))
+
+    if (state.isYouTubeEnabled) {
+        Spacer(Modifier.height(10.dp))
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val stacked = maxWidth < 400.dp
+            val tokenTrailing: @Composable () -> Unit = {
+                IconButton(
+                    onClick = { showGatewayToken = !showGatewayToken },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(
+                        imageVector = if (showGatewayToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = if (showGatewayToken) "Скрыть токен" else "Показать токен",
+                    )
+                }
+            }
+            if (stacked) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = gatewayUrl,
+                        onValueChange = { gatewayUrl = it },
+                        label = { Text("YouTube Gateway (proxy-pool)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text("http://127.0.0.1:20810", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = gatewayToken,
+                        onValueChange = { gatewayToken = it },
+                        label = { Text("Токен доступа (необязательно)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        singleLine = true,
+                        visualTransformation = if (showGatewayToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = tokenTrailing,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = gatewayUrl,
+                        onValueChange = { gatewayUrl = it },
+                        label = { Text("YouTube Gateway (proxy-pool)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text("http://127.0.0.1:20810", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.6f),
+                    )
+                    OutlinedTextField(
+                        value = gatewayToken,
+                        onValueChange = { gatewayToken = it },
+                        label = { Text("Токен (опц.)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        singleLine = true,
+                        visualTransformation = if (showGatewayToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = tokenTrailing,
+                        modifier = Modifier.weight(0.4f),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Локальный proxy-pool (http://127.0.0.1:20810) или удалённый шлюз: все запросы, обложки и потоковое аудио с авто-переключением прокси идут через него.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        if (draft.hasYouTubeGateway) {
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { actions.onTestYouTubeGateway(draft) },
+                    enabled = !state.isTestingGateway,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    if (state.isTestingGateway) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (state.isTestingGateway) "Проверка..." else "Проверить шлюз",
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        state.gatewayTestResult?.let { result ->
+            Spacer(Modifier.height(8.dp))
+            ProxyTestStatusRow(
+                result = result,
+                serviceName = "YouTube Gateway",
+            )
+        }
+
+        if (supportsYtDlp) {
+            Spacer(Modifier.height(10.dp))
+            ExternalSourceToggleRow(
+                title = "Локальный yt-dlp (резерв без шлюза)",
+                subtitle = "Используется на ПК, только если URL шлюза пуст. Бинарник yt-dlp устанавливается отдельно.",
+                checked = ytDlpEnabled,
+                onCheckedChange = { ytDlpEnabled = it },
+            )
+            if (ytDlpEnabled) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = ytDlpPath,
+                    onValueChange = { ytDlpPath = it },
+                    label = { Text("Путь к yt-dlp (пусто = поиск в PATH)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    placeholder = { Text("yt-dlp", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = detectedYtDlp?.let { "Найден: $it" }
+                        ?: "Бинарник yt-dlp не найден — установите его в PATH или укажите путь вручную.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (detectedYtDlp != null) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    Spacer(Modifier.height(6.dp))
     ExternalSourceToggleRow(
         title = "SoundCloud",
         subtitle = "Поиск треков в SoundCloud",
@@ -301,24 +460,6 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                 }
             }
         }
-    }
-
-    if (state.isYouTubeEnabled) {
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = poTokenUrl,
-            onValueChange = { poTokenUrl = it },
-            label = { Text("PO Token сервер для YouTube (необязательно)") },
-            placeholder = { Text("http://127.0.0.1:4416", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "URL сервиса bgutil-ytdlp-pot-provider для обхода ограничения 1 МБ на YouTube (Desktop, Android, iOS).",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     if (enabled || hasChanges || state.isSoundCloudEnabled) {

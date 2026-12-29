@@ -23,10 +23,22 @@ data class ProxySettings(
     val username: String = "",
     val password: String = "",
     val scope: ProxyScope = ProxyScope.EXTERNAL_ONLY,
-    val poTokenProviderUrl: String = "",
+    val youtubeGatewayUrl: String = "",
+    val youtubeGatewayToken: String = "",
+    val ytDlpEnabled: Boolean = false,
+    val ytDlpPath: String = "",
 ) {
     val isConfigured: Boolean
         get() = enabled && host.isNotBlank() && port in 1..65535
+
+    val hasYouTubeGateway: Boolean
+        get() = normalizedGatewayUrl().isNotEmpty()
+
+    fun normalizedGatewayUrl(): String {
+        val trimmed = youtubeGatewayUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        return if ("://" in trimmed) trimmed else "http://$trimmed"
+    }
 
     fun appliesToExternal(): Boolean = isConfigured
 
@@ -36,7 +48,9 @@ data class ProxySettings(
         host = host.trim(),
         port = port.coerceIn(1, 65535),
         username = username.trim(),
-        poTokenProviderUrl = poTokenProviderUrl.trim().trimEnd('/'),
+        youtubeGatewayUrl = normalizedGatewayUrl(),
+        youtubeGatewayToken = youtubeGatewayToken.trim(),
+        ytDlpPath = ytDlpPath.trim(),
     )
 
     fun toProxyUrl(): String? {

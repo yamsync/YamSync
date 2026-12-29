@@ -346,6 +346,12 @@ class SettingsManager(
     var proxyTestResult by mutableStateOf<ProxyTestResult?>(null)
         private set
 
+    var isTestingGateway by mutableStateOf(false)
+        private set
+
+    var gatewayTestResult by mutableStateOf<ProxyTestResult?>(null)
+        private set
+
     init {
         repository.updateProxy(proxySettings)
         repository.updateExternalSources(isYouTubeEnabled, isSoundCloudEnabled)
@@ -355,6 +361,7 @@ class SettingsManager(
         val normalized = settings.normalized()
         proxySettings = normalized
         proxyTestResult = null
+        gatewayTestResult = null
         saveAppConfig(AppConfigKeys.PROXY_SETTINGS, settingsJson.encodeToString(normalized))
         repository.updateProxy(normalized)
         io.github.audiz.stream.LocalStreamProxy.invalidateAllSessions()
@@ -389,6 +396,18 @@ class SettingsManager(
             }
         } finally {
             isTestingProxy = false
+        }
+    }
+
+    suspend fun testYouTubeGateway(settings: ProxySettings) {
+        isTestingGateway = true
+        gatewayTestResult = null
+        try {
+            gatewayTestResult = withContext(DispatcherIO) {
+                ProxyConnectionTester.testYouTubeGateway(settings)
+            }
+        } finally {
+            isTestingGateway = false
         }
     }
 
