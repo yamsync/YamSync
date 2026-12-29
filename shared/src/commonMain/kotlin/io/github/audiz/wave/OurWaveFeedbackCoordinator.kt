@@ -59,6 +59,7 @@ internal class OurWaveFeedbackCoordinator(
 
     private var preLockedTrackId: String? = null
     private var preLockedMoodAction: SessionMoodAction? = null
+    private var pendingManualFocusTrackId: String? = null
     private val sessionReinforcedTrackKeys = LinkedHashSet<String>()
     private val batchMetaByTrackId = LinkedHashMap<String, WaveQueuedTrackMeta>()
     private var activeWaveStartSnapshot: WaveTrackStartSnapshot? = null
@@ -71,6 +72,9 @@ internal class OurWaveFeedbackCoordinator(
     }
 
     fun resetOnInstallInitialTracks(seeds: List<String>) {
+        preLockedTrackId = null
+        preLockedMoodAction = null
+        pendingManualFocusTrackId = null
         sessionReinforcedTrackKeys.clear()
         sessionMood.reset()
         sessionRepulsionRing.reset()
@@ -97,6 +101,7 @@ internal class OurWaveFeedbackCoordinator(
     ) {
         preLockedTrackId = null
         preLockedMoodAction = null
+        pendingManualFocusTrackId = null
         sessionReinforcedTrackKeys.clear()
         sessionMood.reset()
         sessionRepulsionRing.reset()
@@ -239,6 +244,56 @@ internal class OurWaveFeedbackCoordinator(
         )
         likedDuringCurrentPlayTrackId = null
         dislikedDuringCurrentPlayTrackId = null
+        if (pendingManualFocusTrackId != null &&
+            current?.let { PlaybackQueueManager.isSameTrack(it, pendingManualFocusTrackId) } != true
+        ) {
+            pendingManualFocusTrackId = null
+        }
+    }
+
+    fun markPendingManualFocus(track: FullTrackInfo) {
+        pendingManualFocusTrackId = track.id
+    }
+
+    fun onManualFocusMilestone(
+        current: FullTrackInfo,
+        listenedMs: Long,
+        durationMs: Long,
+        interaction: PlaybackInteractionSnapshot?,
+    ) {
+        val pendingId = pendingManualFocusTrackId ?: return
+        if (!PlaybackQueueManager.isSameTrack(current, pendingId)) return
+        pendingManualFocusTrackId = null
+        val vectorMap = deps.getArtistVectorMap()
+        val rawArtist = current.artists.firstOrNull()?.name.orEmpty()
+        val artistSlot = vectorMap?.resolveTrackSlots(current.artists, rawArtist)?.primarySlot ?: -1
+        val familyId = if (artistSlot >= 0 && vectorMap != null) vectorMap.familyId(artistSlot) else 0
+        val action = sessionMood.onManualTrackFocus(
+            track = current,
+            familyId = familyId,
+            isRelatedAnchor = buildAnchorRelationMatcher(vectorMap, artistSlot),
+        )
+        val dur = durationMs.takeIf { it > 0L } ?: current.durationMs.takeIf { it > 0L } ?: 210_000L
+        deps.remoteWaveCoordinator?.recordSessionEvent(
+            track = current,
+            endReason = PlaybackEndReason.NATURAL_END,
+            isForeground = interaction?.isForeground ?: true,
+            listenedMs = listenedMs.coerceAtLeast(10_000L),
+            durationMs = dur,
+            replays = interaction?.replayCount ?: 0,
+            seekBack = interaction?.seekBackCount ?: 0,
+            seekForward = interaction?.seekForwardCount ?: 0,
+            liked = likedDuringCurrentPlayTrackId?.let { PlaybackQueueManager.isSameTrack(current, it) } == true,
+            manualPick = true,
+            phase = sessionMood.phase.name,
+        )
+        if (action.shouldRebuildTail) {
+            onRebuildTail(
+                current,
+                current,
+                action.reason ?: "ручной выбор «${current.title}»",
+            )
+        }
     }
 
     fun onTrackListenMilestone(

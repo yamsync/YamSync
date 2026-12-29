@@ -175,8 +175,15 @@ internal class OurWaveBatchController(
             val retryDelaysMs = longArrayOf(5_000L, 15_000L)
             for (attempt in 0..retryDelaysMs.size) {
                 try {
+                    val replaceImmediateNextAtStart =
+                        feedbackCoordinator.sessionMood.consecutiveMoodSkips >= LOCKED_REPLENISH_REPLACE_SKIP_THRESHOLD
+                    val preKeepCount = computeKeepCount(
+                        currentIndex = host.waveCurrentIndex,
+                        queueSize = host.waveTracks.size,
+                        preserveImmediateNext = !replaceImmediateNextAtStart,
+                    )
                     val excluded = buildSet {
-                        addAll(host.waveTracks.map { it.id })
+                        host.waveTracks.take(preKeepCount).forEach { add(it.id) }
                         addAll(host.wavePastTracks.map { it.id })
                         finishedTrack?.let { add(it.id) }
                         add(currentPlayingTrack.id)
@@ -187,7 +194,7 @@ internal class OurWaveBatchController(
                         excludedIds = excluded,
                         recentPastTracks = host.wavePastTracks.toList() + listOfNotNull(finishedTrack, currentPlayingTrack),
                         sessionMood = feedbackCoordinator.sessionMood.snapshot(),
-                        batchSize = 14,
+                        batchSize = OurWaveEngine.ADAPTIVE_BATCH_SIZE,
                         isBackgroundPrefetch = true,
                     )
                     val batch = result.tracks
@@ -195,27 +202,18 @@ internal class OurWaveBatchController(
                     feedbackCoordinator.recordBatchMoodFeedback(result)
                     if (batch.isNotEmpty()) {
                         applySourceState(result)
-                        val replaceWeakLockedTail = result.batchPhase == WaveMoodPhase.LOCKED &&
-                            feedbackCoordinator.sessionMood.phase == WaveMoodPhase.LOCKED &&
-                            feedbackCoordinator.sessionMood.consecutiveMoodSkips >= LOCKED_REPLENISH_REPLACE_SKIP_THRESHOLD
-                        if (replaceWeakLockedTail) {
-                            val keepCount = (host.waveCurrentIndex + 1).coerceIn(0, host.waveTracks.size)
-                            val keptAndPastIds = buildSet {
-                                host.waveTracks.take(keepCount).forEach { add(it.id) }
-                                host.wavePastTracks.forEach { add(it.id) }
-                            }
-                            val freshTail = batch.filter { it.id !in keptAndPastIds }
-                            if (freshTail.isNotEmpty()) {
-                                while (host.waveTracks.size > keepCount) {
-                                    host.waveTracks.removeAt(host.waveTracks.lastIndex)
-                                }
-                                host.waveTracks.addAll(freshTail)
-                            }
-                        } else {
-                            val existing = host.waveTracks.mapTo(HashSet()) { it.id }
-                            host.waveTracks.addAll(batch.filter { it.id !in existing })
+                        val preserveImmediateNext =
+                            feedbackCoordinator.sessionMood.consecutiveMoodSkips < LOCKED_REPLENISH_REPLACE_SKIP_THRESHOLD
+                        val updated = mergeReplenishedWaveTail(
+                            queue = host.waveTracks,
+                            currentIndex = host.waveCurrentIndex,
+                            pastTrackIds = host.wavePastTracks.mapTo(HashSet()) { it.id },
+                            freshBatch = batch,
+                            preserveImmediateNext = preserveImmediateNext,
+                        )
+                        if (updated) {
+                            host.onQueueUpdated()
                         }
-                        host.onQueueUpdated()
                         return@replaceReplenishmentJob
                     }
                 } catch (e: CancellationException) {
@@ -263,7 +261,7 @@ internal class OurWaveBatchController(
                     excludedIds = excluded,
                     recentPastTracks = host.wavePastTracks.toList() + listOfNotNull(triggerTrack, currentPlayingTrack),
                     sessionMood = capturedSnapshot,
-                    batchSize = 16,
+                    batchSize = OurWaveEngine.ADAPTIVE_BATCH_SIZE,
                 )
                 if (!host.isWaveMode || host.currentWaveSeeds != seeds) return@replaceReplenishmentJob
                 if (feedbackCoordinator.sessionMood.positiveMoodGeneration != capturedPositiveGen ||
@@ -492,6 +490,44 @@ internal class OurWaveBatchController(
 
     companion object {
         private const val PROXY_RECOVERY_DEBOUNCE_MS = 12_000L
-        private const val LOCKED_REPLENISH_REPLACE_SKIP_THRESHOLD = 2
+        private const val LOCKED_REPLENISH_REPLACE_SKIP_THRESHOLD = 1
+
+        internal fun computeKeepCount(
+            currentIndex: Int,
+            queueSize: Int,
+            preserveImmediateNext: Boolean,
+        ): Int {
+            val extra = if (preserveImmediateNext) 2 else 1
+            return (currentIndex + extra).coerceIn(0, queueSize)
+        }
+
+        // Keeps at most the immediate next track (for gapless preload/crossfade) and replaces
+        // the older tail with the freshly scored batch so queue depth stays bounded to one window.
+        internal fun mergeReplenishedWaveTail(
+            queue: MutableList<FullTrackInfo>,
+            currentIndex: Int,
+            pastTrackIds: Set<String>,
+            freshBatch: List<FullTrackInfo>,
+            preserveImmediateNext: Boolean,
+        ): Boolean {
+            if (freshBatch.isEmpty()) return false
+            val keepCount = computeKeepCount(currentIndex, queue.size, preserveImmediateNext)
+            val keptAhead = (keepCount - (currentIndex + 1)).coerceAtLeast(0)
+            val keptAndPastIds = HashSet<String>(keepCount + pastTrackIds.size + 4).apply {
+                for (i in 0 until keepCount) add(queue[i].id)
+                addAll(pastTrackIds)
+            }
+            val addBudget = (freshBatch.size - keptAhead).coerceAtLeast(1)
+            val freshTail = freshBatch.asSequence()
+                .filter { it.id !in keptAndPastIds }
+                .take(addBudget)
+                .toList()
+            if (freshTail.isEmpty()) return false
+            while (queue.size > keepCount) {
+                queue.removeAt(queue.lastIndex)
+            }
+            queue.addAll(freshTail)
+            return true
+        }
     }
 }

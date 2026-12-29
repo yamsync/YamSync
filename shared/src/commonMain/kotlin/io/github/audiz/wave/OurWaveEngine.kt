@@ -211,7 +211,7 @@ class OurWaveEngine internal constructor(
         excludedIds: Set<String> = emptySet(),
         recentPastTracks: List<FullTrackInfo> = emptyList(),
         sessionMood: OurWaveSessionSnapshot = OurWaveSessionSnapshot.EMPTY,
-        batchSize: Int = 18,
+        batchSize: Int = ADAPTIVE_BATCH_SIZE,
     ): List<FullTrackInfo> = generateBatchWithMeta(
         seeds = seeds,
         anchorTrack = anchorTrack,
@@ -228,7 +228,7 @@ class OurWaveEngine internal constructor(
         recentPastTracks: List<FullTrackInfo> = emptyList(),
         sessionMood: OurWaveSessionSnapshot = OurWaveSessionSnapshot.EMPTY,
         allowCalibrationAnchor: Boolean = false,
-        batchSize: Int = 18,
+        batchSize: Int = ADAPTIVE_BATCH_SIZE,
         isBackgroundPrefetch: Boolean = false,
     ): OurWaveBatchResult {
         likedTracksStore.awaitLoaded()
@@ -264,6 +264,7 @@ class OurWaveEngine internal constructor(
         }
 
         if (OurWaveSeeds.isLibraryMode(mode)) {
+            val libraryBatchSize = resolveBatchSize(batchSize, mode, sessionMood.phase, WaveEngineSource.OUR_OFFLINE)
             return libraryBatchBuilder.generateLibraryWaveBatch(
                 mode = mode,
                 likes = likes,
@@ -273,7 +274,7 @@ class OurWaveEngine internal constructor(
                 excludedTasteKeys = excludedTasteKeys,
                 recentPastTracks = recentPastTracks,
                 sessionMood = sessionMood,
-                batchSize = batchSize,
+                batchSize = libraryBatchSize,
                 now = now,
             )
         }
@@ -290,6 +291,7 @@ class OurWaveEngine internal constructor(
         }
 
         if (mode == OurWaveMode.OFFLINE) {
+            val offlineBatchSize = resolveBatchSize(batchSize, mode, sessionMood.phase, WaveEngineSource.OUR_OFFLINE)
             return libraryBatchBuilder.generateOfflineBatch(
                 downloaded = downloaded,
                 likes = likes,
@@ -298,7 +300,7 @@ class OurWaveEngine internal constructor(
                 excludedTasteKeys = excludedTasteKeys,
                 recentPastTracks = recentPastTracks,
                 sessionMood = sessionMood,
-                batchSize = batchSize,
+                batchSize = offlineBatchSize,
                 now = now,
             )
         }
@@ -348,6 +350,7 @@ class OurWaveEngine internal constructor(
         var remoteServerFailedFallback = false
 
         if (wantRemoteServer && remoteCoordinator != null) {
+            val remoteBatchSize = resolveBatchSize(batchSize, mode, sessionMood.phase, WaveEngineSource.OUR_SERVER)
             val remoteResult = remoteBatchBuilder.tryGenerateRemoteServerBatch(
                 coordinator = remoteCoordinator,
                 mode = mode,
@@ -359,7 +362,7 @@ class OurWaveEngine internal constructor(
                 excludedTasteKeys = excludedTasteKeys,
                 recentPastTracks = recentPastTracks,
                 sessionMood = sessionMood,
-                batchSize = batchSize,
+                batchSize = remoteBatchSize,
                 now = now,
                 vectorMap = vectorMap,
                 onlineSimilarityGraph = onlineSimilarityGraph,
@@ -457,6 +460,8 @@ class OurWaveEngine internal constructor(
             addCandidate(candidate, originSeed = originSeed)
         }
 
+        val effectiveSource = if (vectorAttempt.used) WaveEngineSource.OUR_MICROAI else WaveEngineSource.OUR_YOUTUBE
+        val effectiveBatchSize = resolveBatchSize(batchSize, mode, sessionMood.phase, effectiveSource)
         val hooksResult = familiarHooksBuilder.injectHooksAndFamiliar(
             mode = mode,
             usingVectorCatalogPool = vectorAttempt.used,
@@ -477,14 +482,14 @@ class OurWaveEngine internal constructor(
             excludedTasteKeys = excludedTasteKeys,
             allowYandex = allowYm,
             youtubeAvailable = youtubeAvailable,
-            batchSize = batchSize,
+            batchSize = effectiveBatchSize,
             now = now,
             combinedPool = combinedPool,
             addCandidate = { addCandidate(it) },
         )
 
         val anchorTracks = calibrationAnchors.map { it.second }
-        val tailLimit = (batchSize - anchorTracks.size).coerceAtLeast(0)
+        val tailLimit = (effectiveBatchSize - anchorTracks.size).coerceAtLeast(0)
         val rawFiltered = candidateFilter.filter(
             candidates = combinedPool.values.toList(),
             excludedNormalizedIds = excludedNormalized,
@@ -553,7 +558,6 @@ class OurWaveEngine internal constructor(
                 originByTrackId[normId]?.let { put(normId, it) }
             }
         }
-        val effectiveSource = if (vectorAttempt.used) WaveEngineSource.OUR_MICROAI else WaveEngineSource.OUR_YOUTUBE
         val pickedTraceItems = anchorTracks.map { anchor ->
             WaveScoreTraceItem(
                 id = anchor.id,
@@ -839,6 +843,34 @@ class OurWaveEngine internal constructor(
     companion object {
         private const val TAG = "OurWaveEngine"
         private const val MIN_VECTOR_CATALOG_CANDIDATES = 4
+        const val ADAPTIVE_BATCH_SIZE = 0
+        internal const val FAST_LOCKED_BATCH_SIZE = 7
+        internal const val FAST_SHIFTING_BATCH_SIZE = 7
+        internal const val FAST_EXPLORING_BATCH_SIZE = 9
+        internal const val YOUTUBE_LOCKED_BATCH_SIZE = 11
+        internal const val YOUTUBE_EXPLORING_BATCH_SIZE = 12
+        internal const val LIBRARY_BATCH_SIZE = 16
+
+        internal fun resolveBatchSize(
+            requestedBatchSize: Int,
+            mode: OurWaveMode,
+            phase: WaveMoodPhase,
+            source: WaveEngineSource,
+        ): Int {
+            if (requestedBatchSize > 0) return requestedBatchSize
+            return when {
+                mode == OurWaveMode.OFFLINE || OurWaveSeeds.isLibraryMode(mode) -> LIBRARY_BATCH_SIZE
+                source == WaveEngineSource.OUR_YOUTUBE -> when (phase) {
+                    WaveMoodPhase.EXPLORING -> YOUTUBE_EXPLORING_BATCH_SIZE
+                    WaveMoodPhase.SHIFTING, WaveMoodPhase.LOCKED -> YOUTUBE_LOCKED_BATCH_SIZE
+                }
+                else -> when (phase) {
+                    WaveMoodPhase.EXPLORING -> FAST_EXPLORING_BATCH_SIZE
+                    WaveMoodPhase.SHIFTING -> FAST_SHIFTING_BATCH_SIZE
+                    WaveMoodPhase.LOCKED -> FAST_LOCKED_BATCH_SIZE
+                }
+            }
+        }
 
         internal fun sanitizeTrackForAllowedSources(
             track: FullTrackInfo,

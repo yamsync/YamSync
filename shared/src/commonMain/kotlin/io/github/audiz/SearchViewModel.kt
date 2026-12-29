@@ -1914,10 +1914,18 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         waveManager.loadInitialWave(autoPlay, source)
     }
 
-    fun playWaveTrack(index: Int = waveCurrentIndex, source: TrackPlaySource = TrackPlaySource.PLAY) {
+    fun playWaveTrack(
+        index: Int = waveCurrentIndex,
+        source: TrackPlaySource = TrackPlaySource.PLAY,
+        manualPick: Boolean = false,
+    ) {
         playbackManager.clearUpNextForSelection()
         playbackSessionManager.recordWave(waveManager.currentWaveTitle, waveManager.currentWaveSeeds)
-        waveManager.playWaveTrack(index, source)
+        if (manualPick) {
+            waveManager.playWaveTrackManually(index, source)
+        } else {
+            waveManager.playWaveTrack(index, source)
+        }
     }
 
     fun playPrevWaveTrack() {
@@ -2195,7 +2203,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             playTrack(trackId, trackTitle, artistName)
         } else {
             val waveIndex = if (isWaveMode) waveTracks.indexOfFirst { PlaybackQueueManager.isSameTrack(it, trackId) } else -1
-            if (waveIndex >= 0) playWaveTrack(waveIndex)
+            if (waveIndex >= 0) playWaveTrack(waveIndex, manualPick = true)
             else if (!isShowingWaveQueue) playTrack(trackId, trackTitle, artistName)
         }
     }

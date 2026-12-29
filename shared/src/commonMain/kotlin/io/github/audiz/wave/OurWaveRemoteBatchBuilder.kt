@@ -432,7 +432,8 @@ internal class OurWaveRemoteBatchBuilder(
             aiPolicy = RemoteWaveCoordinator.aiPolicyFor(aiFilterMode),
             allowedAiArtistIds = allowedAiIds,
             temperature = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 0.45f else 0.30f,
-            limit = (batchSize + REMOTE_ENRICH_HEADROOM).coerceIn(1, RecSysWaveClient.MAX_NEXT_LIMIT),
+            limit = maxOf(batchSize + REMOTE_ENRICH_HEADROOM, MIN_REMOTE_REQUEST_LIMIT)
+                .coerceIn(1, RecSysWaveClient.MAX_NEXT_LIMIT),
             events = effectiveEvents,
             userSkipRate = aggTaste.userSkipRate,
             tasteArtists = tasteArtists,
@@ -695,14 +696,15 @@ internal class OurWaveRemoteBatchBuilder(
 
     companion object {
         private const val REMOTE_ENRICH_HEADROOM = 8
+        private const val MIN_REMOTE_REQUEST_LIMIT = 15
         internal const val REMOTE_RANK_WEIGHT = 0.65f
         internal const val LOCAL_SCORE_WEIGHT = 0.55f
         internal const val HARD_REJECT_SIGNAL_THRESHOLD = 0.85f
         internal const val LOCKED_TAIL_MIN_SCORE = -0.45f
-        internal const val MIN_LOCKED_REMOTE_BATCH = 6
+        internal const val MIN_LOCKED_REMOTE_BATCH = 5
         internal const val EXPLORING_SESSION_COOLED_CAP = 28
         internal const val EXPLORING_TOTAL_COOLED_CAP = 76
-        internal const val EXPLORING_DIVERSE_FAMILY_TOP_SLOTS = 4
+        internal const val EXPLORING_DIVERSE_FAMILY_TOP_SLOTS = 6
         internal const val EXPLORING_CORE_TASTE_WEIGHT = 2.0f
         internal const val EXPLORING_CORE_TASTE_BONUS = 0.55f
 

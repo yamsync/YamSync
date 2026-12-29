@@ -12,6 +12,10 @@ interface WavePlaybackBridge {
 
     fun playWaveTrack(index: Int = 0, source: TrackPlaySource = TrackPlaySource.PLAY, crossfadeMs: Long = 0L)
 
+    fun playWaveTrackManually(index: Int, source: TrackPlaySource = TrackPlaySource.PLAY, crossfadeMs: Long = 0L) {
+        playWaveTrack(index, source, crossfadeMs)
+    }
+
     fun playNextWaveTrack(crossfadeMs: Long = 0L, source: TrackPlaySource = TrackPlaySource.NEXT)
 
     fun playPrevWaveTrack()
@@ -23,6 +27,8 @@ interface WavePlaybackBridge {
 
     /** Вызывается при достижении порога уверенного прослушивания (65%), чтобы заранее зафиксировать вайб и пересобрать хвост. */
     fun onWaveTrackListenMilestone(trackId: String, listenedMs: Long, durationMs: Long) {}
+
+    fun onWaveTrackManualFocusMilestone(trackId: String, listenedMs: Long, durationMs: Long) {}
 
     fun loadInitialWave(autoPlay: Boolean = false, source: TrackPlaySource = TrackPlaySource.PLAY)
 

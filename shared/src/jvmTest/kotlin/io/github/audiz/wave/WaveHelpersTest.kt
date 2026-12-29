@@ -508,4 +508,115 @@ class WaveHelpersTest {
         assertEquals(listOf(1, 7, 4, 2), selected.take(4).map { it.familyId })
         assertEquals(6, selected.size)
     }
+
+    @Test
+    fun adaptiveBatchSizeScalesByPhaseAndSource() {
+        assertEquals(
+            7,
+            OurWaveEngine.resolveBatchSize(
+                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
+                OurWaveMode.PERSONAL,
+                WaveMoodPhase.LOCKED,
+                WaveEngineSource.OUR_SERVER,
+            ),
+        )
+        assertEquals(
+            7,
+            OurWaveEngine.resolveBatchSize(
+                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
+                OurWaveMode.PERSONAL,
+                WaveMoodPhase.SHIFTING,
+                WaveEngineSource.OUR_MICROAI,
+            ),
+        )
+        assertEquals(
+            9,
+            OurWaveEngine.resolveBatchSize(
+                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
+                OurWaveMode.PERSONAL,
+                WaveMoodPhase.EXPLORING,
+                WaveEngineSource.OUR_SERVER,
+            ),
+        )
+        assertEquals(
+            11,
+            OurWaveEngine.resolveBatchSize(
+                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
+                OurWaveMode.PERSONAL,
+                WaveMoodPhase.LOCKED,
+                WaveEngineSource.OUR_YOUTUBE,
+            ),
+        )
+        assertEquals(
+            12,
+            OurWaveEngine.resolveBatchSize(
+                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
+                OurWaveMode.PERSONAL,
+                WaveMoodPhase.EXPLORING,
+                WaveEngineSource.OUR_YOUTUBE,
+            ),
+        )
+        assertEquals(
+            16,
+            OurWaveEngine.resolveBatchSize(
+                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
+                OurWaveMode.OFFLINE,
+                WaveMoodPhase.LOCKED,
+                WaveEngineSource.OUR_OFFLINE,
+            ),
+        )
+        assertEquals(
+            14,
+            OurWaveEngine.resolveBatchSize(
+                14,
+                OurWaveMode.PERSONAL,
+                WaveMoodPhase.LOCKED,
+                WaveEngineSource.OUR_SERVER,
+            ),
+        )
+    }
+
+    @Test
+    fun replenishSlidingWindowReplacesStaleTailWhilePreservingImmediateNextWithoutSkips() {
+        val queue = mutableListOf(
+            track("old0", "Enigma"),
+            track("old1", "Gregorian"),
+            track("old2", "Enya"),
+            track("old3", "ERA"),
+            track("old4_next", "Sarah Brightman"),
+            track("old5_stale", "Stale A"),
+            track("old6_stale", "Stale B"),
+        )
+        val fresh = (1..7).map { i -> track("new$i", "Fresh Artist $i") }
+
+        val updated = OurWaveBatchController.mergeReplenishedWaveTail(
+            queue = queue,
+            currentIndex = 3,
+            pastTrackIds = setOf("old0", "old1"),
+            freshBatch = fresh,
+            preserveImmediateNext = true,
+        )
+
+        assertTrue(updated)
+        val aheadIds = queue.drop(4).map { it.id }
+        assertEquals(7, aheadIds.size, "Queue ahead should stay bounded to one window size")
+        assertEquals("old4_next", aheadIds.first(), "Immediate next track stays intact for smooth transition")
+        assertFalse("old5_stale" in aheadIds)
+        assertFalse("old6_stale" in aheadIds)
+        assertEquals(listOf("old4_next", "new1", "new2", "new3", "new4", "new5", "new6"), aheadIds)
+
+        val skipFresh = (1..7).map { i -> track("skip_new$i", "After Skip $i") }
+        val updatedAfterSkip = OurWaveBatchController.mergeReplenishedWaveTail(
+            queue = queue,
+            currentIndex = 3,
+            pastTrackIds = setOf("old0", "old1", "skip_new1"),
+            freshBatch = skipFresh,
+            preserveImmediateNext = false,
+        )
+        assertTrue(updatedAfterSkip)
+        val afterSkipAheadIds = queue.drop(4).map { it.id }
+        assertFalse("old4_next" in afterSkipAheadIds, "Immediate next should also be replaced after skips")
+        assertFalse("skip_new1" in afterSkipAheadIds, "Already played past tracks must not re-enter tail")
+        assertEquals(listOf("skip_new2", "skip_new3", "skip_new4", "skip_new5", "skip_new6", "skip_new7"), afterSkipAheadIds)
+    }
 }

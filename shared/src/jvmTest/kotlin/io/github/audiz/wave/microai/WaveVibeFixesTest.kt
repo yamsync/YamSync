@@ -2063,4 +2063,34 @@ class WaveVibeFixesTest {
         assertEquals(0f, resExploreSkip.updatedReplica.deltaWeights[MicroAiWeightSpec.IDX_FAMILY_MATCH])
         assertEquals(0f, resExploreSkip.updatedReplica.deltaWeights[MicroAiWeightSpec.IDX_ERA_PROXIMITY])
     }
+
+    @Test
+    fun `manual wave track focus locks from exploring and pivots across incompatible scenes without cooling prior artist`() {
+        val mood = OurWaveSessionMood()
+        val enigma = makeTrack("e1", "Enigma", "Sadeness", genre = "new age")
+        val leps = makeTrack("l1", "Григорий Лепс", "Рюмка водки на столе", genre = "russian pop")
+        val gregorian = makeTrack("g1", "Gregorian", "Moment of Peace", genre = "new age")
+
+        // From EXPLORING: manual pick locks immediately and triggers tail rebuild.
+        val fromExploring = mood.onManualTrackFocus(enigma, familyId = 7)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertTrue(fromExploring.shouldRebuildTail)
+        assertTrue(mood.moodConfidence >= 0.75f)
+        assertEquals(listOf("e1"), mood.snapshot().positiveAnchors.map { it.id })
+
+        // Compatible manual pick keeps scene context and adds the new anchor.
+        val sameScene = mood.onManualTrackFocus(gregorian, familyId = 7)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertTrue(sameScene.shouldRebuildTail)
+        assertTrue("g1" in mood.snapshot().positiveAnchors.map { it.id })
+
+        // Cross-scene manual pick (e.g. clicking Grigory Leps from Enigma) pivots cleanly without cooling Enigma.
+        val crossScene = mood.onManualTrackFocus(leps, familyId = 14)
+        assertEquals(WaveMoodPhase.LOCKED, mood.phase)
+        assertTrue(crossScene.shouldRebuildTail)
+        val snap = mood.snapshot()
+        assertEquals(listOf("l1"), snap.positiveAnchors.map { it.id })
+        assertFalse("enigma" in snap.cooledArtists, "Manual pivot should not cool the previous artist")
+        assertFalse("gregorian" in snap.cooledArtists)
+    }
 }

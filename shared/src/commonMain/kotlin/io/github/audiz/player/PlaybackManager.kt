@@ -85,6 +85,7 @@ class PlaybackManager(
     private var lastFlushedOutcome: PlaybackOutcomeDetails? = null
     private var savedAtListenedThresholdTrackId: String? = null
     private var wavePreLockNotifiedTrackId: String? = null
+    private var waveManualFocusNotifiedTrackId: String? = null
 
     fun setAppForeground(inForeground: Boolean) {
         appInForeground = inForeground
@@ -225,7 +226,11 @@ class PlaybackManager(
                 return
             }
             if (waveIndex >= 0) {
-                bridge.playWaveTrack(waveIndex, source, crossfadeMs)
+                if (source == TrackPlaySource.PLAY) {
+                    bridge.playWaveTrackManually(waveIndex, source, crossfadeMs)
+                } else {
+                    bridge.playWaveTrack(waveIndex, source, crossfadeMs)
+                }
                 return
             }
         }
@@ -554,6 +559,7 @@ class PlaybackManager(
                         confirmedReplayCount = 0
                         savedAtListenedThresholdTrackId = null
                         wavePreLockNotifiedTrackId = null
+                        waveManualFocusNotifiedTrackId = null
                         confirmedPlayStartedAtMs = now
                         lastListenTickMs = now
                         confirmedPlayDurationMs = durationMs
@@ -1679,6 +1685,15 @@ class PlaybackManager(
                         if (totalDur > confirmedPlayDurationMs) confirmedPlayDurationMs = totalDur
                         val activeId = trackId
                         if (activeId != null &&
+                            waveManualFocusNotifiedTrackId != activeId &&
+                            waveBridge?.isWaveMode == true &&
+                            !isPlayingUpNextTrack &&
+                            confirmedListenedMs >= MANUAL_WAVE_FOCUS_MS
+                        ) {
+                            waveManualFocusNotifiedTrackId = activeId
+                            waveBridge?.onWaveTrackManualFocusMilestone(activeId, confirmedListenedMs, confirmedPlayDurationMs)
+                        }
+                        if (activeId != null &&
                             wavePreLockNotifiedTrackId != activeId &&
                             waveBridge?.isWaveMode == true &&
                             !isPlayingUpNextTrack &&
@@ -2219,6 +2234,7 @@ class PlaybackManager(
 }
 
 internal const val NETWORK_ERROR_MESSAGE = "Нет соединения с интернетом — не удалось загрузить трек"
+private const val MANUAL_WAVE_FOCUS_MS = 10_000L
 internal const val YOUTUBE_BOT_CHECK_ERROR_MESSAGE =
     "YouTube запросил проверку «вы не бот» — смените сервер прокси/VPN или настройте PO Token"
 

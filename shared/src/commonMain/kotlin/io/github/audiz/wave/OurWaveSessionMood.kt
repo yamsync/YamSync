@@ -273,6 +273,71 @@ internal class OurWaveSessionMood {
         )
     }
 
+    // Confirmed manual pick from the visible wave list: refocuses immediately on the chosen artist/scene
+    // without cooling the previous vibe when switching across incompatible families.
+    fun onManualTrackFocus(
+        track: FullTrackInfo,
+        familyId: Int = 0,
+        isRelatedAnchor: ((FullTrackInfo) -> Boolean)? = null,
+    ): SessionMoodAction = synchronized(lock) {
+        _generation++
+        _positiveMoodGeneration++
+        val primaryArtist = normalizedPrimaryArtist(track)
+        val normId = normalizeCanonicalTrackId(track.id)
+        if (normId.isNotEmpty()) {
+            unconfirmedStartAnchorIds.remove(normId)
+            skippedStartAnchorIds.remove(normId)
+        }
+        val prevPhase = currentPhaseLocked()
+        val hasRelatedExisting = weightedAnchors.values.any { anc ->
+            val ancArtist = normalizedPrimaryArtist(anc.track)
+            (primaryArtist.isNotEmpty() && ancArtist == primaryArtist) ||
+                isRelatedAnchor?.invoke(anc.track) == true ||
+                (familyId > 0 && anc.familyId > 0 && areCompatibleSessionFamilies(familyId, anc.familyId))
+        }
+        val switchingAcrossScenes = prevPhase != WaveMoodPhase.EXPLORING &&
+            weightedAnchors.isNotEmpty() &&
+            !hasRelatedExisting
+        val sceneId = if (switchingAcrossScenes) {
+            clearActiveVibeStateLocked(clearStartAnchorTracking = true)
+            nextSceneId++
+        } else {
+            val resolved = resolveSceneIdLocked(
+                primaryArtist = primaryArtist,
+                familyId = familyId,
+                isRelatedAnchor = isRelatedAnchor,
+            )
+            decayAll(anchorFactor = STEP_DECAY, positiveGenreFactor = GENRE_STEP_DECAY)
+            resolved
+        }
+        activeSceneId = sceneId
+        _shiftRatio = 0f
+        resetSkipCountersLocked(resetTotalStreak = true)
+        _moodConfidence = maxOf(_moodConfidence, MANUAL_FOCUS_CONFIDENCE)
+        if (familyId > 0) cooledFamilyWeights.remove(familyId)
+        if (primaryArtist.isNotEmpty()) {
+            cooledArtistWeights.remove(primaryArtist)
+            activeAnchorSkipCounts.remove(primaryArtist)
+            sessionArtistScores[primaryArtist] = (sessionArtistScores[primaryArtist] ?: 0f) + 1.2f
+        }
+        recordWeightedTrack(
+            track = track,
+            targetWeight = 1.15f,
+            genreDelta = 1.0f,
+            yearWeight = 1.0f,
+            familyId = familyId,
+            sceneId = sceneId,
+        )
+        SessionMoodAction(
+            shouldRebuildTail = true,
+            reason = if (switchingAcrossScenes) {
+                "ручная перефокусировка («${track.title}»)"
+            } else {
+                "ручной выбор («${track.title}»)"
+            },
+        )
+    }
+
     fun onTrackOutcome(
         track: FullTrackInfo,
         listenedMs: Long,
@@ -1079,6 +1144,7 @@ internal class OurWaveSessionMood {
 
     private companion object {
         const val LOCK_CONFIDENCE_THRESHOLD = 0.35f
+        const val MANUAL_FOCUS_CONFIDENCE = 0.78f
         const val FAST_SKIP_THRESHOLD_MS = 15_000L
         const val FAST_SKIP_WEIGHT = 1.0f
         const val SLOW_SKIP_WEIGHT = 0.5f
