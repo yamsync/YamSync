@@ -537,7 +537,14 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             playlistManager.loadUserPlaylists()
             refreshLatestHistoryCover()
             waveManager.loadWaveCatalog(forceRefresh = true)
-            loadInitialWave(autoPlay = false)
+            val savedWave = waveManager.currentWaveSeeds.takeIf { it.isNotEmpty() }
+                ?.let { waveManager.currentWaveTitle to it }
+                ?: waveManager.loadSavedWaveStyle()?.takeIf { it.seeds.isNotEmpty() }?.let { it.title to it.seeds }
+            if (savedWave != null) {
+                waveManager.startThematicWave(savedWave.first, savedWave.second, autoPlay = false)
+            } else {
+                loadInitialWave(autoPlay = false)
+            }
             refreshPlusSubscription()
         },
         onStoragePathUpdated = { _ ->
@@ -1152,6 +1159,15 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             loadUserPlaylists()
             loadWaveCatalog()
         }
+        // Pre-populate saved wave header synchronously so early media-button PLAY (e.g. car head unit auto-resume)
+        // never hits an empty header and resets the user's genre before async startup restore completes.
+        val (initialWaveTitle, initialWaveSeeds) = resolveRestoredWaveHeader(
+            session = playbackSessionManager.currentSession,
+            savedWaveStyle = waveManager.loadSavedWaveStyle(),
+        )
+        if (initialWaveSeeds.isNotEmpty()) {
+            waveManager.restoreWaveHeader(initialWaveTitle, initialWaveSeeds)
+        }
         viewModelScope.launch {
             playbackManager.restoreUpNextQueue()
             waveLoopProtectionStore.awaitLoaded()
@@ -1160,8 +1176,29 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
+    private fun resolveRestoredWaveHeader(
+        session: LastPlaybackSession?,
+        savedWaveStyle: ThematicWavePreset?,
+    ): Pair<String?, List<String>> = when {
+        session?.type == LastPlaybackType.WAVE && session.waveSeeds.isNotEmpty() ->
+            session.waveTitle to session.waveSeeds
+        savedWaveStyle != null && savedWaveStyle.seeds.isNotEmpty() ->
+            savedWaveStyle.title to savedWaveStyle.seeds
+        else -> null to emptyList()
+    }
+
     private fun restoreLastPlaybackSession() {
         try {
+            val alreadyActive = playbackManager.isPlaying ||
+                playbackManager.isPaused ||
+                playbackManager.isPlayLoading ||
+                playbackManager.isNextLoading ||
+                playbackManager.isPrevLoading ||
+                waveManager.isWaveLoading ||
+                waveManager.waveTracks.isNotEmpty() ||
+                loadedTracks.isNotEmpty()
+            if (alreadyActive) return
+
             val session = playbackSessionManager.loadSession()
             val wasTracksListVisible = loadAppConfig(AppConfigKeys.TRACKS_LIST_VISIBLE) == "true"
             val savedWaveStyle = waveManager.loadSavedWaveStyle()
@@ -1169,8 +1206,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             if (session == null || session.type == LastPlaybackType.WAVE) {
                 isTracksListVisible = false
                 if (currentAccessToken.isNotBlank() || !session?.lastTrackId.isNullOrBlank()) {
-                    val seeds = session?.waveSeeds?.takeIf { it.isNotEmpty() } ?: savedWaveStyle?.seeds ?: emptyList()
-                    val title = session?.waveTitle ?: savedWaveStyle?.title
+                    val (title, seeds) = resolveRestoredWaveHeader(session, savedWaveStyle)
                     waveManager.restoreSession(
                         (session ?: LastPlaybackSession(type = LastPlaybackType.WAVE)).copy(
                             waveTitle = title,
@@ -1181,9 +1217,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 return
             }
 
-            // Фоном подгружаем сохранённый стиль Волны без автоплея, чтобы чип и карточка на главной показывали его.
-            if (currentAccessToken.isNotBlank() && savedWaveStyle != null && savedWaveStyle.seeds.isNotEmpty()) {
-                startThematicWave(savedWaveStyle.title, savedWaveStyle.seeds, autoPlay = false)
+            if (savedWaveStyle != null && savedWaveStyle.seeds.isNotEmpty()) {
+                waveManager.restoreWaveHeader(savedWaveStyle.title, savedWaveStyle.seeds)
             }
 
             restorePlaylistSession(session, wasTracksListVisible)
@@ -1196,10 +1231,15 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     fun resumeLastSession(session: LastPlaybackSession) {
         if (session.type == LastPlaybackType.WAVE) {
+            val savedStyle = waveManager.loadSavedWaveStyle()
             if (waveManager.waveTracks.isNotEmpty()) {
                 playWaveTrack(waveManager.waveCurrentIndex)
             } else if (session.waveSeeds.isNotEmpty()) {
                 startThematicWave(session.waveTitle, session.waveSeeds, autoPlay = true)
+            } else if (waveManager.currentWaveSeeds.isNotEmpty()) {
+                startThematicWave(waveManager.currentWaveTitle, waveManager.currentWaveSeeds, autoPlay = true)
+            } else if (savedStyle != null && savedStyle.seeds.isNotEmpty()) {
+                startThematicWave(savedStyle.title, savedStyle.seeds, autoPlay = true)
             } else {
                 loadInitialWave(autoPlay = true)
             }
@@ -1216,7 +1256,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         }
     }
 
-    fun fetchYnisonSession() = waveManager.loadInitialWave(autoPlay = false)
+    fun fetchYnisonSession() = waveManager.refreshYnisonSession()
 
     fun loadInitialWave(autoPlay: Boolean = false, source: TrackPlaySource = TrackPlaySource.PLAY) {
         aiFilterCoordinator.syncLikedArtists()

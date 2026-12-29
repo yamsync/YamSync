@@ -43,7 +43,6 @@ internal interface WaveSessionHost {
     fun onError(message: String)
     fun onTrackLiked(trackId: String)
     fun onStationArtistsLoaded(artists: List<String>)
-    fun onFallbackToPersonalWave(autoPlay: Boolean, source: TrackPlaySource, restoredTrack: FullTrackInfo?)
     fun onRestartCurrentWave(autoPlay: Boolean, source: TrackPlaySource)
     fun getTrackStartTimestamp(trackId: String): String?
     fun getTrackPlayId(trackId: String): String?

@@ -202,10 +202,6 @@ class WaveManager(
             this@WaveManager.onStationArtistsLoaded?.invoke(artists)
         }
 
-        override fun onFallbackToPersonalWave(autoPlay: Boolean, source: TrackPlaySource, restoredTrack: FullTrackInfo?) {
-            initializeWave(autoPlay = autoPlay, source = source, restoredTrack = restoredTrack)
-        }
-
         override fun onRestartCurrentWave(autoPlay: Boolean, source: TrackPlaySource) {
             if (currentWaveSeeds.isNotEmpty()) {
                 startThematicWave(currentWaveTitle, currentWaveSeeds, autoPlay = autoPlay, source = source)
@@ -354,16 +350,26 @@ class WaveManager(
 
     fun loadSavedWaveStyle(): ThematicWavePreset? = presetHistoryStore.loadSavedWaveStyle()
 
+    fun restoreWaveHeader(title: String?, seeds: List<String>) {
+        if (seeds.isEmpty()) return
+        currentWaveTitle = title?.takeIf { it.isNotBlank() }
+        currentWaveSeeds = seeds
+        effectiveWaveSource = null
+    }
+
     fun restoreWaveStyleFromConfig(): ThematicWavePreset? {
         val saved = loadSavedWaveStyle()
         if (saved != null && saved.seeds.isNotEmpty()) {
-            currentWaveTitle = saved.title
-            currentWaveSeeds = saved.seeds
-            effectiveWaveSource = null
+            restoreWaveHeader(saved.title, saved.seeds)
             isWaveMode = true
             return saved
         }
         return null
+    }
+
+    fun refreshYnisonSession() {
+        if (getAccessToken().isBlank()) return
+        rotorController.refreshYnisonSession()
     }
 
     init {
@@ -528,7 +534,7 @@ class WaveManager(
         if (session.waveSeeds.isNotEmpty()) {
             startThematicWave(session.waveTitle, session.waveSeeds, autoPlay = false, restoredTrack = track)
         } else {
-            initializeWave(autoPlay = false, source = TrackPlaySource.PLAY, restoredTrack = track)
+            initializeWave(autoPlay = false, source = TrackPlaySource.PLAY, restoredTrack = track, clearSavedStyle = false)
         }
         return if (track != null && track.durationMs <= 0L) scope.launch {
             try {
@@ -573,11 +579,18 @@ class WaveManager(
         initializeWave(autoPlay, source)
     }
 
-    private fun initializeWave(autoPlay: Boolean, source: TrackPlaySource, restoredTrack: FullTrackInfo? = null) {
+    private fun initializeWave(
+        autoPlay: Boolean,
+        source: TrackPlaySource,
+        restoredTrack: FullTrackInfo? = null,
+        clearSavedStyle: Boolean = true,
+    ) {
         currentWaveTitle = null
         currentWaveSeeds = emptyList()
         effectiveWaveSource = null
-        presetHistoryStore.clearSavedWaveStyle()
+        if (clearSavedStyle) {
+            presetHistoryStore.clearSavedWaveStyle()
+        }
         if (getAccessToken().isBlank()) {
             if (ourWaveEngine != null) {
                 ourWaveBatchController.startBatch(
@@ -1016,8 +1029,15 @@ class WaveManager(
                     playWaveTrack(waveCurrentIndex, source)
                 } else {
                     val index = recommendedIndex(waveCurrentIndex)
-                    if (index != null) playWaveTrack(index, source)
-                    else loadNextWaveBatchAfterNaturalCompletion(current)
+                    if (index != null) {
+                        playWaveTrack(index, source)
+                    } else if (isWaveMode) {
+                        loadNextWaveBatchAfterNaturalCompletion(current)
+                    } else if (currentWaveSeeds.isNotEmpty()) {
+                        startThematicWave(currentWaveTitle, currentWaveSeeds, autoPlay = true, source = source)
+                    } else {
+                        loadInitialWave(autoPlay = true, source = source)
+                    }
                 }
             }
         } else if (currentWaveSeeds.isNotEmpty()) {
@@ -1060,12 +1080,14 @@ class WaveManager(
             if (oldTrack != null) recordPastTrack(oldTrack)
             waveFutureTracks.clear()
             playWaveTrackInternal(nextIndex, source, crossfadeMs, triggerReplenish = false)
-            rotorController.refreshTailAfterSkip(oldTrack, waveTracks[waveCurrentIndex])
+            if (getAccessToken().isNotBlank()) {
+                rotorController.refreshTailAfterSkip(oldTrack, waveTracks[waveCurrentIndex])
+            }
             return
         }
 
         val current = currentWaveTrack
-        if (rotorController.waveRadioSessionId != null || rotorController.ynisonWaveSessionId != null) {
+        if (rotorController.hasActiveSession) {
             if (current != null) recordPastTrack(current)
             waveFutureTracks.clear()
         }
@@ -1200,14 +1222,17 @@ class WaveManager(
     private fun replenishWaveAhead(finishedTrack: FullTrackInfo?, currentPlayingTrack: FullTrackInfo) {
         if (isOurWaveActive) {
             ourWaveBatchController.replenishAhead(finishedTrack, currentPlayingTrack)
-        } else {
+        } else if (getAccessToken().isNotBlank()) {
             rotorController.replenishAhead(finishedTrack, currentPlayingTrack)
         }
     }
 
     fun loadNextWaveBatchAfterNaturalCompletion(lastFinishedTrack: FullTrackInfo? = null, crossfadeMs: Long = 0L) {
         if (!isWaveMode) return
-        if (isWaveLoading && replenishmentJob?.isActive == true) return
+        if (isWaveLoading && replenishmentJob?.isActive == true) {
+            queuePendingAdvance(TrackPlaySource.PLAY, crossfadeMs)
+            return
+        }
         if (isOurWaveActive) {
             ourWaveBatchController.loadNextBatch(lastFinishedTrack, crossfadeMs = crossfadeMs, source = TrackPlaySource.PLAY)
         } else {
