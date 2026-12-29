@@ -444,11 +444,11 @@ class WaveHelpersTest {
             FakeItem("t3", "magna canta", score = 1.4f, localScore = 0.6f),
             FakeItem("t4", "enigma", score = 2.1f, localScore = 2.5f, protected = true),
             FakeItem("t5", "era", score = 0.9f, localScore = 0.2f),
-            FakeItem("t6", "ruth ann", score = 0.5f, localScore = -0.4f),
+            FakeItem("t6", "ruth ann", score = 0.5f, localScore = -1.15f),
             FakeItem("bad_dis", "stive morgan", score = 1.8f, localScore = -2.4f, hardRejected = true),
             FakeItem("bad_rep", "enya", score = 1.6f, localScore = -4.2f, hardRejected = true),
-            FakeItem("tail_low_mid", "indian calling", score = 0.1f, localScore = -0.6f),
-            FakeItem("tail_low_1", "madonna", score = -0.5f, localScore = -1.4f),
+            FakeItem("tail_low_mid", "indian calling", score = 0.1f, localScore = -1.25f),
+            FakeItem("tail_low_1", "madonna", score = -0.5f, localScore = -1.6f),
             FakeItem("tail_low_2", "oxygene", score = -0.9f, localScore = -1.9f),
         )
 
@@ -467,7 +467,7 @@ class WaveHelpersTest {
         val ids = selected.map { it.id }
         assertFalse("bad_dis" in ids, "Hard-disliked candidate must be removed")
         assertFalse("bad_rep" in ids, "Hard-repulsed candidate must be removed")
-        assertFalse("tail_low_mid" in ids, "Sub--0.45 tail track must be trimmed in LOCKED mode")
+        assertFalse("tail_low_mid" in ids, "Below-cutoff tail track must be trimmed in LOCKED mode")
         assertFalse("tail_low_1" in ids, "Low-confidence tail track must be trimmed in LOCKED mode")
         assertFalse("tail_low_2" in ids, "Low-confidence tail track must be trimmed in LOCKED mode")
         assertEquals(6, selected.size)

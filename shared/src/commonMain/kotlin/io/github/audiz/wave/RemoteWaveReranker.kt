@@ -228,7 +228,7 @@ internal class RemoteWaveReranker(
         internal const val REMOTE_RANK_WEIGHT = 0.65f
         internal const val LOCAL_SCORE_WEIGHT = 0.55f
         internal const val HARD_REJECT_SIGNAL_THRESHOLD = 0.85f
-        internal const val LOCKED_TAIL_MIN_SCORE = -0.45f
+        internal const val LOCKED_TAIL_MIN_SCORE = -1.20f
         internal const val MIN_LOCKED_REMOTE_BATCH = 5
         internal const val EXPLORING_DIVERSE_FAMILY_TOP_SLOTS = 6
         internal const val EXPLORING_CORE_TASTE_WEIGHT = 2.0f

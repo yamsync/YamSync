@@ -106,8 +106,8 @@ internal object MicroAiWeightSpec {
     const val FEATURE_COUNT: Int = 16
     const val MAX_DELTA_WEIGHT: Float = 1.50f
     const val MAX_BIAS: Float = 2.50f
-    // Centers base log-odds near empirical listen rates so online updates do not over-penalize positive features on skips.
-    const val PRIOR_BIAS: Float = -1.80f
+    // Centers base log-odds near empirical listen rates while preserving script separation on non-Latin candidates.
+    const val PRIOR_BIAS: Float = -3.26f
 
     const val IDX_COS_ACTIVE = 0
     const val IDX_BEST_CLUSTER_SIM = 1
@@ -145,33 +145,33 @@ internal object MicroAiWeightSpec {
         featureValue: Float = 0f,
     ): Float = when (index) {
         IDX_COS_ACTIVE -> when {
-            mode == OurWaveMode.TRACK -> 3.10f
+            mode == OurWaveMode.TRACK -> 2.58f
             phase == WaveMoodPhase.EXPLORING -> 0f
-            else -> 2.60f
+            else -> 2.08f
         }
         IDX_BEST_CLUSTER_SIM -> when {
-            mode == OurWaveMode.TRACK || phase == WaveMoodPhase.LOCKED -> 0.25f
-            phase == WaveMoodPhase.SHIFTING -> 0.65f
-            else -> 1.15f
+            mode == OurWaveMode.TRACK || phase == WaveMoodPhase.LOCKED -> 0.35f
+            phase == WaveMoodPhase.SHIFTING -> 0.75f
+            else -> 1.25f
         }
-        IDX_REPULSION_TWIN -> -3.40f
-        IDX_REPULSION_SUBGENRE -> -2.30f
-        IDX_DISLIKE_SIM -> -2.80f
-        IDX_DIRECT_GRAPH_POS -> 1.40f
-        IDX_ANCHOR_ORIGIN -> if (phase != WaveMoodPhase.EXPLORING && mode != OurWaveMode.OFFLINE && mode != OurWaveMode.LIBRARY) 0.65f else 0f
-        IDX_FAMILY_MATCH -> if (mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY) 1.10f else 0.75f
-        IDX_ERA_PROXIMITY -> 0.55f
+        IDX_REPULSION_TWIN -> -3.35f
+        IDX_REPULSION_SUBGENRE -> -2.26f
+        IDX_DISLIKE_SIM -> -2.84f
+        IDX_DIRECT_GRAPH_POS -> 1.34f
+        IDX_ANCHOR_ORIGIN -> if (phase != WaveMoodPhase.EXPLORING && mode != OurWaveMode.OFFLINE && mode != OurWaveMode.LIBRARY) 0.64f else 0f
+        IDX_FAMILY_MATCH -> if (mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY) 0.90f else 0.54f
+        IDX_ERA_PROXIMITY -> 0.35f
         IDX_SCRIPT_COMFORT -> 0.85f
-        IDX_ARTIST_AFFINITY -> if (mode == OurWaveMode.DISCOVER && featureValue > 0f) -0.85f else 1.25f
-        IDX_TRACK_FRESHNESS -> 1.80f
-        IDX_SESSION_COOLDOWN -> -2.20f
+        IDX_ARTIST_AFFINITY -> if (mode == OurWaveMode.DISCOVER && featureValue > 0f) -0.85f else 0.95f
+        IDX_TRACK_FRESHNESS -> 1.47f
+        IDX_SESSION_COOLDOWN -> -1.61f
         IDX_IS_FAMILIAR_LIKE -> when (mode) {
             OurWaveMode.DISCOVER -> -4.50f
             OurWaveMode.OFFLINE, OurWaveMode.LIBRARY -> 1.20f
-            else -> 0.45f
+            else -> 0.99f
         }
         IDX_AI_LEVEL_NORM -> -0.85f
-        IDX_TIME_OF_DAY_AFFINITY -> 0.30f
+        IDX_TIME_OF_DAY_AFFINITY -> 0.07f
         else -> 0f
     }
 
