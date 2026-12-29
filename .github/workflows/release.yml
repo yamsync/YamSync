@@ -12,6 +12,7 @@ permissions:
 env:
   LIB_ACCESS_KEY: ${{ secrets.LIB_ACCESS_KEY }}
   APP_VERSION: ${{ github.ref_name }}
+  YAMSYNC_TELEMETRY_URL: ${{ secrets.YAMSYNC_TELEMETRY_URL }}
 
 jobs:
   # ========================================================
