@@ -619,4 +619,52 @@ class WaveHelpersTest {
         assertFalse("skip_new1" in afterSkipAheadIds, "Already played past tracks must not re-enter tail")
         assertEquals(listOf("skip_new2", "skip_new3", "skip_new4", "skip_new5", "skip_new6", "skip_new7"), afterSkipAheadIds)
     }
+
+    @Test
+    fun remoteLockedRerankCapsSingleArtistDominanceAndAvoidsJustSkippedArtistAtSlotZero() {
+        data class FakeItem(
+            val id: String,
+            val artist: String,
+            val score: Float,
+            val localScore: Float,
+            val isProtected: Boolean = false,
+        )
+
+        val items = listOf(
+            FakeItem("sg1", "secret garden", score = 2.6f, localScore = 2.4f, isProtected = true),
+            FakeItem("sg2", "secret garden", score = 2.5f, localScore = 2.3f, isProtected = true),
+            FakeItem("sg3", "secret garden", score = 2.4f, localScore = 2.2f, isProtected = true),
+            FakeItem("sg4", "secret garden", score = 2.3f, localScore = 2.1f, isProtected = true),
+            FakeItem("sg5", "secret garden", score = 2.2f, localScore = 2.0f, isProtected = true),
+            FakeItem("sg6", "secret garden", score = 2.1f, localScore = 1.9f, isProtected = true),
+            FakeItem("g1", "gregorian", score = 1.9f, localScore = 1.6f, isProtected = true),
+            FakeItem("e1", "enigma", score = 1.8f, localScore = 1.5f),
+            FakeItem("en1", "enya", score = 1.5f, localScore = 1.1f),
+            FakeItem("v1", "vangelis", score = 1.2f, localScore = 0.8f),
+        )
+
+        val selected = OurWaveRemoteBatchBuilder.selectRerankedRemoteItems(
+            scored = items,
+            phase = WaveMoodPhase.LOCKED,
+            mode = OurWaveMode.PERSONAL,
+            batchSize = 7,
+            scoreOf = { it.score },
+            localScoreOf = { it.localScore },
+            isHardRejected = { false },
+            isProtected = { it.isProtected },
+            primaryArtistKey = { it.artist },
+            avoidFirstArtistKeys = setOf("secret garden"),
+        )
+
+        assertEquals(7, selected.size)
+        assertTrue(selected.first().artist != "secret garden", "Slot #0 must not repeat the just-skipped/current artist")
+        val sgCount = selected.count { it.artist == "secret garden" }
+        assertTrue(sgCount <= 3, "Single anchor artist must be capped at <=3 in a 7-track batch, got $sgCount")
+        for (i in 1 until selected.size) {
+            assertTrue(
+                selected[i].artist != selected[i - 1].artist,
+                "Back-to-back same artist at #${i - 1}/#$i: ${selected.map { it.artist }}",
+            )
+        }
+    }
 }

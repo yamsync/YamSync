@@ -139,7 +139,13 @@ internal class OurWaveRemoteBatchBuilder(
         val recentArtists = recentPastTracks
             .takeLast(6)
             .mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
+            .asReversed()
             .distinct()
+            .asReversed()
+        val avoidFirstArtistKeys = recentPastTracks
+            .takeLast(2)
+            .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart)?.takeIf { k -> k.isNotEmpty() } }
+            .toHashSet()
         val batchId = nextBatchId(now)
         val aiFilterMode = getAiFilterMode()
         val allowedAiIds = getAllowedAiArtistIds().take(100)
@@ -204,6 +210,7 @@ internal class OurWaveRemoteBatchBuilder(
             statsView = statsView,
             sessionMood = sessionMood,
             recentArtists = recentArtists,
+            avoidFirstArtistKeys = avoidFirstArtistKeys,
             batchSize = batchSize,
             now = now,
             vectorMap = vectorMap,
@@ -484,6 +491,7 @@ internal class OurWaveRemoteBatchBuilder(
         statsView: TrackPlayStatsView,
         sessionMood: OurWaveSessionSnapshot,
         recentArtists: List<String>,
+        avoidFirstArtistKeys: Set<String>,
         batchSize: Int,
         now: Long,
         vectorMap: ArtistVectorMap?,
@@ -632,6 +640,7 @@ internal class OurWaveRemoteBatchBuilder(
                 normalizeTrackTastePart(item.track.artists.firstOrNull()?.name.orEmpty())
             },
             familyIdOf = { it.familyId },
+            avoidFirstArtistKeys = avoidFirstArtistKeys,
         )
         val orderedTracks = spaced.map { it.track }
         val traceItems = spaced.map { item ->
@@ -695,8 +704,8 @@ internal class OurWaveRemoteBatchBuilder(
     private fun round4(value: Float): Float = round(value * 10_000f) / 10_000f
 
     companion object {
-        private const val REMOTE_ENRICH_HEADROOM = 8
-        private const val MIN_REMOTE_REQUEST_LIMIT = 15
+        private const val REMOTE_ENRICH_HEADROOM = 10
+        private const val MIN_REMOTE_REQUEST_LIMIT = 19
         internal const val REMOTE_RANK_WEIGHT = 0.65f
         internal const val LOCAL_SCORE_WEIGHT = 0.55f
         internal const val HARD_REJECT_SIGNAL_THRESHOLD = 0.85f
@@ -879,16 +888,24 @@ internal class OurWaveRemoteBatchBuilder(
             isProtected: (T) -> Boolean,
             primaryArtistKey: (T) -> String,
             familyIdOf: (T) -> Int = { 0 },
+            avoidFirstArtistKeys: Set<String> = emptySet(),
         ): List<T> {
             if (scored.isEmpty() || batchSize <= 0) return emptyList()
             val withoutRejected = scored.filterNot(isHardRejected).ifEmpty { scored }
             val sorted = withoutRejected.sortedByDescending(scoreOf)
             val trimmed = if (phase == WaveMoodPhase.LOCKED && mode != OurWaveMode.DISCOVER) {
                 val minKeep = minOf(MIN_LOCKED_REMOTE_BATCH, batchSize, sorted.size)
-                val eligible = sorted.filter { item ->
+                val maxPerArtist = lockedPerArtistCap(batchSize)
+                val eligibleRaw = sorted.filter { item ->
                     isProtected(item) || localScoreOf(item) >= LOCKED_TAIL_MIN_SCORE
                 }
-                if (eligible.size >= minKeep) eligible else sorted.take(minKeep)
+                val cappedEligible = applyPerArtistCap(eligibleRaw, maxPerArtist, primaryArtistKey)
+                if (cappedEligible.size >= minKeep) {
+                    cappedEligible
+                } else {
+                    val cappedFallback = applyPerArtistCap(sorted, maxPerArtist, primaryArtistKey)
+                    if (cappedFallback.size >= minKeep) cappedFallback.take(minKeep) else sorted.take(minKeep)
+                }
             } else {
                 sorted
             }
@@ -904,7 +921,34 @@ internal class OurWaveRemoteBatchBuilder(
                 items = trimmed,
                 limit = batchSize,
                 primaryArtistKey = primaryArtistKey,
+                avoidFirstArtistKeys = avoidFirstArtistKeys,
             )
+        }
+
+        internal fun lockedPerArtistCap(batchSize: Int): Int =
+            maxOf(2, (batchSize * 3) / 7)
+
+        private fun <T> applyPerArtistCap(
+            items: List<T>,
+            maxPerArtist: Int,
+            primaryArtistKey: (T) -> String,
+        ): List<T> {
+            if (maxPerArtist <= 0 || items.size <= maxPerArtist) return items
+            val counts = HashMap<String, Int>(items.size)
+            val out = ArrayList<T>(items.size)
+            for (item in items) {
+                val key = primaryArtistKey(item)
+                if (key.isEmpty()) {
+                    out.add(item)
+                    continue
+                }
+                val used = counts[key] ?: 0
+                if (used < maxPerArtist) {
+                    counts[key] = used + 1
+                    out.add(item)
+                }
+            }
+            return out
         }
 
         private fun <T> diversifyExploringFront(
@@ -1039,14 +1083,23 @@ internal class OurWaveRemoteBatchBuilder(
             items: List<T>,
             limit: Int,
             primaryArtistKey: (T) -> String,
+            avoidFirstArtistKeys: Set<String> = emptySet(),
         ): List<T> {
-            if (items.size <= 2 || limit <= 1) return items.take(limit)
+            if (items.size <= 1 || limit <= 0) return items.take(limit.coerceAtLeast(0))
             val remaining = items.toMutableList()
             val result = ArrayList<T>(minOf(limit, items.size))
             var prevArtist = ""
             while (result.size < limit && remaining.isNotEmpty()) {
                 val pickIdx = if (prevArtist.isEmpty()) {
-                    0
+                    if (avoidFirstArtistKeys.isNotEmpty()) {
+                        val nonRecentIdx = remaining.indexOfFirst { item ->
+                            val k = primaryArtistKey(item)
+                            k.isEmpty() || k !in avoidFirstArtistKeys
+                        }
+                        if (nonRecentIdx >= 0) nonRecentIdx else 0
+                    } else {
+                        0
+                    }
                 } else {
                     val altIdx = remaining.indexOfFirst { item ->
                         val k = primaryArtistKey(item)

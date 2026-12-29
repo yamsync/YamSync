@@ -23,6 +23,16 @@ internal class OurWaveBatchController(
         private set
     private var tailRebuildToken: Long = 0L
     private var lastProxyRecoveryAtMs: Long = 0L
+    private var lastQuietLockedRefreshAtMs: Long = 0L
+
+    fun canRunQuietLockedRefresh(nowMs: Long = currentTimeMillis()): Boolean {
+        if (activeTailRebuildPhase == WaveMoodPhase.LOCKED) return false
+        return lastQuietLockedRefreshAtMs == 0L || nowMs - lastQuietLockedRefreshAtMs >= QUIET_LOCKED_REFRESH_COOLDOWN_MS
+    }
+
+    fun markQuietLockedRefresh(nowMs: Long = currentTimeMillis()) {
+        lastQuietLockedRefreshAtMs = nowMs
+    }
 
     fun clearAnchor() {
         anchorTrack = null
@@ -108,6 +118,7 @@ internal class OurWaveBatchController(
         tailRebuildToken++
         activeTailRebuildPhase = null
         lastProxyRecoveryAtMs = 0L
+        lastQuietLockedRefreshAtMs = 0L
         feedbackCoordinator.resetForNewBatchStart(
             seeds = seeds,
             restoredTrack = restoredTrack,
@@ -490,6 +501,7 @@ internal class OurWaveBatchController(
 
     companion object {
         private const val PROXY_RECOVERY_DEBOUNCE_MS = 12_000L
+        private const val QUIET_LOCKED_REFRESH_COOLDOWN_MS = 15_000L
         private const val LOCKED_REPLENISH_REPLACE_SKIP_THRESHOLD = 1
 
         internal fun computeKeepCount(

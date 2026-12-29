@@ -1132,9 +1132,10 @@ class WaveManager(
                 val remainingAhead = waveTracks.size - (waveCurrentIndex + 1)
                 val shouldRefreshLockedTailAfterSkips =
                     feedbackCoordinator.sessionMood.phase == WaveMoodPhase.LOCKED &&
-                        feedbackCoordinator.sessionMood.consecutiveMoodSkips >= LOCKED_TAIL_REFRESH_SKIP_THRESHOLD &&
-                        ourWaveBatchController.activeTailRebuildPhase != WaveMoodPhase.LOCKED
+                        feedbackCoordinator.sessionMood.consecutiveMoodSkips == LOCKED_TAIL_REFRESH_SKIP_THRESHOLD &&
+                        ourWaveBatchController.canRunQuietLockedRefresh()
                 if (shouldRefreshLockedTailAfterSkips) {
+                    ourWaveBatchController.markQuietLockedRefresh()
                     ourWaveBatchController.rebuildTail(
                         triggerTrack = oldTrack,
                         currentPlayingTrack = nextTrack,
