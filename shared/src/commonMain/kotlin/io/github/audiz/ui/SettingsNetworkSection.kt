@@ -80,7 +80,13 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
     )
 
     val draft = buildDraft()
-    val hasChanges = draft.normalized() != saved.normalized() ||
+    val draftNorm = draft.normalized()
+    val savedNorm = saved.normalized()
+    val hasYouTubeChanges = draftNorm.youtubeGatewayUrl != savedNorm.youtubeGatewayUrl ||
+        draftNorm.youtubeGatewayToken != savedNorm.youtubeGatewayToken ||
+        draftNorm.ytDlpEnabled != savedNorm.ytDlpEnabled ||
+        draftNorm.ytDlpPath != savedNorm.ytDlpPath
+    val hasChanges = draftNorm != savedNorm ||
         (enabled && !isPortValid)
 
     ExternalSourceToggleRow(
@@ -157,29 +163,42 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        if (draft.hasYouTubeGateway) {
+        if (draft.hasYouTubeGateway || hasYouTubeChanges) {
             Spacer(Modifier.height(8.dp))
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(
-                    onClick = { actions.onTestYouTubeGateway(draft) },
-                    enabled = !state.isTestingGateway,
-                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                ) {
-                    if (state.isTestingGateway) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                if (hasYouTubeChanges) {
+                    Button(
+                        onClick = { actions.onSaveProxySettings(draft) },
+                        enabled = !enabled || (isHostValid && isPortValid),
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Сохранить", maxLines = 1, softWrap = false)
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (state.isTestingGateway) "Проверка..." else "Проверить шлюз",
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                }
+                if (draft.hasYouTubeGateway) {
+                    OutlinedButton(
+                        onClick = { actions.onTestYouTubeGateway(draft) },
+                        enabled = !state.isTestingGateway,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        if (state.isTestingGateway) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (state.isTestingGateway) "Проверка..." else "Проверить шлюз",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }

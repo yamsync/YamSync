@@ -47,6 +47,8 @@ import io.github.audiz.player.PlayerPresentationCoordinator
 import io.github.audiz.player.PlayerTrackRemovalCoordinator
 import io.github.audiz.player.PlayerUiState
 import io.github.audiz.player.RecentPlaybackHistory
+import io.github.audiz.player.SleepTimerController
+import io.github.audiz.player.SleepTimerState
 import io.github.audiz.player.TrackDetailsCoordinator
 import io.github.audiz.player.TrackLoudnessStore
 import io.github.audiz.player.TrackPlayStatsStore
@@ -482,8 +484,23 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         gatewayTestJob = viewModelScope.launch {
             settingsManager.testYouTubeGateway(settings)
             if (settingsManager.gatewayTestResult is ProxyTestResult.Success) {
+                val draftNorm = settings.normalized()
+                val current = settingsManager.proxySettings.normalized()
+                if (draftNorm.youtubeGatewayUrl != current.youtubeGatewayUrl ||
+                    draftNorm.youtubeGatewayToken != current.youtubeGatewayToken
+                ) {
+                    val updated = current.copy(
+                        youtubeGatewayUrl = draftNorm.youtubeGatewayUrl,
+                        youtubeGatewayToken = draftNorm.youtubeGatewayToken,
+                    )
+                    settingsManager.saveProxySettings(updated, preserveGatewayTestResult = true)
+                    homeFeedCoordinator.clearYouTubePool()
+                }
                 youTubeAvailabilityMonitor.invalidate()
                 waveManager.onNetworkOrProxyChanged()
+                if (settingsManager.isYouTubeEnabled) {
+                    refreshYouTubeNewReleases(force = true)
+                }
             }
         }
     }
@@ -1091,6 +1108,17 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val audioPlayer: AudioPlayer get() = playbackManager.audioPlayer
     val systemMediaControls: SystemMediaControls get() = playbackManager.systemMediaControls
 
+    internal val sleepTimerController = SleepTimerController(
+        scope = viewModelScope,
+        isActivelyPlaying = { playbackManager.isPlaying && !playbackManager.isPaused },
+        onFadeMultiplierChange = playbackManager::setSleepFadeMultiplier,
+        onPausePlayback = playbackManager::pause,
+        onShowMessage = ::showMessage,
+    )
+
+    val sleepTimerState: SleepTimerState get() = sleepTimerController.state
+    val sleepTimerChipLabel: String? get() = sleepTimerController.state.chipLabel
+
     val playerVolume: Float get() = playbackManager.volume
     fun changeVolume(volume: Float) = playbackManager.changeVolume(volume)
 
@@ -1153,6 +1181,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         playbackManager.isTrackLiked = { id ->
             if (id != null) playlistManager.isTrackLiked(id) else false
         }
+        playbackManager.shouldStopAtTrackEnd = sleepTimerController::shouldStopAtTrackEnd
+        playbackManager.onTrackNaturallyCompletedForSleepTimer = sleepTimerController::onTrackNaturallyCompleted
+        playbackManager.onPlaybackProgressTick = sleepTimerController::onPlaybackTick
+        playbackManager.onPlaybackResumedOrStarted = sleepTimerController::onPlaybackResumedOrStarted
         playbackManager.systemMediaControls.setCustomActions(
             onToggleLike = { toggleLikeCurrentTrack() },
             onDislike = { dislikeCurrentTrackAndSkip() },
@@ -1876,7 +1908,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun togglePlayPause() = playbackManager.togglePlayPause()
     fun stopPlayback() = playbackManager.stopPlayback()
     fun seekPlayer(positionMs: Long) = playbackManager.seekTo(positionMs)
-    fun setAppForeground(inForeground: Boolean) = playbackManager.setAppForeground(inForeground)
+    fun setAppForeground(inForeground: Boolean) {
+        playbackManager.setAppForeground(inForeground)
+        if (inForeground) sleepTimerController.onPlaybackTick()
+    }
 
     val upNextState get() = playbackManager.upNextQueue.state
     val upNextContinuationTitle
@@ -1960,6 +1995,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     override fun onCleared() {
         super.onCleared()
+        sleepTimerController.release()
         artistAlbumsCoordinator.dispose()
         waveRuntime.close()
         trackPlayStatsStore.close()

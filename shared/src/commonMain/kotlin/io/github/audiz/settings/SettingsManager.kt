@@ -357,11 +357,16 @@ class SettingsManager(
         repository.updateExternalSources(isYouTubeEnabled, isSoundCloudEnabled)
     }
 
-    fun saveProxySettings(settings: ProxySettings) {
+    fun saveProxySettings(
+        settings: ProxySettings,
+        preserveGatewayTestResult: Boolean = false,
+    ) {
         val normalized = settings.normalized()
         proxySettings = normalized
         proxyTestResult = null
-        gatewayTestResult = null
+        if (!preserveGatewayTestResult) {
+            gatewayTestResult = null
+        }
         saveAppConfig(AppConfigKeys.PROXY_SETTINGS, settingsJson.encodeToString(normalized))
         repository.updateProxy(normalized)
         io.github.audiz.stream.LocalStreamProxy.invalidateAllSessions()

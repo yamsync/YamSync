@@ -168,7 +168,7 @@ internal class PlaybackErrorRecovery {
                 (isSoundCloudTrack && !isSoundCloudEnabled()) ->
                 "Трек доступен только на SoundCloud (отключён в настройках)"
             isYouTubeTrack ->
-                "YouTube недоступен — проверьте прокси или VPN в настройках"
+                "YouTube недоступен — проверьте YouTube Gateway или прокси в настройках"
             else ->
                 "Трек недоступен без подключения к источнику"
         }
