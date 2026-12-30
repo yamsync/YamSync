@@ -262,6 +262,7 @@ internal class OurWaveBatchController(
                     val excluded = buildSet {
                         host.waveTracks.take(preKeepCount).forEach { add(it.id) }
                         addAll(host.wavePastTracks.map { it.id })
+                        addAll(host.waveFutureTracks.map { it.id })
                         finishedTrack?.let { add(it.id) }
                         add(currentPlayingTrack.id)
                     }
@@ -287,6 +288,7 @@ internal class OurWaveBatchController(
                             pastTrackIds = host.wavePastTracks.mapTo(HashSet()) { it.id },
                             freshBatch = batch,
                             preserveImmediateNext = preserveImmediateNext,
+                            protectedTrackIds = host.waveFutureTracks.mapTo(HashSet()) { it.id },
                         )
                         if (updated) {
                             host.onQueueUpdated()
@@ -368,6 +370,8 @@ internal class OurWaveBatchController(
                             host.waveTracks.removeAt(host.waveTracks.lastIndex)
                         }
                         host.waveTracks.addAll(freshTail)
+                        // Хвост очереди пересобран заново — прежняя история переходов вперёд больше не актуальна.
+                        host.clearWaveFutureTracks()
                         host.onQueueUpdated()
                         AppLogger.i(
                             "WaveManager",
@@ -428,6 +432,7 @@ internal class OurWaveBatchController(
                     applySourceState(result)
                     host.waveTracks.clear()
                     host.waveTracks.addAll(batch)
+                    host.clearWaveFutureTracks()
                     host.setWaveModeAndIndex(mode = true, index = 0)
                 } else {
                     AppLogger.w("WaveManager", "Наша Волна вернула пустую пачку — сохраняем режим волны без сброса")
@@ -458,6 +463,7 @@ internal class OurWaveBatchController(
     }
 
     fun dropOriginSeedFromTail(originSeedId: String) {
+        val tailBefore = captureTailIdsForFutureSync()
         val removed = WaveQueueTailMaintenance.dropOriginSeedFromTail(
             tracks = host.waveTracks,
             currentIndex = host.waveCurrentIndex,
@@ -465,12 +471,14 @@ internal class OurWaveBatchController(
             originSeedFor = feedbackCoordinator.sessionMood::originSeedFor,
         )
         if (removed > 0) {
+            pruneRemovedFromFutureTracks(tailBefore)
             host.onQueueUpdated()
             AppLogger.d("WaveManager", "🌊 Наша Волна: из хвоста убрано $removed треков кластера $originSeedId")
         }
     }
 
     fun pruneRejectedTracksFromTail(dropRejectedSeeds: Boolean) {
+        val tailBefore = captureTailIdsForFutureSync()
         val snap = feedbackCoordinator.sessionMood.snapshot()
         val removed = WaveQueueTailMaintenance.pruneRejectedTracksFromTail(
             tracks = host.waveTracks,
@@ -480,6 +488,7 @@ internal class OurWaveBatchController(
             originSeedFor = feedbackCoordinator.sessionMood::originSeedFor,
         )
         if (removed > 0) {
+            pruneRemovedFromFutureTracks(tailBefore)
             host.onQueueUpdated()
             AppLogger.d("WaveManager", "🌊 Наша Волна: из хвоста убрано $removed отклонённых треков")
         }
@@ -490,6 +499,7 @@ internal class OurWaveBatchController(
         skippedArtistKey: String,
         skippedTrackId: String? = null,
     ) {
+        val tailBefore = captureTailIdsForFutureSync()
         val deps = feedbackCoordinator.deps
         val removed = WaveQueueTailMaintenance.pruneSimilarTracksFromTail(
             tracks = host.waveTracks,
@@ -504,8 +514,27 @@ internal class OurWaveBatchController(
             isTrackCurrentlyLiked = deps.isTrackCurrentlyLiked,
         )
         if (removed > 0) {
+            pruneRemovedFromFutureTracks(tailBefore)
             host.onQueueUpdated()
             AppLogger.d("WaveManager", "🌊 Волна: из хвоста убрано $removed близких треков")
+        }
+    }
+
+    private fun captureTailIdsForFutureSync(): Set<String> {
+        if (host.waveFutureTracks.isEmpty()) return emptySet()
+        val start = (host.waveCurrentIndex + 1).coerceAtMost(host.waveTracks.size)
+        if (start >= host.waveTracks.size) return emptySet()
+        return buildSet(host.waveTracks.size - start) {
+            for (i in start until host.waveTracks.size) add(host.waveTracks[i].id)
+        }
+    }
+
+    private fun pruneRemovedFromFutureTracks(tailBefore: Set<String>) {
+        if (tailBefore.isEmpty() || host.waveFutureTracks.isEmpty()) return
+        val remainingIds = host.waveTracks.mapTo(HashSet(host.waveTracks.size)) { it.id }
+        val removedIds = tailBefore.filterTo(HashSet()) { it !in remainingIds }
+        if (removedIds.isNotEmpty()) {
+            host.waveFutureTracks.removeAll { it.id in removedIds }
         }
     }
 
@@ -619,9 +648,16 @@ internal class OurWaveBatchController(
             pastTrackIds: Set<String>,
             freshBatch: List<FullTrackInfo>,
             preserveImmediateNext: Boolean,
+            protectedTrackIds: Set<String> = emptySet(),
         ): Boolean {
             if (freshBatch.isEmpty()) return false
-            val keepCount = computeKeepCount(currentIndex, queue.size, preserveImmediateNext)
+            val baseKeepCount = computeKeepCount(currentIndex, queue.size, preserveImmediateNext)
+            val lastProtectedIndex = if (protectedTrackIds.isEmpty()) {
+                -1
+            } else {
+                ((currentIndex + 1) until queue.size).lastOrNull { queue[it].id in protectedTrackIds } ?: -1
+            }
+            val keepCount = maxOf(baseKeepCount, lastProtectedIndex + 1).coerceIn(0, queue.size)
             val keptAhead = (keepCount - (currentIndex + 1)).coerceAtLeast(0)
             val keptAndPastIds = HashSet<String>(keepCount + pastTrackIds.size + 4).apply {
                 for (i in 0 until keepCount) add(queue[i].id)

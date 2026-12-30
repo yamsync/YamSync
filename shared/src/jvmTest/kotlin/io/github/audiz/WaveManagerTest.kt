@@ -612,5 +612,148 @@ class WaveManagerTest {
             }
         }
     }
+
+    @Test
+    fun forwardHistoryTracksMissingFromQueueInsertAfterCurrentWhilePrevInsertsBefore() {
+        val manager = WaveManager(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            repository = MusicRepository(),
+            getAccessToken = { "" },
+        )
+        val prevMissing = createDummyTrack("prev0", "Before Current")
+        val current = createDummyTrack("t0", "My Heart Will Go On")
+        val future1 = createDummyTrack("f1", "Sarai Qui")
+        val future2 = createDummyTrack("f2", "Benedicto")
+        val future3 = createDummyTrack("f3", "Evacuee")
+        val tail = createDummyTrack("tail1", "Orinoco Flow")
+
+        manager.installInitialTracks(listOf(current, tail))
+        manager.playWaveTrack(0)
+        manager.wavePastTracks.add(prevMissing)
+        manager.waveFutureTracks.addAll(listOf(future1, future2, future3))
+
+        manager.onWaveTrackFinished()
+        assertEquals("f1", manager.currentWaveTrack?.id)
+        assertEquals(1, manager.waveCurrentIndex)
+        assertEquals(listOf("t0", "f1", "tail1"), manager.waveTracks.map { it.id })
+
+        manager.playNextWaveTrack()
+        assertEquals("f2", manager.currentWaveTrack?.id)
+        assertEquals(2, manager.waveCurrentIndex)
+        assertEquals(listOf("t0", "f1", "f2", "tail1"), manager.waveTracks.map { it.id })
+
+        manager.playNextWaveTrack()
+        assertEquals("f3", manager.currentWaveTrack?.id)
+        assertEquals(3, manager.waveCurrentIndex)
+        assertEquals(listOf("t0", "f1", "f2", "f3", "tail1"), manager.waveTracks.map { it.id })
+
+        // Шаг назад до трека, которого нет в waveTracks, вставляет его выше текущего.
+        manager.playPrevWaveTrack()
+        manager.playPrevWaveTrack()
+        manager.playPrevWaveTrack()
+        assertEquals("t0", manager.currentWaveTrack?.id)
+        assertEquals(0, manager.waveCurrentIndex)
+        manager.playPrevWaveTrack()
+        assertEquals("prev0", manager.currentWaveTrack?.id)
+        assertEquals(0, manager.waveCurrentIndex)
+        assertEquals(listOf("prev0", "t0", "f1", "f2", "f3", "tail1"), manager.waveTracks.map { it.id })
+    }
+
+    @Test
+    fun tailRebuildAfterReturningViaPrevClearsStaleForwardHistory() {
+        kotlinx.coroutines.runBlocking {
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val likesStore = io.github.audiz.likes.LikedTracksStore(
+                scope = scope,
+                getMusicStoragePath = { "" },
+                readStorage = { null },
+                writeStorage = { _, _ -> true },
+            )
+            likesStore.loadFromDisk()
+            val history = io.github.audiz.player.RecentPlaybackHistory(
+                scope = scope,
+                read = { null },
+                write = {},
+            )
+            try {
+                val downloaded = (1..10).map { i ->
+                    FullTrackInfo(
+                        id = "local:/music/track_$i.m4a",
+                        title = "Track $i",
+                        durationMs = 200_000L,
+                        artists = listOf(FullArtistInfo(i.toLong(), "Artist $i")),
+                    )
+                }
+                val engine = io.github.audiz.wave.OurWaveEngine(
+                    repository = MusicRepository(),
+                    likedTracksStore = likesStore,
+                    recentPlaybackHistory = history,
+                    getDownloadedTracks = { downloaded },
+                    isTrackDisliked = { false },
+                    shouldSkipTrack = { false },
+                    isRecentRepeat = { false },
+                    checkYouTubeAvailable = { false },
+                )
+                val manager = WaveManager(
+                    scope = scope,
+                    repository = MusicRepository(),
+                    getAccessToken = { "" },
+                    ourWaveEngineProvider = { engine },
+                )
+                val anchor = downloaded[0]
+                val stale1 = downloaded[1]
+                val stale2 = downloaded[2]
+                manager.installInitialTracks(
+                    tracks = listOf(anchor, stale1, stale2),
+                    seeds = listOf(io.github.audiz.wave.OurWaveSeeds.OFFLINE),
+                )
+                manager.playWaveTrack(0)
+                manager.waveFutureTracks.addAll(listOf(stale1, stale2))
+
+                // Лайк в стартовой фазе пересобирает хвост очереди новыми треками после anchor.
+                manager.onOurWaveTrackLiked(anchor)
+                kotlinx.coroutines.withTimeout(5_000L) {
+                    while (manager.waveTracks.drop(1).map { it.id } == listOf(stale1.id, stale2.id)) {
+                        kotlinx.coroutines.delay(10L)
+                    }
+                }
+
+                assertTrue(manager.waveTracks.size > 1)
+                assertEquals(anchor.id, manager.waveTracks[0].id)
+                assertTrue(manager.waveFutureTracks.isEmpty(), "Stale forward history must be cleared after tail rebuild")
+                val expectedNext = manager.waveTracks[1]
+                assertEquals(expectedNext.id, manager.getNextWaveTrackCandidate()?.id)
+
+                manager.onWaveTrackFinished()
+                assertEquals(expectedNext.id, manager.currentWaveTrack?.id)
+                assertEquals(1, manager.waveCurrentIndex)
+            } finally {
+                likesStore.close()
+                history.close()
+            }
+        }
+    }
+
+    @Test
+    fun hidingRecommendationAlsoRemovesTrackAndArtistFromForwardHistory() {
+        val manager = WaveManager(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            repository = MusicRepository(),
+            getAccessToken = { "" },
+        )
+        val current = FullTrackInfo(id = "t0", title = "Current", artists = listOf(FullArtistInfo(1, "Keep Artist")))
+        val hiddenTrack = FullTrackInfo(id = "t1", title = "Hidden Song", artists = listOf(FullArtistInfo(2, "Bad Band")))
+        val sameArtist = FullTrackInfo(id = "t2", title = "Other Song", artists = listOf(FullArtistInfo(2, "Bad Band")))
+        val goodTrack = FullTrackInfo(id = "t3", title = "Good Song", artists = listOf(FullArtistInfo(3, "Good Band")))
+
+        manager.installInitialTracks(listOf(current, hiddenTrack, sameArtist, goodTrack))
+        manager.playWaveTrack(0)
+        manager.waveFutureTracks.addAll(listOf(hiddenTrack, sameArtist, goodTrack))
+
+        manager.onRecommendationHidden(hiddenTrack, hiddenArtistName = "Bad Band")
+
+        assertEquals(listOf("t0", "t3"), manager.waveTracks.map { it.id })
+        assertEquals(listOf("t3"), manager.waveFutureTracks.map { it.id })
+    }
 }
 

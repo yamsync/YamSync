@@ -644,6 +644,36 @@ class WaveHelpersTest {
     }
 
     @Test
+    fun mergeReplenishedWaveTailPreservesProtectedForwardHistoryTracks() {
+        fun track(id: String, artist: String) = FullTrackInfo(
+            id = id,
+            title = id,
+            artists = listOf(FullArtistInfo(id.hashCode().toLong(), artist)),
+        )
+
+        val queue = mutableListOf(
+            track("old0", "Enigma"),
+            track("cur1", "Gregorian"),
+            track("fut1", "Sarah Brightman"),
+            track("fut2", "Enya"),
+            track("stale3", "Stale"),
+        )
+        val fresh = (1..5).map { i -> track("new$i", "Fresh Artist $i") }
+
+        val updated = OurWaveBatchController.mergeReplenishedWaveTail(
+            queue = queue,
+            currentIndex = 1,
+            pastTrackIds = setOf("old0"),
+            freshBatch = fresh,
+            preserveImmediateNext = false,
+            protectedTrackIds = setOf("fut1", "fut2"),
+        )
+
+        assertTrue(updated)
+        assertEquals(listOf("old0", "cur1", "fut1", "fut2", "new1", "new2", "new3"), queue.map { it.id })
+    }
+
+    @Test
     fun remoteLockedRerankCapsSingleArtistDominanceAndAvoidsJustSkippedArtistAtSlotZero() {
         data class FakeItem(
             val id: String,

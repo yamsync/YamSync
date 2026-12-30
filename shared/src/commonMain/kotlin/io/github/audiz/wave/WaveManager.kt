@@ -99,6 +99,7 @@ class WaveManager(
         override val effectiveWaveSource: WaveEngineSource? get() = this@WaveManager.effectiveWaveSource
         override val waveTracks: SnapshotStateList<FullTrackInfo> get() = this@WaveManager.waveTracks
         override val wavePastTracks: SnapshotStateList<FullTrackInfo> get() = this@WaveManager.wavePastTracks
+        override val waveFutureTracks: SnapshotStateList<FullTrackInfo> get() = this@WaveManager.waveFutureTracks
         override val waveCurrentIndex: Int get() = this@WaveManager.waveCurrentIndex
         override val hasPendingAutoAdvance: Boolean get() = pendingAutoAdvanceSource != null
         override val isReplenishmentActive: Boolean get() = replenishmentJob?.isActive == true
@@ -161,6 +162,10 @@ class WaveManager(
 
         override fun clearTrackSessionState() {
             this@WaveManager.clearTrackSessionState()
+        }
+
+        override fun clearWaveFutureTracks() {
+            this@WaveManager.waveFutureTracks.clear()
         }
 
         override fun clearRotorSessionState() {
@@ -758,6 +763,7 @@ class WaveManager(
                     waveTracks.removeAt(i)
                 }
             }
+            waveFutureTracks.removeAll { PlaybackQueueManager.isSameTrack(it, track.id) }
             playbackManager?.onQueueUpdated()
             if (action.shouldRebuildTail) {
                 ourWaveBatchController.rebuildTail(track, currentWaveTrack ?: track, action.reason ?: "не в настроение сейчас")
@@ -824,7 +830,14 @@ class WaveManager(
                 removed++
             }
         }
-        if (removed > 0) {
+        val removedFuture = waveFutureTracks.removeAll { candidate ->
+            val sameTrack = PlaybackQueueManager.isSameTrack(candidate, track.id)
+            val sameArtist = normArtist.isNotEmpty() && candidate.artists.flatMap { it.name.split(",") }.any {
+                normalizeTrackTastePart(it) == normArtist
+            }
+            sameTrack || sameArtist
+        }
+        if (removed > 0 || removedFuture) {
             playbackManager?.onQueueUpdated()
         }
         feedbackCoordinator.onRecommendationHiddenFeedback(
@@ -914,7 +927,12 @@ class WaveManager(
         launchWavePlayback(track, source, crossfadeMs)
     }
 
-    fun playWaveTrackDirect(track: FullTrackInfo, source: TrackPlaySource = TrackPlaySource.PLAY, crossfadeMs: Long = 0L) {
+    fun playWaveTrackDirect(
+        track: FullTrackInfo,
+        source: TrackPlaySource = TrackPlaySource.PLAY,
+        crossfadeMs: Long = 0L,
+        insertBeforeCurrent: Boolean = source == TrackPlaySource.PREV,
+    ) {
         pendingAutoAdvanceSource = null
         pendingAutoAdvanceCrossfadeMs = 0L
         isWaveMode = true
@@ -923,12 +941,15 @@ class WaveManager(
         if (idx != -1) {
             waveCurrentIndex = idx
         } else {
-            val insertIdx = waveCurrentIndex.coerceIn(0, waveTracks.size)
+            // При шаге назад отсутствующий трек вставляем выше текущего, при шаге вперёд — ниже,
+            // чтобы порядок очереди в UI не переворачивался.
+            val insertIdx = (if (insertBeforeCurrent) waveCurrentIndex else waveCurrentIndex + 1)
+                .coerceIn(0, waveTracks.size)
             waveTracks.add(insertIdx, track)
             waveCurrentIndex = insertIdx
         }
         onTrackPlaybackStarted(track)
-        AppLogger.d("WaveManager", "🌊 Волна: Воспроизведение трека из истории: ${track.title}")
+        AppLogger.d("WaveManager", "🌊 Волна: Воспроизведение трека из истории [$waveCurrentIndex/${waveTracks.size}]: ${track.title}")
         launchWavePlayback(track, source, crossfadeMs)
     }
 
@@ -1015,7 +1036,7 @@ class WaveManager(
             if (current != null) recordPastTrack(current)
             val nextTrack = waveFutureTracks.removeAt(0)
             AppLogger.d("WaveManager", "🌊 Волна: Вперед по истории к треку [в истории вперед: ${waveFutureTracks.size}]: ${nextTrack.title}")
-            playWaveTrackDirect(nextTrack, source = source, crossfadeMs = crossfadeMs)
+            playWaveTrackDirect(nextTrack, source = source, crossfadeMs = crossfadeMs, insertBeforeCurrent = false)
         } else {
             skipWaveTrack(crossfadeMs = crossfadeMs, source = source)
         }
@@ -1171,7 +1192,7 @@ class WaveManager(
         if (waveFutureTracks.isNotEmpty()) {
             val nextTrack = waveFutureTracks.removeAt(0)
             AppLogger.d("WaveManager", "🌊 Волна: трек доиграл. Переход к следующему из истории: ${nextTrack.title}")
-            playWaveTrackDirect(nextTrack, source = TrackPlaySource.PLAY, crossfadeMs = crossfadeMs)
+            playWaveTrackDirect(nextTrack, source = TrackPlaySource.PLAY, crossfadeMs = crossfadeMs, insertBeforeCurrent = false)
             return
         }
 

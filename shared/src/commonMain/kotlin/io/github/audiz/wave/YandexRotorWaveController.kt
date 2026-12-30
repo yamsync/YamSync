@@ -290,7 +290,11 @@ internal class YandexRotorWaveController(
                     avoidRecentRepeats = false,
                 )
 
-                if (!host.isWaveMode || host.currentWaveSeeds != seeds) return@replaceReplenishmentJob
+                if (!host.isWaveMode || host.currentWaveSeeds != seeds ||
+                    host.currentWaveTrack?.id != nextTrack.id || host.waveFutureTracks.isNotEmpty()
+                ) {
+                    return@replaceReplenishmentJob
+                }
                 while (host.waveTracks.size > host.waveCurrentIndex + 1) {
                     host.waveTracks.removeLastOrNull() ?: break
                 }
@@ -686,7 +690,10 @@ internal class YandexRotorWaveController(
         excludedIds: Set<String> = emptySet(),
     ): List<FullTrackInfo> {
         waveBatchId = response.batchId
-        if (replaceQueue) host.waveTracks.clear()
+        if (replaceQueue) {
+            host.waveTracks.clear()
+            host.clearWaveFutureTracks()
+        }
         val newTracks = response.sequence.mapNotNull { it.track }
         if (newTracks.size >= 2) {
             host.onStationArtistsLoaded(newTracks.mapNotNull { it.artists.firstOrNull()?.name })

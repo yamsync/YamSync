@@ -14,6 +14,7 @@ internal interface WaveSessionHost {
     val effectiveWaveSource: WaveEngineSource?
     val waveTracks: SnapshotStateList<FullTrackInfo>
     val wavePastTracks: SnapshotStateList<FullTrackInfo>
+    val waveFutureTracks: SnapshotStateList<FullTrackInfo>
     val waveCurrentIndex: Int
     val hasPendingAutoAdvance: Boolean
     val isReplenishmentActive: Boolean
@@ -33,6 +34,7 @@ internal interface WaveSessionHost {
     fun consumePendingAdvance(): Pair<TrackPlaySource, Long>?
     fun queuePendingAdvance(source: TrackPlaySource, crossfadeMs: Long)
     fun clearTrackSessionState()
+    fun clearWaveFutureTracks()
     fun clearRotorSessionState()
     fun installInitialTracks(tracks: List<FullTrackInfo>, restoredTrack: FullTrackInfo?)
     fun finishInitialBatchPlayback(autoPlay: Boolean, source: TrackPlaySource, restoredTrack: FullTrackInfo?)
