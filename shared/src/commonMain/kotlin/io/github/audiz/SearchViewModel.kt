@@ -439,7 +439,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         settingsManager.saveProxySettings(settings)
         youTubeAvailabilityMonitor.invalidate()
         homeFeedCoordinator.clearYouTubePool()
-        waveManager.onNetworkOrProxyChanged()
+        waveManager.onNetworkOrProxyChanged(forceRebuildTail = true)
         if (settingsManager.isYouTubeEnabled) {
             refreshYouTubeNewReleases(force = true)
         }
@@ -455,8 +455,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 searchCoordinator.selectSearchSource(SearchSource.YANDEX)
             }
             homeFeedCoordinator.onYouTubeDisabled()
+            waveManager.onNetworkOrProxyChanged(forceRebuildTail = true)
         } else {
-            waveManager.onNetworkOrProxyChanged()
+            waveManager.onNetworkOrProxyChanged(forceRebuildTail = true)
             refreshYouTubeNewReleases(force = true)
         }
         refreshLikesListIfOpen()
@@ -492,7 +493,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                     repository.resetExternalSession()
                 }
                 youTubeAvailabilityMonitor.invalidate()
-                waveManager.onNetworkOrProxyChanged()
+                waveManager.onNetworkOrProxyChanged(forceRebuildTail = true)
             }
         }
     }
@@ -513,9 +514,11 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                     )
                     settingsManager.saveProxySettings(updated, preserveGatewayTestResult = true)
                     homeFeedCoordinator.clearYouTubePool()
+                } else {
+                    repository.resetExternalSession()
                 }
                 youTubeAvailabilityMonitor.invalidate()
-                waveManager.onNetworkOrProxyChanged()
+                waveManager.onNetworkOrProxyChanged(forceRebuildTail = true)
                 if (settingsManager.isYouTubeEnabled) {
                     refreshYouTubeNewReleases(force = true)
                 }
@@ -760,13 +763,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun activateRemoteWaveTicket(
         rawTicketOrUri: String,
         onComplete: ((Boolean, String) -> Unit)? = null,
-    ) = waveRuntime.activateRemoteWaveTicket(rawTicketOrUri, onComplete)
+    ) = waveRuntime.activateRemoteWaveTicket(rawTicketOrUri, waveManager, onComplete)
 
     fun toggleRemoteWaveEnabled(enabled: Boolean) = waveRuntime.toggleRemoteWaveEnabled(enabled, waveManager)
     fun toggleRemoteWaveAbTestEnabled(enabled: Boolean) = waveRuntime.toggleRemoteWaveAbTestEnabled(enabled, waveManager)
     fun toggleWaveTelemetryOptIn(enabled: Boolean) =
         waveRuntime.toggleWaveTelemetryOptIn(enabled, settingsManager::toggleWaveTelemetryOptIn)
-    fun disconnectRemoteWave() = waveRuntime.disconnectRemoteWave()
+    fun disconnectRemoteWave() = waveRuntime.disconnectRemoteWave(waveManager)
     fun refreshRemoteWavePersonalPack(force: Boolean = true) = waveRuntime.refreshRemotePersonalPack(force = force)
 
     val dailyTasteScenes: List<TasteSceneWave> get() = waveRuntime.homeScenesCoordinator.dailyTasteScenes

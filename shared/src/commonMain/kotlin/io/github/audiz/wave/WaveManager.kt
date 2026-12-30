@@ -509,7 +509,8 @@ class WaveManager(
         }
     }
 
-    fun onNetworkOrProxyChanged() = ourWaveBatchController.onNetworkOrProxyChanged()
+    fun onNetworkOrProxyChanged(forceRebuildTail: Boolean = false) =
+        ourWaveBatchController.onNetworkOrProxyChanged(forceRebuildTail)
 
     fun onRemoteWaveModeChanged(reason: String) = ourWaveBatchController.onRemoteWaveModeChanged(reason)
 

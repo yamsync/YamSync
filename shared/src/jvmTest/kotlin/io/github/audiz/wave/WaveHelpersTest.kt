@@ -1,20 +1,41 @@
 package io.github.audiz.wave
 
+import com.sun.net.httpserver.HttpServer
+import io.github.audiz.api.MusicRepository
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.LikedTracksStore
 import io.github.audiz.models.FullAlbumInfo
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.ThematicWavePreset
+import io.github.audiz.player.RecentPlaybackHistory
 import io.github.audiz.wave.microai.AggregatedArtistTaste
 import io.github.audiz.wave.microai.AggregatedTasteModel
+import io.github.audiz.wave.microai.ArtistCatalogGateway
 import io.github.audiz.wave.microai.ExploreHookQuotaSelector
+import io.github.audiz.wave.microai.PersonalPackStore
 import io.github.audiz.wave.microai.SessionRepulsionRing
 import io.github.audiz.wave.microai.WaveHookSource
+import io.github.audiz.wave.remote.RecSysWaveClient
+import io.github.audiz.wave.remote.RemoteActivationResult
+import io.github.audiz.wave.remote.RemoteBase64
 import io.github.audiz.wave.remote.RemotePlaybackEvent
+import io.github.audiz.wave.remote.RemoteWaveCoordinator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.net.InetSocketAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -936,5 +957,196 @@ class WaveHelpersTest {
             hooks[1].source
         }.toSet()
         assertTrue(WaveHookSource.POPULAR_FLAGSHIP in secondSlotSources)
+    }
+
+    @Test
+    fun forceNetworkOrProxyChangeRebuildsActiveWaveTailEvenFromServerSource() = runBlocking {
+        val nextCalls = AtomicInteger(0)
+        val receivedBodies = CopyOnWriteArrayList<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        server.createContext("/api/recsys/activate") { ex ->
+            val resp = """
+                {
+                  "access_token": "tok_live",
+                  "refresh_token": "ref_live",
+                  "api_base_url": "$baseUrl",
+                  "expires_at": 4102444800,
+                  "devices_used": 1,
+                  "devices_limit": 3
+                }
+            """.trimIndent().encodeToByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.createContext("/api/recsys/next") { ex ->
+            val body = ex.requestBody.readBytes().decodeToString()
+            receivedBodies.add(body)
+            val callNum = nextCalls.incrementAndGet()
+            val resp = if (callNum == 1) {
+                """
+                {
+                  "model_version": 2,
+                  "server_basis_epoch": 1,
+                  "ota_update_available": false,
+                  "cold_start": false,
+                  "tracks": [
+                    {
+                      "artist": "Alpha Band 1",
+                      "title": "YM Track One",
+                      "duration_ms": 210000,
+                      "yandex_track_id": 500001,
+                      "reason_code": "session_vibe"
+                    },
+                    {
+                      "artist": "Beta Band 1",
+                      "title": "YM Track Two",
+                      "duration_ms": 215000,
+                      "yandex_track_id": 500002,
+                      "reason_code": "session_vibe"
+                    }
+                  ]
+                }
+                """.trimIndent().encodeToByteArray()
+            } else {
+                """
+                {
+                  "model_version": 2,
+                  "server_basis_epoch": 1,
+                  "ota_update_available": false,
+                  "cold_start": false,
+                  "tracks": [
+                    {
+                      "artist": "Gamma Band $callNum",
+                      "title": "YT Fresh One $callNum",
+                      "duration_ms": 210000,
+                      "yt_video_id": "9bZkp7q19f0",
+                      "reason_code": "session_vibe"
+                    },
+                    {
+                      "artist": "Delta Band $callNum",
+                      "title": "YT Fresh Two $callNum",
+                      "duration_ms": 215000,
+                      "yt_video_id": "fJ9rUzIMcZQ",
+                      "reason_code": "session_vibe"
+                    }
+                  ]
+                }
+                """.trimIndent().encodeToByteArray()
+            }
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.start()
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val configMap = HashMap<String, String>()
+        val likesStore = LikedTracksStore(
+            scope = scope,
+            getMusicStoragePath = { "" },
+            readStorage = { null },
+            writeStorage = { _, _ -> true },
+        )
+        val history = RecentPlaybackHistory(scope = scope, read = { null }, write = {})
+        try {
+            likesStore.loadFromDisk()
+            history.awaitLoaded()
+            val recSysClient = RecSysWaveClient(
+                loadConfig = { configMap[it] },
+                saveConfig = { k, v -> configMap[k] = v },
+                generateDeviceId = { "dev-live-1" },
+            )
+            val coordinator = RemoteWaveCoordinator(
+                scope = scope,
+                client = recSysClient,
+                personalPackStore = PersonalPackStore(
+                    getMusicStoragePath = { "" },
+                    readBytes = { null },
+                    writeBytes = { _, _ -> true },
+                ),
+            )
+            val ticket = "yamsync://recsys?t=${RemoteBase64.encodeUrlNoPad("""{"e":"$baseUrl","c":"otc1"}""".encodeToByteArray())}"
+            assertIs<RemoteActivationResult.Success>(coordinator.activateWithTicket(ticket))
+
+            var ytAvailable = false
+            val availabilityResets = AtomicInteger(0)
+            val fakeGateway = object : ArtistCatalogGateway {
+                override suspend fun fetchYandexArtistTrackIds(ymArtistId: Long): List<String> = emptyList()
+                override suspend fun fetchYandexTracksDetails(trackIds: List<String>): List<FullTrackInfo> = listOf(
+                    track("500001", "Alpha Band 1", "YM Track One").copy(available = true),
+                    track("500002", "Beta Band 1", "YM Track Two").copy(available = true),
+                ).filter { it.id in trackIds }
+                override suspend fun searchYouTubeArtistTracks(artistName: String, limit: Int): List<FullTrackInfo> = emptyList()
+            }
+            val engine = OurWaveEngine(
+                repository = MusicRepository(),
+                likedTracksStore = likesStore,
+                recentPlaybackHistory = history,
+                getDownloadedTracks = { emptyList() },
+                isTrackDisliked = { false },
+                shouldSkipTrack = { false },
+                isRecentRepeat = { false },
+                checkYouTubeAvailable = { ytAvailable },
+                hasYandexAccessToken = { true },
+                remoteWaveCoordinator = coordinator,
+                catalogGateway = fakeGateway,
+            )
+            val waveManager = WaveManager(
+                scope = scope,
+                repository = MusicRepository(),
+                getAccessToken = { "ym-token" },
+                ourWaveEngineProvider = { engine },
+                onResetYouTubeAvailability = { availabilityResets.incrementAndGet() },
+            )
+            waveManager.attachRemoteWaveCoordinator(coordinator)
+            waveManager.installInitialTracks(
+                tracks = listOf(
+                    track("1001", "Current Artist", "Current"),
+                    track("1002", "Old Next", "Old 1"),
+                    track("1003", "Old Tail", "Old 2"),
+                ),
+                seeds = listOf(OurWaveSeeds.PERSONAL),
+            )
+            waveManager.onRemoteWaveModeChanged("подключение")
+            withTimeout(5_000L) {
+                while (waveManager.effectiveWaveSource != WaveEngineSource.OUR_SERVER) {
+                    delay(20L)
+                }
+            }
+            // Wait until first rebuild settles before testing passive vs forced change.
+            withTimeout(5_000L) {
+                while (nextCalls.get() < 1 || waveManager.waveTracks.size < 2 || waveManager.waveTracks[1].id == "1002") {
+                    delay(20L)
+                }
+            }
+            assertEquals(1, nextCalls.get())
+            assertEquals(listOf("1001", "500001", "500002"), waveManager.waveTracks.map { it.id })
+            assertFalse(receivedBodies.first().contains("\"youtube\""), "Initial YM-only request must not advertise youtube")
+
+            // Passive recovery keeps healthy queue unchanged when source is already OUR_SERVER.
+            ytAvailable = true
+            waveManager.onNetworkOrProxyChanged(forceRebuildTail = false)
+            delay(150L)
+            assertEquals(1, nextCalls.get())
+            assertEquals(0, availabilityResets.get())
+
+            // Explicit settings change forces availability reset and immediate tail rebuild without debounce.
+            waveManager.onNetworkOrProxyChanged(forceRebuildTail = true)
+            withTimeout(5_000L) {
+                while (nextCalls.get() < 2 || waveManager.waveTracks.getOrNull(1)?.id != "yt:9bZkp7q19f0") {
+                    delay(20L)
+                }
+            }
+            assertEquals(1, availabilityResets.get())
+            assertTrue(receivedBodies.last().contains("\"youtube\""), "Rebuilt request must include youtube in allowed_sources")
+            assertEquals(listOf("1001", "yt:9bZkp7q19f0", "yt:fJ9rUzIMcZQ"), waveManager.waveTracks.map { it.id })
+        } finally {
+            likesStore.close()
+            history.close()
+            scope.cancel()
+            server.stop(0)
+        }
     }
 }

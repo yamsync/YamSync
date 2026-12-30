@@ -337,6 +337,7 @@ internal class WaveRuntimeGraph(
 
     fun activateRemoteWaveTicket(
         rawTicketOrUri: String,
+        waveManager: WaveManager,
         onComplete: ((Boolean, String) -> Unit)? = null,
     ) {
         scope.launch {
@@ -344,6 +345,7 @@ internal class WaveRuntimeGraph(
             when (res) {
                 is RemoteActivationResult.Success -> {
                     refreshRemotePersonalPack(force = true)
+                    waveManager.onRemoteWaveModeChanged("сервер рекомендаций подключён")
                     onComplete?.invoke(true, "Сервер рекомендаций подключён (устройств: ${res.devicesUsed}/${res.devicesLimit})")
                 }
                 is RemoteActivationResult.Failure -> {
@@ -374,8 +376,9 @@ internal class WaveRuntimeGraph(
         }
     }
 
-    fun disconnectRemoteWave() {
+    fun disconnectRemoteWave(waveManager: WaveManager) {
         remoteWaveCoordinator.disconnect()
+        waveManager.onRemoteWaveModeChanged("сервер рекомендаций отключён")
     }
 
     fun refreshRemotePersonalPack(force: Boolean = true) {

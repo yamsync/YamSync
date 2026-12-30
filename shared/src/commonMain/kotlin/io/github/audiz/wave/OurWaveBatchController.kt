@@ -90,31 +90,49 @@ internal class OurWaveBatchController(
         activeTailRebuildPhase = null
     }
 
-    fun onNetworkOrProxyChanged() {
+    fun onNetworkOrProxyChanged(forceRebuildTail: Boolean = false) {
         engineProvider()?.clearYouTubeFailureCaches()
+        feedbackCoordinator.deps.remoteWaveCoordinator?.resetCircuitBreaker()
+        if (forceRebuildTail) {
+            onResetYouTubeAvailability?.invoke()
+        }
         if (!host.isWaveMode || !host.isOurWaveActive) return
         val mode = OurWaveSeeds.modeForSeeds(host.currentWaveSeeds)
         if (mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY) return
         val current = host.currentWaveTrack ?: return
-        val hasNextRecommended = host.recommendedIndex(host.waveCurrentIndex + 1, current.id) != null
-        val source = host.effectiveWaveSource
-        val needsYouTubeRecovery = source != WaveEngineSource.OUR_YOUTUBE &&
-            source != WaveEngineSource.OUR_MICROAI &&
-            source != WaveEngineSource.OUR_SERVER
-        if (!needsYouTubeRecovery && hasNextRecommended) return
         val now = currentTimeMillis()
-        if (lastProxyRecoveryAtMs > 0L && now - lastProxyRecoveryAtMs < PROXY_RECOVERY_DEBOUNCE_MS) return
+        if (!forceRebuildTail) {
+            val hasNextRecommended = host.recommendedIndex(host.waveCurrentIndex + 1, current.id) != null
+            val source = host.effectiveWaveSource
+            val needsYouTubeRecovery = source != WaveEngineSource.OUR_YOUTUBE &&
+                source != WaveEngineSource.OUR_MICROAI &&
+                source != WaveEngineSource.OUR_SERVER
+            if (!needsYouTubeRecovery && hasNextRecommended) return
+            if (lastProxyRecoveryAtMs > 0L && now - lastProxyRecoveryAtMs < PROXY_RECOVERY_DEBOUNCE_MS) return
+        }
         lastProxyRecoveryAtMs = now
-        AppLogger.i("WaveManager", "🌊 Сеть/прокси обновлены — пробуем восстановить Нашу Волну на YouTube")
+        AppLogger.i(
+            "WaveManager",
+            if (forceRebuildTail) {
+                "🌊 Настройки сети/YouTube обновлены — пересобираем хвост Нашей Волны"
+            } else {
+                "🌊 Сеть/прокси обновлены — пробуем восстановить Нашу Волну на YouTube"
+            },
+        )
         rebuildTail(
             triggerTrack = current,
             currentPlayingTrack = current,
-            reason = "восстановление YouTube после смены прокси",
-            isProxyRecovery = true,
+            reason = if (forceRebuildTail) {
+                "обновление настроек сети/YouTube"
+            } else {
+                "восстановление YouTube после смены прокси"
+            },
+            isProxyRecovery = !forceRebuildTail,
         )
     }
 
     fun onRemoteWaveModeChanged(reason: String) {
+        feedbackCoordinator.deps.remoteWaveCoordinator?.resetCircuitBreaker()
         if (!host.isWaveMode || !host.isOurWaveActive) return
         val mode = OurWaveSeeds.modeForSeeds(host.currentWaveSeeds)
         if (mode != OurWaveMode.PERSONAL && mode != OurWaveMode.DISCOVER && mode != OurWaveMode.TRACK) return

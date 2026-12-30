@@ -73,6 +73,7 @@ class YouTubeMusicClient(
         cachedVisitorData = null
         ytDlpStreamsByUrl.clear()
         ytDlpUrlReplacements.clear()
+        gatewayClient.close()
     }
 
     fun userAgentForUrl(url: String): String =

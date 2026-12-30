@@ -244,6 +244,10 @@ internal class RemoteWaveCoordinator(
         return result
     }
 
+    fun resetCircuitBreaker() {
+        client.resetCircuitBreaker()
+    }
+
     fun toggleEnabled(enabled: Boolean) {
         client.setEnabled(enabled)
         AppLogger.i(TAG, "Сервер рекомендаций: ${if (enabled) "включён" else "выключен"}")
@@ -252,6 +256,7 @@ internal class RemoteWaveCoordinator(
 
     fun toggleAbTestEnabled(enabled: Boolean) {
         client.setAbTestEnabled(enabled)
+        client.resetCircuitBreaker()
         AppLogger.i(TAG, "A/B-тест волны: ${if (enabled) "включён (ИИ+ / ИИ)" else "выключен (только ИИ+)"}")
         refreshUiState()
     }
