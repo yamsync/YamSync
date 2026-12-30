@@ -707,4 +707,78 @@ class WaveHelpersTest {
             ),
         )
     }
+
+    @Test
+    fun remoteLockedTrimmedFiveTrackBatchAvoidsBackToBackWithAvoidFirstArtist() {
+        data class FakeItem(
+            val id: String,
+            val artist: String,
+            val score: Float,
+            val localScore: Float,
+            val isProtected: Boolean = false,
+        )
+
+        val items = listOf(
+            FakeItem("mc1", "magna canta", score = 0.94f, localScore = 0.90f, isProtected = true),
+            FakeItem("e1", "enigma", score = 0.70f, localScore = 0.50f),
+            FakeItem("mc2", "magna canta", score = 0.57f, localScore = 0.40f, isProtected = true),
+            FakeItem("mc3", "magna canta", score = 0.22f, localScore = 0.10f, isProtected = true),
+            FakeItem("gs1", "green sun", score = -0.72f, localScore = -0.90f),
+            FakeItem("ls1", "lesiem", score = -0.99f, localScore = -1.35f),
+            FakeItem("os1", "oliver shanti", score = -1.25f, localScore = -1.55f),
+        )
+
+        val selected = RemoteWaveReranker.selectRerankedRemoteItems(
+            scored = items,
+            phase = WaveMoodPhase.LOCKED,
+            mode = OurWaveMode.PERSONAL,
+            batchSize = 7,
+            scoreOf = { it.score },
+            localScoreOf = { it.localScore },
+            isHardRejected = { false },
+            isProtected = { it.isProtected },
+            primaryArtistKey = { it.artist },
+            avoidFirstArtistKeys = setOf("magna canta"),
+        )
+
+        assertEquals(5, selected.size)
+        assertTrue(selected.first().artist != "magna canta")
+        assertTrue(selected.count { it.artist == "magna canta" } <= 2)
+        for (i in 1 until selected.size) {
+            assertTrue(
+                selected[i].artist != selected[i - 1].artist,
+                "Back-to-back same artist at #${i - 1}/#$i: ${selected.map { it.artist }}",
+            )
+        }
+    }
+
+    @Test
+    fun spaceConsecutiveSameArtistPreventsTailClusterOfLowScoringArtist() {
+        val items = listOf(
+            "sarah brightman" to "sb1",
+            "secret garden" to "sg1",
+            "sarah brightman" to "sb2",
+            "mirko buschiazzo" to "mb1",
+            "gregorian" to "g1",
+            "gregorian" to "g2",
+            "gregorian" to "g3",
+        )
+
+        val spaced = RemoteWaveReranker.spaceConsecutiveSameArtist(
+            items = items,
+            limit = 7,
+            primaryArtistKey = { it.first },
+            avoidFirstArtistKeys = setOf("gregorian"),
+        )
+
+        assertEquals(7, spaced.size)
+        assertEquals(listOf("sb1", "sg1"), spaced.take(2).map { it.second })
+        assertTrue(spaced.first().first != "gregorian")
+        for (i in 1 until spaced.size) {
+            assertTrue(
+                spaced[i].first != spaced[i - 1].first,
+                "Back-to-back same artist at #${i - 1}/#$i: ${spaced.map { it.first }}",
+            )
+        }
+    }
 }

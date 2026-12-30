@@ -257,10 +257,21 @@ internal class RemoteWaveReranker(
                     isProtected(item) || localScoreOf(item) >= LOCKED_TAIL_MIN_SCORE
                 }
                 val cappedEligible = applyPerArtistCap(eligibleRaw, maxPerArtist, primaryArtistKey)
-                if (cappedEligible.size >= minKeep) {
-                    cappedEligible
+                val effectiveEligible = if (cappedEligible.size in minKeep until batchSize) {
+                    val tightenedCap = lockedPerArtistCap(cappedEligible.size)
+                    if (tightenedCap < maxPerArtist) {
+                        applyPerArtistCap(eligibleRaw, tightenedCap, primaryArtistKey)
+                    } else {
+                        cappedEligible
+                    }
                 } else {
-                    val cappedFallback = applyPerArtistCap(sorted, maxPerArtist, primaryArtistKey)
+                    cappedEligible
+                }
+                if (effectiveEligible.size >= minKeep) {
+                    effectiveEligible
+                } else {
+                    val fallbackCap = lockedPerArtistCap(minKeep)
+                    val cappedFallback = applyPerArtistCap(sorted, fallbackCap, primaryArtistKey)
                     if (cappedFallback.size >= minKeep) cappedFallback.take(minKeep) else sorted.take(minKeep)
                 }
             } else {
@@ -365,11 +376,35 @@ internal class RemoteWaveReranker(
             avoidFirstArtistKeys: Set<String> = emptySet(),
         ): List<T> {
             if (items.size <= 1 || limit <= 0) return items.take(limit.coerceAtLeast(0))
+            val targetCount = minOf(limit, items.size)
             val remaining = items.toMutableList()
-            val result = ArrayList<T>(minOf(limit, items.size))
+            val remainingCounts = HashMap<String, Int>(items.size * 2)
+            for (item in items) {
+                val k = primaryArtistKey(item)
+                if (k.isNotEmpty()) {
+                    remainingCounts[k] = (remainingCounts[k] ?: 0) + 1
+                }
+            }
+            val result = ArrayList<T>(targetCount)
             var prevArtist = ""
-            while (result.size < limit && remaining.isNotEmpty()) {
-                val pickIdx = if (prevArtist.isEmpty()) {
+            while (result.size < targetCount && remaining.isNotEmpty()) {
+                val slotsLeft = targetCount - result.size
+                val remainingSize = remaining.size
+                // Place an artist as soon as deferring it another slot would leave too few
+                // non-matching tracks to separate its remaining forced occurrences.
+                var forcedArtist: String? = null
+                for ((artist, count) in remainingCounts) {
+                    if (artist == prevArtist) continue
+                    if (prevArtist.isEmpty() && artist in avoidFirstArtistKeys) continue
+                    val forcedOccurrences = slotsLeft - (remainingSize - count)
+                    if (forcedOccurrences > slotsLeft / 2) {
+                        forcedArtist = artist
+                        break
+                    }
+                }
+                val pickIdx = if (forcedArtist != null) {
+                    remaining.indexOfFirst { primaryArtistKey(it) == forcedArtist }.coerceAtLeast(0)
+                } else if (prevArtist.isEmpty()) {
                     if (avoidFirstArtistKeys.isNotEmpty()) {
                         val nonRecentIdx = remaining.indexOfFirst { item ->
                             val k = primaryArtistKey(item)
@@ -389,6 +424,10 @@ internal class RemoteWaveReranker(
                 val picked = remaining.removeAt(pickIdx)
                 result.add(picked)
                 prevArtist = primaryArtistKey(picked)
+                if (prevArtist.isNotEmpty()) {
+                    val left = (remainingCounts[prevArtist] ?: 1) - 1
+                    if (left > 0) remainingCounts[prevArtist] = left else remainingCounts.remove(prevArtist)
+                }
             }
             return result
         }
