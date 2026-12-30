@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.MonitorHeart
@@ -105,6 +106,11 @@ data class SettingsState(
         io.github.audiz.wave.remote.RemoteWaveConnectionUiState(),
     val waveTelemetryOptIn: Boolean = false,
     val waveTelemetryQueuedCount: Int = 0,
+    val appVersion: String = io.github.audiz.core.BuildInfo.APP_VERSION,
+    val latestUpdate: io.github.audiz.update.UpdateInfo? = null,
+    val isCheckingUpdate: Boolean = false,
+    val updateCheckMessage: String? = null,
+    val canInstallInAppUpdate: Boolean = false,
 )
 
 data class SettingsActions(
@@ -167,6 +173,8 @@ data class SettingsActions(
     val onLoadWaveTelemetryPreview: (suspend () -> io.github.audiz.wave.telemetry.WaveTelemetryPreview)? = null,
     val onRefreshRemoteWavePack: () -> Unit = {},
     val onDisconnectRemoteWave: () -> Unit = {},
+    val onCheckForUpdates: () -> Unit = {},
+    val onStartInAppUpdate: () -> Unit = {},
 )
 
 @Composable
@@ -350,7 +358,8 @@ private enum class SettingsSection(
     Statistics("Статистика и вкус", Icons.Filled.Insights, listOf(SettingsBlock.TasteStatistics)),
     Addons("Дополнения", Icons.Filled.Extension, emptyList()),
     Diagnostics("Диагностика", Icons.Filled.MonitorHeart, listOf(SettingsBlock.Logs)),
-    Support("Поддержать проект", Icons.Filled.FavoriteBorder, listOf(SettingsBlock.Support));
+    Support("Поддержать проект", Icons.Filled.FavoriteBorder, listOf(SettingsBlock.Support)),
+    About("О приложении", Icons.Filled.Info, listOf(SettingsBlock.AppAbout));
 
     fun summary(state: SettingsState): String? = when (this) {
         Sound -> {
@@ -412,6 +421,8 @@ private enum class SettingsSection(
             }
         }.joinToString(" · ")
         Support -> "GitHub и донаты"
+        About -> state.latestUpdate?.let { "Версия ${state.appVersion} · Доступна ${it.version}" }
+            ?: "Версия ${state.appVersion}"
         Account, Diagnostics -> null
     }
 }

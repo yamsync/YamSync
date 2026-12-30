@@ -106,8 +106,26 @@ fun App(
     val supportScope = rememberCoroutineScope()
     val starPromptManager = remember { io.github.audiz.support.StarPromptManager() }
 
-    // 🔄 Фоновая проверка новой версии (ошибки сети игнорируются)
-    val updateManager = remember { io.github.audiz.update.UpdateManager() }
+    val updateManager = remember(searchViewModel) {
+        io.github.audiz.update.UpdateManager(proxyProvider = { searchViewModel.proxySettings })
+    }
+    val platformAppUpdater = remember(searchViewModel) {
+        io.github.audiz.update.createPlatformAppUpdater(proxyProvider = { searchViewModel.proxySettings })
+    }
+    val inAppUpdateController = remember(updateManager, platformAppUpdater, supportScope) {
+        io.github.audiz.update.InAppUpdateController(
+            updateManager = updateManager,
+            installer = platformAppUpdater,
+            scope = supportScope,
+        )
+    }
+    val requestInstallPermission = io.github.audiz.update.rememberInstallPermissionRequester(
+        onResult = inAppUpdateController::onInstallPermissionResult,
+        onUnavailable = inAppUpdateController::onPermissionSettingsUnavailable,
+    )
+    LaunchedEffect(inAppUpdateController) {
+        inAppUpdateController.cleanupStaleUpdates()
+    }
     LaunchedEffect(updateManager.nextCheckAt) {
         updateManager.nextCheckAt?.let { scheduledAt ->
             delay((scheduledAt - currentTimeMillis()).coerceAtLeast(0L))
@@ -116,6 +134,7 @@ fun App(
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         searchViewModel.setAppForeground(true)
+        inAppUpdateController.onInstallPermissionResult()
         supportScope.launch { updateManager.checkForUpdates() }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -597,6 +616,9 @@ fun App(
                                         updateManager.availableUpdate?.let { update ->
                                             io.github.audiz.ui.UpdateBanner(
                                                 update = update,
+                                                canInstallInApp = inAppUpdateController.isSupported,
+                                                inAppUpdateState = inAppUpdateController.state,
+                                                onStartInAppUpdate = inAppUpdateController::startUpdate,
                                                 onDismiss = { updateManager.dismiss() },
                                                 modifier = Modifier.fillMaxWidth()
                                             )
@@ -1033,6 +1055,9 @@ fun App(
                 openPlayingPlaylist = openPlayingPlaylist,
                 supportScope = supportScope,
                 starPromptManager = starPromptManager,
+                updateManager = updateManager,
+                inAppUpdateController = inAppUpdateController,
+                onRequestInstallPermission = requestInstallPermission,
             )
 
             AppNotificationOverlay(

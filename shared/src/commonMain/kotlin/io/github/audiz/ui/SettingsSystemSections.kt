@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SystemUpdateAlt
 import io.github.audiz.isPlatformPickerSupported
 import io.github.audiz.launchDirectoryPicker
 import androidx.compose.material3.*
@@ -1103,6 +1104,144 @@ internal fun LogsSettings(state: SettingsState, actions: SettingsActions) {
                     uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             )
+        }
+    }
+}
+
+@Composable
+internal fun AppAboutSettings(state: SettingsState, actions: SettingsActions) {
+    val uriHandler = LocalUriHandler.current
+    val latest = state.latestUpdate
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "YamSync",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Текущая версия: v${state.appVersion}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (latest != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SystemUpdateAlt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Доступно обновление v${latest.version}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (state.canInstallInAppUpdate) {
+                                "Можно загрузить и установить прямо из приложения"
+                            } else {
+                                "Релиз доступен на странице GitHub"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        } else if (!state.updateCheckMessage.isNullOrBlank()) {
+            Text(
+                text = state.updateCheckMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (latest != null) {
+                Button(
+                    onClick = {
+                        if (state.canInstallInAppUpdate) {
+                            actions.onStartInAppUpdate()
+                        } else {
+                            runCatching { uriHandler.openUri(latest.url) }
+                        }
+                    },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(
+                        imageVector = if (state.canInstallInAppUpdate) Icons.Filled.SystemUpdateAlt else Icons.Filled.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (state.canInstallInAppUpdate) {
+                            "Обновить до v${latest.version}"
+                        } else {
+                            "Открыть v${latest.version}"
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = actions.onCheckForUpdates,
+                enabled = !state.isCheckingUpdate,
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+            ) {
+                if (state.isCheckingUpdate) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (state.isCheckingUpdate) "Проверка…" else "Проверить обновления",
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }

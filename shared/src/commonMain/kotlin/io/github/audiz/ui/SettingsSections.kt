@@ -68,6 +68,7 @@ internal enum class SettingsBlock {
     WaveLoopProtection,
     Storage,
     Support,
+    AppAbout,
     Logs,
     HomeBackgrounds,
     HomeSections,
@@ -103,6 +104,7 @@ internal enum class SettingsBlock {
             WaveLoopProtection -> WaveLoopProtectionSettings(state, actions)
             Storage -> StorageSettings(state, actions)
             Support -> SupportSettings(actions)
+            AppAbout -> AppAboutSettings(state, actions)
             Logs -> LogsSettings(state, actions)
             AiFilter -> AiFilterSettings(state, actions)
             TrackOverride -> TrackOverrideSettings(state, actions)

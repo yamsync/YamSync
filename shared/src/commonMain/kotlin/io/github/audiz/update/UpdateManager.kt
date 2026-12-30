@@ -5,36 +5,32 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.audiz.AppConfigKeys
 import io.github.audiz.DispatcherIO
-import io.github.audiz.api.ApiSessionContext
 import io.github.audiz.core.BuildInfo
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.loadAppConfig
+import io.github.audiz.network.ProxySettings
+import io.github.audiz.network.createPlatformHttpClient
 import io.github.audiz.saveAppConfig
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
-import io.ktor.client.plugins.timeout
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.withContext
 
 data class UpdateInfo(val version: String, val url: String)
 
-/**
- * Проверяет наличие новой версии приложения в GitHub Releases.
- * При сетевой ошибке сохраняет ранее полученные данные.
- */
 class UpdateManager(
     private val currentVersion: String = BuildInfo.APP_VERSION,
     private val now: () -> Long = ::currentTimeMillis,
     private val readConfig: (String) -> String? = ::loadAppConfig,
     private val writeConfig: (String, String) -> Unit = ::saveAppConfig,
-    private val fetchRelease: (suspend () -> UpdateInfo?)? = null
+    private val fetchRelease: (suspend () -> UpdateInfo?)? = null,
+    private val proxyProvider: () -> ProxySettings? = { null },
 ) {
     private val checkMutex = Mutex()
     private var retryAfter = 0L
@@ -46,7 +42,15 @@ class UpdateManager(
     var availableUpdate by mutableStateOf<UpdateInfo?>(null)
         private set
 
-    /** Показывает кеш сразу и обновляет его не реже раза в сутки при доступной сети. */
+    var latestUpdate by mutableStateOf<UpdateInfo?>(null)
+        private set
+
+    var isChecking by mutableStateOf(false)
+        private set
+
+    var manualCheckMessage by mutableStateOf<String?>(null)
+        private set
+
     suspend fun checkForUpdates() = checkMutex.withLock {
         val cached = withContext(DispatcherIO) {
             val version = readConfig(AppConfigKeys.KNOWN_LATEST_VERSION)?.takeIf { it.isNotBlank() }
@@ -82,18 +86,57 @@ class UpdateManager(
         nextCheckAt = completedAt + CHECK_INTERVAL_MS
     }
 
-    private fun publish(info: UpdateInfo?) {
-        availableUpdate = info?.takeIf { isNewer(it.version, currentVersion) && it.version != dismissedVersion }
+    suspend fun checkNow() = checkMutex.withLock {
+        isChecking = true
+        manualCheckMessage = null
+        try {
+            val latest = if (fetchRelease != null) fetchRelease.invoke() else fetchLatestRelease()
+            if (latest == null || parse(latest.version) == null) {
+                manualCheckMessage = "Не удалось проверить обновления. Проверьте подключение к сети."
+                return@withLock
+            }
+            val completedAt = now()
+            withContext(DispatcherIO) {
+                writeConfig(AppConfigKeys.KNOWN_LATEST_VERSION, latest.version)
+                writeConfig(AppConfigKeys.KNOWN_LATEST_RELEASE_URL, latest.url)
+                writeConfig(AppConfigKeys.LAST_UPDATE_CHECK_AT, completedAt.toString())
+            }
+            retryAfter = 0L
+            dismissedVersion = null
+            publish(latest)
+            nextCheckAt = completedAt + CHECK_INTERVAL_MS
+            manualCheckMessage = if (latestUpdate != null) {
+                "Доступна новая версия v${latest.version}"
+            } else {
+                "Установлена актуальная версия"
+            }
+        } finally {
+            isChecking = false
+        }
     }
 
-    /** Скрывает эту версию до следующего запуска; новый релиз снова покажет баннер. */
+    private fun publish(info: UpdateInfo?) {
+        val newer = info?.takeIf { isNewer(it.version, currentVersion) }
+        latestUpdate = newer
+        availableUpdate = newer?.takeIf { it.version != dismissedVersion }
+    }
+
     fun dismiss() {
         dismissedVersion = availableUpdate?.version
         availableUpdate = null
     }
 
     private suspend fun fetchLatestRelease(): UpdateInfo? = withContext(DispatcherIO) {
-        val client = ApiSessionContext.createDefaultHttpClient()
+        val activeProxy = proxyProvider()?.takeIf { it.appliesToExternal() }
+        val client = createPlatformHttpClient(activeProxy) {
+            followRedirects = true
+            expectSuccess = false
+            install(HttpTimeout) {
+                requestTimeoutMillis = REQUEST_TIMEOUT_MS
+                connectTimeoutMillis = REQUEST_TIMEOUT_MS
+                socketTimeoutMillis = REQUEST_TIMEOUT_MS
+            }
+        }
         try {
             val response = client.get(LATEST_RELEASE_API) {
                 header("Accept", "application/vnd.github+json")
@@ -101,10 +144,8 @@ class UpdateManager(
                 timeout { requestTimeoutMillis = REQUEST_TIMEOUT_MS }
             }
             if (!response.status.isSuccess()) return@withContext null
-            val json = Json.parseToJsonElement(response.bodyAsText()).jsonObject
-            val tag = json["tag_name"]?.jsonPrimitive?.content ?: return@withContext null
-            val url = json["html_url"]?.jsonPrimitive?.content ?: RELEASES_PAGE
-            UpdateInfo(version = tag.removePrefix("v"), url = url)
+            val details = parseGitHubReleaseDetails(response.bodyAsText()) ?: return@withContext null
+            UpdateInfo(version = details.version, url = details.releasePageUrl)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -116,7 +157,7 @@ class UpdateManager(
 
     companion object {
         const val RELEASES_PAGE = "https://github.com/yamsync/YamSync/releases/latest"
-        private const val LATEST_RELEASE_API = "https://api.github.com/repos/yamsync/YamSync/releases/latest"
+        internal const val LATEST_RELEASE_API = "https://api.github.com/repos/yamsync/YamSync/releases/latest"
         internal const val CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
         private const val RETRY_INTERVAL_MS = 60 * 60 * 1000L
         private const val REQUEST_TIMEOUT_MS = 8_000L

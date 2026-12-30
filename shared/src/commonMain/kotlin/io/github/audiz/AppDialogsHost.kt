@@ -25,9 +25,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.audiz.core.BuildInfo
 import io.github.audiz.player.PlayerActions
 import io.github.audiz.player.PlayerUiState
 import io.github.audiz.playlist.PlaylistDownloadReport
@@ -38,6 +40,7 @@ import io.github.audiz.ui.AddToPlaylistUiState
 import io.github.audiz.ui.AppDialog
 import io.github.audiz.ui.AppNavigationState
 import io.github.audiz.ui.EqualizerDialog
+import io.github.audiz.ui.InAppUpdateDialog
 import io.github.audiz.ui.LogsDialog
 import io.github.audiz.ui.LyricsDialog
 import io.github.audiz.ui.PlayerTrackRemovalDialog
@@ -56,6 +59,8 @@ import io.github.audiz.ui.WaveThemesDialog
 import io.github.audiz.ui.WaveThemesUiState
 import io.github.audiz.ui.playlists.DeletePlaylistConfirmDialog
 import io.github.audiz.ui.sync.YamSyncDialog
+import io.github.audiz.update.InAppUpdateController
+import io.github.audiz.update.UpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -74,7 +79,11 @@ internal fun AppDialogsHost(
     openPlayingPlaylist: () -> Unit,
     supportScope: CoroutineScope,
     starPromptManager: StarPromptManager,
+    updateManager: UpdateManager,
+    inAppUpdateController: InAppUpdateController,
+    onRequestInstallPermission: () -> Unit,
 ) {
+    val uriHandler = LocalUriHandler.current
     val chooseWallpaper = rememberWallpaperPicker(
         onResult = searchViewModel.wallpaperCoordinator::setCustomWallpaper,
         onUnavailable = searchViewModel.wallpaperCoordinator::showWallpaperPickerUnavailable,
@@ -142,6 +151,11 @@ internal fun AppDialogsHost(
             remoteWaveState = searchViewModel.remoteWaveConnectionState,
             waveTelemetryOptIn = searchViewModel.isWaveTelemetryOptIn,
             waveTelemetryQueuedCount = searchViewModel.waveTelemetryQueuedCount,
+            appVersion = BuildInfo.APP_VERSION,
+            latestUpdate = updateManager.latestUpdate,
+            isCheckingUpdate = updateManager.isChecking,
+            updateCheckMessage = updateManager.manualCheckMessage,
+            canInstallInAppUpdate = inAppUpdateController.isSupported,
         ),
         actions = SettingsActions(
             onClose = {
@@ -216,6 +230,8 @@ internal fun AppDialogsHost(
             onLoadWaveTelemetryPreview = searchViewModel::loadWaveTelemetryPreview,
             onRefreshRemoteWavePack = { searchViewModel.refreshRemoteWavePersonalPack(force = true) },
             onDisconnectRemoteWave = searchViewModel::disconnectRemoteWave,
+            onCheckForUpdates = { supportScope.launch { updateManager.checkNow() } },
+            onStartInAppUpdate = inAppUpdateController::startUpdate,
         )
     )
 
@@ -507,6 +523,25 @@ internal fun AppDialogsHost(
             onDismiss = { searchViewModel.dismissPlaylistDownloadReport() }
         )
     }
+
+    InAppUpdateDialog(
+        state = inAppUpdateController.state,
+        targetVersion = inAppUpdateController.targetVersion
+            ?: updateManager.latestUpdate?.version
+            ?: updateManager.availableUpdate?.version,
+        onCancel = inAppUpdateController::cancel,
+        onRetry = inAppUpdateController::retry,
+        onInstallReady = inAppUpdateController::installReady,
+        onRequestInstallPermission = onRequestInstallPermission,
+        onOpenReleasePage = {
+            val url = updateManager.latestUpdate?.url
+                ?: updateManager.availableUpdate?.url
+                ?: UpdateManager.RELEASES_PAGE
+            inAppUpdateController.dismiss()
+            runCatching { uriHandler.openUri(url) }
+        },
+        onDismiss = inAppUpdateController::dismiss,
+    )
 }
 
 @Composable
