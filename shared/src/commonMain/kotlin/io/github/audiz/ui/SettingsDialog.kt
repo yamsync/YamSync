@@ -173,6 +173,7 @@ data class SettingsActions(
     val onLoadWaveTelemetryPreview: (suspend () -> io.github.audiz.wave.telemetry.WaveTelemetryPreview)? = null,
     val onRefreshRemoteWavePack: () -> Unit = {},
     val onDisconnectRemoteWave: () -> Unit = {},
+    val onStartWaveFromSettings: () -> Unit = {},
     val onCheckForUpdates: () -> Unit = {},
     val onStartInAppUpdate: () -> Unit = {},
 )

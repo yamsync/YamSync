@@ -802,4 +802,36 @@ class RemoteWaveClientTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `onboarding starter artist search and cold-start taste profile work without likes`() {
+        val map = ArtistVectorMap.parse(resolveResourceFile("artist_vectors.bin").readBytes())
+
+        val starters = map.starterOnboardingArtists(listOf("Кино", "Linkin Park", "Enigma", "Coldplay"), limit = 12)
+        assertTrue(starters.size >= 4, "Expected starter list populated from catalog, got $starters")
+        assertTrue(starters.any { it.equals("Enigma", ignoreCase = true) })
+
+        val matches = map.searchArtistsByName("linkin", limit = 10)
+        assertTrue(matches.any { it.equals("Linkin Park", ignoreCase = true) }, "Expected Linkin Park in $matches")
+
+        val profile = io.github.audiz.wave.OurWaveRanker.buildTasteProfile(
+            likes = emptyList(),
+            implicitArtistScores = emptyMap(),
+            nowMs = 1_800_000_000_000L,
+            explicitPositiveArtists = mapOf("linkin park" to 3.0f, "enigma" to 3.0f),
+        )
+        assertEquals(3.0f, profile.artistWeights["linkin park"])
+        assertEquals(3.0f, profile.artistWeights["enigma"])
+
+        val remoteTaste = io.github.audiz.wave.RemoteWaveRequestBuilder.buildRemoteTasteArtists(
+            profile = profile,
+            likes = emptyList(),
+            aggTaste = io.github.audiz.wave.microai.MicroAiCrdt.aggregate(emptyMap()),
+            sessionMood = io.github.audiz.wave.OurWaveSessionSnapshot.EMPTY,
+            vectorMap = map,
+            limit = 10,
+        )
+        assertTrue(remoteTaste.any { it.artist.equals("Enigma", ignoreCase = true) })
+        assertTrue(remoteTaste.any { it.artist.equals("Linkin Park", ignoreCase = true) })
+    }
 }

@@ -23,6 +23,7 @@ internal object OurWaveSeedSelector {
         nowMs: Long,
         softLikedEntries: List<TrackPlayStatEntry> = emptyList(),
         recentHighSkipArtists: Map<String, Float> = emptyMap(),
+        explicitPositiveArtists: Map<String, Float> = emptyMap(),
     ): OurWaveTasteProfile {
         val artistWeights = HashMap<String, Float>()
         val genreWeights = HashMap<String, Float>()
@@ -58,6 +59,17 @@ internal object OurWaveSeedSelector {
             val normGenre = entry.genre?.let(::normalizeTrackTastePart).orEmpty()
             if (normGenre.isNotEmpty()) {
                 genreWeights[normGenre] = (genreWeights[normGenre] ?: 0f) + 0.4f
+            }
+        }
+
+        for ((rawArtist, explicitWeight) in explicitPositiveArtists) {
+            if (explicitWeight <= 0f) continue
+            val norm = normalizeTrackTastePart(rawArtist)
+            if (norm.isNotEmpty()) {
+                val existing = artistWeights[norm] ?: 0f
+                if (explicitWeight > existing) {
+                    artistWeights[norm] = explicitWeight
+                }
             }
         }
 

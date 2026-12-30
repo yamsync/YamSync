@@ -152,6 +152,21 @@ internal class WaveHomeScenesCoordinator(
                 tasteCounts[name] = (tasteCounts[name] ?: 0f) + 1f
             }
         }
+        if (tasteCounts.size < RecSysWaveClient.MAX_TASTE_ARTISTS) {
+            val existingLower = tasteCounts.keys.mapTo(HashSet()) { it.lowercase() }
+            val explicitPositive = tasteModelStore.snapshotAggregated().artistTaste.entries
+                .asSequence()
+                .filter { it.key.isNotBlank() && it.value.posW >= 1.0f && it.value.posW > it.value.negW * 1.5f }
+                .sortedByDescending { it.value.posW }
+            for ((artistKey, taste) in explicitPositive) {
+                if (tasteCounts.size >= RecSysWaveClient.MAX_TASTE_ARTISTS) break
+                val slot = map?.findSlotByName(artistKey) ?: -1
+                val display = if (slot >= 0 && map != null) map.displayName(slot) else artistKey
+                if (display.isNotBlank() && existingLower.add(display.lowercase())) {
+                    tasteCounts[display] = taste.posW.coerceIn(1f, 5f)
+                }
+            }
+        }
         val tasteArtists = tasteCounts.entries
             .sortedByDescending { it.value }
             .take(RecSysWaveClient.MAX_TASTE_ARTISTS)

@@ -100,12 +100,14 @@ internal object OurWaveRanker {
         nowMs: Long,
         softLikedEntries: List<TrackPlayStatEntry> = emptyList(),
         recentHighSkipArtists: Map<String, Float> = emptyMap(),
+        explicitPositiveArtists: Map<String, Float> = emptyMap(),
     ): OurWaveTasteProfile = OurWaveSeedSelector.buildTasteProfile(
         likes = likes,
         implicitArtistScores = implicitArtistScores,
         nowMs = nowMs,
         softLikedEntries = softLikedEntries,
         recentHighSkipArtists = recentHighSkipArtists,
+        explicitPositiveArtists = explicitPositiveArtists,
     )
 
     internal fun eraBucketFor(year: Int?): String? = OurWaveSeedSelector.eraBucketFor(year)

@@ -2,6 +2,7 @@ package io.github.audiz
 
 object AppConfigKeys {
     const val STAR_PROMPT_STATE = "star_prompt_state"
+    const val ONBOARDING_COMPLETED = "onboarding_completed"
     // Preserve the mode selected before switching to the bundled database.
     const val AI_FILTER_MODE = "slopless_mode"
     const val BACKGROUND_PATTERN = "background_pattern"

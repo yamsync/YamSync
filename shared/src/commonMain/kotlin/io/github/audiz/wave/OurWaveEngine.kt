@@ -243,6 +243,12 @@ class OurWaveEngine internal constructor(
         val fatiguedKeys = statsView.fatiguedKeys(now)
         val softLikedEntries = statsView.softLikedEntries(minCompletions = 2)
         val likes = likedTracksStore.allEntriesSortedNewestFirst()
+        val explicitPositiveArtists = tasteModelStore?.snapshotAggregated()?.artistTaste
+            ?.entries
+            ?.asSequence()
+            ?.filter { it.key.isNotBlank() && it.value.posW >= 1.0f && it.value.posW > it.value.negW * 1.5f }
+            ?.associate { it.key to it.value.posW.coerceAtMost(3.0f) }
+            .orEmpty()
         val profile = OurWaveRanker.buildTasteProfile(
             likes = likes,
             implicitArtistScores = recentPlaybackHistory.artistImplicitScores(
@@ -255,6 +261,7 @@ class OurWaveEngine internal constructor(
                 currentNowMs = now,
                 fatiguedTrackKeys = fatiguedKeys,
             ),
+            explicitPositiveArtists = explicitPositiveArtists,
         )
         val excludedNormalized = excludedIds.mapTo(HashSet()) { normalizeCanonicalTrackId(it) }
         val excludedTasteKeys = HashSet<String>(recentPastTracks.size * 2)

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.material.icons.filled.Visibility
@@ -540,6 +541,7 @@ internal fun WaveConnectionSettings(state: SettingsState, actions: SettingsActio
         onToggleAbTestEnabled = actions.onToggleRemoteWaveAbTestEnabled,
         onRefreshPack = actions.onRefreshRemoteWavePack,
         onDisconnect = actions.onDisconnectRemoteWave,
+        onStartMyWave = actions.onStartWaveFromSettings,
     )
 
     Spacer(modifier = Modifier.height(14.dp))
@@ -655,7 +657,9 @@ private fun RemoteWaveServerSettingsCard(
     onToggleAbTestEnabled: (Boolean) -> Unit,
     onRefreshPack: () -> Unit,
     onDisconnect: () -> Unit,
+    onStartMyWave: () -> Unit,
 ) {
+    val uriHandler = LocalUriHandler.current
     val clipboardManager = LocalClipboardManager.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -753,6 +757,15 @@ private fun RemoteWaveServerSettingsCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                OutlinedButton(
+                    onClick = { uriHandler.openUri(YAMSYNC_TELEGRAM_BOT_URL) },
+                    enabled = !remote.isActivating,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Открыть @YamSync_bot", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
                 TextButton(
                     onClick = {
                         showManualInput = !showManualInput
@@ -836,6 +849,16 @@ private fun RemoteWaveServerSettingsCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (remote.statusMessage?.startsWith("Подключено") == true) {
+                    Button(
+                        onClick = onStartMyWave,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Запустить Мою Волну", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                }
                 FilledTonalButton(
                     onClick = onRefreshPack,
                     enabled = !remote.isSyncingPack,

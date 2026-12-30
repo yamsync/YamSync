@@ -777,6 +777,19 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val remoteWaveConnectionState: RemoteWaveConnectionUiState get() = waveRuntime.remoteConnectionState
     val isWaveTelemetryOptIn: Boolean get() = settingsManager.isWaveTelemetryOptIn
     val waveTelemetryQueuedCount: Int get() = waveRuntime.telemetryQueueStore.queuedEventsCount
+    val shouldShowOnboarding: Boolean get() = !settingsManager.isOnboardingCompleted
+    val artistCatalogRevision: Int get() = waveRuntime.artistCatalogRevision
+
+    fun defaultOnboardingStarterArtists(): List<String> = waveRuntime.defaultOnboardingStarterArtists()
+    fun searchOnboardingArtists(query: String): List<String> = waveRuntime.searchOnboardingArtists(query)
+    fun applyOnboardingStarterArtists(artists: List<String>) = waveRuntime.applyOnboardingStarterArtists(artists)
+
+    fun completeOnboarding(startWave: Boolean) {
+        settingsManager.markOnboardingCompleted()
+        if (startWave) {
+            loadInitialWave(autoPlay = true)
+        }
+    }
 
     suspend fun loadWaveTelemetryPreview(): WaveTelemetryPreview = waveRuntime.loadWaveTelemetryPreview()
 
@@ -1218,6 +1231,11 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                     !playbackManager.isPaused
             },
         )
+        if (!settingsManager.isOnboardingCompleted &&
+            (settingsManager.currentAccessToken.isNotBlank() || waveRuntime.remoteConnectionState.isConnected)
+        ) {
+            settingsManager.markOnboardingCompleted()
+        }
         CoverImageLoader.repository = repository
         waveManager.attachPlayback(playbackManager)
         playbackManager.isTrackLiked = { id ->

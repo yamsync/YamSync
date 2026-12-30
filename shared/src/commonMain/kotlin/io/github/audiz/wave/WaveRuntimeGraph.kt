@@ -1,5 +1,8 @@
 package io.github.audiz.wave
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.dsp.TrackAudioFeatures
@@ -15,6 +18,7 @@ import io.github.audiz.player.RecentPlaybackHistory
 import io.github.audiz.player.TrackLoudnessStore
 import io.github.audiz.player.TrackPlayStatsStore
 import io.github.audiz.util.AppLogger
+import io.github.audiz.wave.microai.ArtistNameNormalizer
 import io.github.audiz.wave.microai.ArtistVectorMap
 import io.github.audiz.wave.microai.DeadTrackIdsStore
 import io.github.audiz.wave.microai.MicroAiAssetLoader
@@ -80,6 +84,9 @@ internal class WaveRuntimeGraph(
     var artistVectorMap: ArtistVectorMap? = null
         private set
 
+    var artistCatalogRevision by mutableIntStateOf(0)
+        private set
+
     @Volatile
     var seedCatalog: SeedCatalog? = null
         private set
@@ -137,6 +144,7 @@ internal class WaveRuntimeGraph(
             if (updated.seedCatalog != null) {
                 seedCatalog = updated.seedCatalog
             }
+            artistCatalogRevision++
             refreshDailyTasteScenes()
         },
         onManagedYouTubeAccessChanged = onManagedYouTubeAccessChanged,
@@ -321,6 +329,7 @@ internal class WaveRuntimeGraph(
                 val loaded = assetLoader.loadAssets()
                 artistVectorMap = loaded.vectorMap
                 seedCatalog = loaded.seedCatalog
+                artistCatalogRevision++
                 AppLogger.i(
                     "WaveAssets",
                     "Загружены данные рекомендаций (артистов=${loaded.vectorMap.artistCount}, " +
@@ -399,6 +408,35 @@ internal class WaveRuntimeGraph(
         homeScenesCoordinator.refreshDailyTasteScenes()
     }
 
+    fun defaultOnboardingStarterArtists(limit: Int = 20): List<String> =
+        artistVectorMap?.starterOnboardingArtists(DEFAULT_STARTER_ARTISTS, limit).orEmpty()
+
+    fun searchOnboardingArtists(query: String, limit: Int = 24): List<String> =
+        artistVectorMap?.searchArtistsByName(query, limit).orEmpty()
+
+    fun applyOnboardingStarterArtists(artistNames: List<String>) {
+        val unique = artistNames
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .take(12)
+            .toList()
+        if (unique.isEmpty()) return
+        for (name in unique) {
+            val key = ArtistNameNormalizer.normalizeArtistMatchKey(name)
+            if (key.isNotEmpty()) {
+                tasteModelStore.recordExplicitArtistPreference(
+                    artistKey = key,
+                    positive = true,
+                    weight = 3.0f,
+                )
+            }
+        }
+        refreshDailyTasteScenes()
+        refreshRemotePersonalPack(force = true)
+    }
+
     fun close() {
         artistSimilarityStore.close()
         tasteModelStore.close()
@@ -406,5 +444,34 @@ internal class WaveRuntimeGraph(
         traceLogger.close()
         telemetryUploader.close()
         telemetryQueueStore.close()
+    }
+
+    companion object {
+        private val DEFAULT_STARTER_ARTISTS = listOf(
+            "Кино",
+            "Король и Шут",
+            "Земфира",
+            "Сплин",
+            "Би-2",
+            "Miyagi & Эндшпиль",
+            "Скриптонит",
+            "Баста",
+            "Монеточка",
+            "Три дня дождя",
+            "Linkin Park",
+            "Imagine Dragons",
+            "Coldplay",
+            "Arctic Monkeys",
+            "The Weeknd",
+            "Billie Eilish",
+            "Daft Punk",
+            "Depeche Mode",
+            "Metallica",
+            "Rammstein",
+            "Hans Zimmer",
+            "Ludovico Einaudi",
+            "Nirvana",
+            "Queen",
+        )
     }
 }

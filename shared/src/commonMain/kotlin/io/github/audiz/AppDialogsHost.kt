@@ -43,6 +43,9 @@ import io.github.audiz.ui.EqualizerDialog
 import io.github.audiz.ui.InAppUpdateDialog
 import io.github.audiz.ui.LogsDialog
 import io.github.audiz.ui.LyricsDialog
+import io.github.audiz.ui.OnboardingActions
+import io.github.audiz.ui.OnboardingOverlay
+import io.github.audiz.ui.OnboardingUiState
 import io.github.audiz.ui.PlayerTrackRemovalDialog
 import io.github.audiz.ui.PlaylistsDialog
 import io.github.audiz.ui.PlaylistsDialogActions
@@ -230,9 +233,33 @@ internal fun AppDialogsHost(
             onLoadWaveTelemetryPreview = searchViewModel::loadWaveTelemetryPreview,
             onRefreshRemoteWavePack = { searchViewModel.refreshRemoteWavePersonalPack(force = true) },
             onDisconnectRemoteWave = searchViewModel::disconnectRemoteWave,
+            onStartWaveFromSettings = {
+                nav.settingsExpanded = false
+                openWaveSectionOnShow = false
+                searchViewModel.loadInitialWave(autoPlay = true)
+            },
             onCheckForUpdates = { supportScope.launch { updateManager.checkNow() } },
             onStartInAppUpdate = inAppUpdateController::startUpdate,
         )
+    )
+
+    OnboardingOverlay(
+        visible = searchViewModel.shouldShowOnboarding && !nav.settingsExpanded,
+        state = OnboardingUiState(
+            hasYandexToken = searchViewModel.currentAccessToken.isNotBlank(),
+            authStatusMessage = searchViewModel.authStatusMessage,
+            remoteWaveState = searchViewModel.remoteWaveConnectionState,
+            artistCatalogRevision = searchViewModel.artistCatalogRevision,
+        ),
+        actions = OnboardingActions(
+            onSaveYandexToken = { token, onComplete -> searchViewModel.saveNewToken(token, onComplete) },
+            onClearAuthStatus = { searchViewModel.authStatusMessage = null },
+            onActivateRemoteWaveTicket = { ticket -> searchViewModel.activateRemoteWaveTicket(ticket) },
+            onDefaultStarterArtists = searchViewModel::defaultOnboardingStarterArtists,
+            onSearchArtists = { query -> searchViewModel.searchOnboardingArtists(query) },
+            onApplyStarterArtists = searchViewModel::applyOnboardingStarterArtists,
+            onFinish = searchViewModel::completeOnboarding,
+        ),
     )
 
     when (val current = dialog) {

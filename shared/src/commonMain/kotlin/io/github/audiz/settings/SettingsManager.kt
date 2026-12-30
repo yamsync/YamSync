@@ -96,6 +96,17 @@ class SettingsManager(
     )
         private set
 
+    var isOnboardingCompleted by mutableStateOf(
+        loadAppConfig(AppConfigKeys.ONBOARDING_COMPLETED) == "true"
+    )
+        private set
+
+    fun markOnboardingCompleted() {
+        if (isOnboardingCompleted) return
+        isOnboardingCompleted = true
+        saveAppConfig(AppConfigKeys.ONBOARDING_COMPLETED, "true")
+    }
+
     var isUiWatchdogEnabled by mutableStateOf(loadAppConfig(AppConfigKeys.UI_WATCHDOG_ENABLED) == "true")
         private set
 

@@ -153,6 +153,75 @@ internal class ArtistVectorMap private constructor(
 
     fun displayName(slot: Int): String = decodedDisplayNames[slot]
 
+    fun searchArtistsByName(query: String, limit: Int = 24): List<String> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty() || artistCount == 0 || limit <= 0) return emptyList()
+        val needle = trimmed.lowercase()
+        val exact = ArrayList<Pair<Int, String>>(4)
+        val prefix = ArrayList<Pair<Int, String>>(limit * 2)
+        val contains = ArrayList<Pair<Int, String>>(limit * 2)
+        val names = decodedDisplayNames
+        for (slot in 0 until artistCount) {
+            if (aiLevel(slot) >= 2) continue
+            val name = names[slot]
+            if (name.isBlank()) continue
+            val lower = name.lowercase()
+            when {
+                lower == needle -> exact.add(slot to name)
+                lower.startsWith(needle) -> prefix.add(slot to name)
+                needle.length >= 2 && lower.contains(needle) -> contains.add(slot to name)
+            }
+        }
+        val order = compareByDescending<Pair<Int, String>> { popularityBucket(it.first) }
+            .thenBy { it.second.length }
+            .thenBy { it.second.lowercase() }
+        exact.sortWith(order)
+        prefix.sortWith(order)
+        contains.sortWith(order)
+
+        val seen = HashSet<String>(limit * 2)
+        val out = ArrayList<String>(limit)
+        for (bucket in listOf(exact, prefix, contains)) {
+            for ((_, name) in bucket) {
+                if (seen.add(name.lowercase())) {
+                    out.add(name)
+                    if (out.size >= limit) return out
+                }
+            }
+        }
+        return out
+    }
+
+    fun starterOnboardingArtists(preferredNames: List<String>, limit: Int = 20): List<String> {
+        if (artistCount == 0 || limit <= 0) return emptyList()
+        val seen = HashSet<String>(limit * 2)
+        val out = ArrayList<String>(limit)
+        for (candidate in preferredNames) {
+            val slot = findSlotByName(candidate)
+            if (slot < 0 || aiLevel(slot) >= 2) continue
+            val display = displayName(slot)
+            if (display.isNotBlank() && seen.add(display.lowercase())) {
+                out.add(display)
+                if (out.size >= limit) return out
+            }
+        }
+        if (out.size < limit) {
+            val familyCount = HashMap<Int, Int>()
+            for (slot in 0 until artistCount) {
+                if (aiLevel(slot) >= 2 || popularityBucket(slot) < 2) continue
+                val fam = familyId(slot)
+                if ((familyCount[fam] ?: 0) >= 3) continue
+                val display = displayName(slot)
+                if (display.isNotBlank() && seen.add(display.lowercase())) {
+                    out.add(display)
+                    familyCount[fam] = (familyCount[fam] ?: 0) + 1
+                    if (out.size >= limit) break
+                }
+            }
+        }
+        return out
+    }
+
     fun decodeVectorInto(slot: Int, dest: FloatArray): Boolean {
         if (slot < 0 || slot >= artistCount || dest.size < DIM) return false
         val base = slot * DIM
