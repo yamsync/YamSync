@@ -184,11 +184,41 @@ class LocalTrackResolver(
         return getDownloadedTrackPath(artist, formatTrackTitle(title, version))
     }
 
-    fun getDownloadedTrackPath(artist: String, title: String): String? {
+    fun getDownloadedTrackPath(artist: String, title: String): String? =
+        resolveDownloadedTrackPath(artist = artist, title = title, allowCommaPrimaryFallback = true)
+
+    fun getDownloadedTrackPathExact(artist: String, title: String): String? =
+        resolveDownloadedTrackPath(artist = artist, title = title, allowCommaPrimaryFallback = false)
+
+    fun getDownloadedTrackPathForArtists(
+        artists: List<String>,
+        title: String,
+        allowPrimaryArtistFallback: Boolean = true,
+    ): String? {
+        val cleanedArtists = artists.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+        if (cleanedArtists.isEmpty()) return getDownloadedTrackPathExact("", title)
+        val joined = cleanedArtists.joinToString(", ")
+        getDownloadedTrackPathExact(joined, title)?.let { return it }
+        val primary = cleanedArtists.first()
+        if (allowPrimaryArtistFallback && primary != joined) {
+            getDownloadedTrackPathExact(primary, title)?.let { return it }
+        }
+        return null
+    }
+
+    private fun resolveDownloadedTrackPath(
+        artist: String,
+        title: String,
+        allowCommaPrimaryFallback: Boolean,
+    ): String? {
         val cleanArtist = artist.trim()
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) return null
-        val cacheKey = "$cleanArtist::$cleanTitle"
+        val cacheKey = if (allowCommaPrimaryFallback) {
+            "$cleanArtist::$cleanTitle"
+        } else {
+            "exact::$cleanArtist::$cleanTitle"
+        }
 
         synchronized(cacheLock) {
             if (localCacheVersion != globalCacheVersion) {
@@ -204,7 +234,7 @@ class LocalTrackResolver(
             val fileArtist = sanitizeKeepSpaces(lowerArtist)
             val fileTitle = sanitizeKeepSpaces(lowerTitle)
             var found = lookupInIndex(lowerArtist, fileArtist, lowerTitle, fileTitle)
-            if (found == null && ',' in lowerArtist) {
+            if (found == null && allowCommaPrimaryFallback && ',' in lowerArtist) {
                 val primaryLower = lowerArtist.substringBefore(',').trim()
                 if (primaryLower.isNotEmpty() && primaryLower != lowerArtist) {
                     found = lookupInIndex(primaryLower, sanitizeKeepSpaces(primaryLower), lowerTitle, fileTitle)

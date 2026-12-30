@@ -407,7 +407,8 @@ class PlaylistManager(
 
         launchSafe {
             onStatusMessage("⏳ Добавление в '${playlist.title}': ${track.title}...")
-            val artist = track.artists.firstOrNull()?.name ?: "Unknown Artist"
+            val artistNames = track.artists.map { it.name }
+            val artist = artistNames.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
             val path = downloadManager.ensureTrackFile(
                 trackId = track.id,
                 trackTitle = track.title,
@@ -416,6 +417,7 @@ class PlaylistManager(
                 year = track.albums.firstOrNull()?.year?.toString(),
                 coverUri = track.coverUri,
                 version = track.version,
+                allArtistNames = artistNames,
             )
             if (path == null) {
                 onStatusMessage("❌ Не удалось сохранить трек на диск")
@@ -474,8 +476,7 @@ class PlaylistManager(
         val playlist = localPlaylists[idx]
         val cleanPath = (track.realId ?: track.id).removePrefix("local:")
         val rawId = track.id.removePrefix("local:")
-        val artist = track.artists.firstOrNull()?.name ?: ""
-        val downloadedPath = downloadManager.getDownloadedTrackPath(artist, track.title)
+        val downloadedPath = resolveDownloadedPath(track)
         val updatedList = playlist.trackPaths.filterNot { path ->
             path == cleanPath ||
                 path == rawId ||
@@ -573,9 +574,22 @@ class PlaylistManager(
             return true
         }
 
-        val artist = track.artists.firstOrNull()?.name ?: ""
-        val downloadedPath = downloadManager.getDownloadedTrackPath(artist, track.title)
+        val downloadedPath = resolveDownloadedPath(track)
         return downloadedPath != null && playlist.trackPaths.contains(downloadedPath)
+    }
+
+    private fun resolveDownloadedPath(track: FullTrackInfo): String? {
+        @Suppress("UNUSED_VARIABLE")
+        val version = downloadManager.downloadVersion
+        val artistNames = track.artists.map { it.name }
+        val displayTitle = LocalTrackResolver.formatTrackTitle(track.title, track.version)
+        return downloadManager.localTrackResolver.getDownloadedTrackPathById(track.id)
+            ?: downloadManager.localTrackResolver.getDownloadedTrackPathForArtists(artistNames, displayTitle)
+            ?: if (!displayTitle.equals(track.title.trim(), ignoreCase = true)) {
+                downloadManager.localTrackResolver.getDownloadedTrackPathForArtists(artistNames, track.title)
+            } else {
+                null
+            }
     }
 
     fun isTrackInAnyPlaylist(track: FullTrackInfo): Boolean {
@@ -596,8 +610,7 @@ class PlaylistManager(
     fun getTrackPlaylistsCount(track: FullTrackInfo): Int {
         val cleanPath = (track.realId ?: track.id).removePrefix("local:")
         val rawId = track.id.removePrefix("local:")
-        val artist = track.artists.firstOrNull()?.name ?: ""
-        val downloadedPath = downloadManager.getDownloadedTrackPath(artist, track.title)
+        val downloadedPath = resolveDownloadedPath(track)
 
         var count = 0
         for (playlist in localPlaylists) {

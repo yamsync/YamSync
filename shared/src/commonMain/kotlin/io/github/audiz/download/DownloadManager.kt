@@ -408,7 +408,8 @@ class DownloadManager(
         albumTitle: String? = null,
         year: String? = null,
         coverUri: String? = null,
-        version: String? = null
+        version: String? = null,
+        allArtistNames: List<String> = emptyList(),
     ): String? = ensureTrackFileWithInfo(
         trackId = trackId,
         trackTitle = trackTitle,
@@ -417,7 +418,8 @@ class DownloadManager(
         albumTitle = albumTitle,
         year = year,
         coverUri = coverUri,
-        version = version
+        version = version,
+        allArtistNames = allArtistNames,
     )
 
     suspend fun ensureTrackFileWithInfo(
@@ -429,7 +431,9 @@ class DownloadManager(
         year: String? = null,
         coverUri: String? = null,
         version: String? = null,
-        appendTrackIdSuffix: Boolean = false
+        appendTrackIdSuffix: Boolean = false,
+        allArtistNames: List<String> = emptyList(),
+        allowPrimaryArtistFallback: Boolean = true,
     ): String? {
         return when (
             val outcome = ensureTrackFileDetailed(
@@ -441,7 +445,9 @@ class DownloadManager(
                 year = year,
                 coverUri = coverUri,
                 version = version,
-                appendTrackIdSuffix = appendTrackIdSuffix
+                appendTrackIdSuffix = appendTrackIdSuffix,
+                allArtistNames = allArtistNames,
+                allowPrimaryArtistFallback = allowPrimaryArtistFallback,
             )
         ) {
             is TrackDownloadOutcome.Success -> outcome.path
@@ -458,7 +464,9 @@ class DownloadManager(
         year: String? = null,
         coverUri: String? = null,
         version: String? = null,
-        appendTrackIdSuffix: Boolean = false
+        appendTrackIdSuffix: Boolean = false,
+        allArtistNames: List<String> = emptyList(),
+        allowPrimaryArtistFallback: Boolean = true,
     ): TrackDownloadOutcome {
         if (trackId.startsWith("local:")) {
             val localPath = trackId.removePrefix("local:")
@@ -486,7 +494,15 @@ class DownloadManager(
             return TrackDownloadOutcome.Success(existingById, alreadyExisted = true)
         }
 
-        val existing = getDownloadedTrackPath(cleanArtist, fileTitle)
+        val existing = if (allArtistNames.isNotEmpty()) {
+            localTrackResolver.getDownloadedTrackPathForArtists(
+                artists = allArtistNames,
+                title = fileTitle,
+                allowPrimaryArtistFallback = allowPrimaryArtistFallback,
+            ) ?: localTrackResolver.getDownloadedTrackPathExact(cleanArtist, fileTitle)
+        } else {
+            getDownloadedTrackPath(cleanArtist, fileTitle)
+        }
         if (existing != null) {
             return TrackDownloadOutcome.Success(existing, alreadyExisted = true)
         }

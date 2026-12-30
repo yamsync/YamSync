@@ -569,16 +569,22 @@ fun ArtistTracksList(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val counter = if (activeDownloadProgress.totalCount > 0) {
-                            "${activeDownloadProgress.downloadedCount}/${activeDownloadProgress.totalCount}"
-                        } else {
-                            "…"
-                        }
                         val label = buildString {
-                            append("Скачивание «${activeDownloadProgress.playlistTitle}» ($counter)")
-                            if (activeDownloadProgress.currentTrackTitle.isNotBlank()) {
-                                append(" · ")
-                                append(activeDownloadProgress.currentTrackTitle)
+                            if (activeDownloadProgress.isIndeterminate || activeDownloadProgress.totalCount <= 0) {
+                                append("«${activeDownloadProgress.playlistTitle}»")
+                                if (activeDownloadProgress.currentTrackTitle.isNotBlank()) {
+                                    append(" · ")
+                                    append(activeDownloadProgress.currentTrackTitle)
+                                }
+                            } else {
+                                append("Скачивание «${activeDownloadProgress.playlistTitle}» (${activeDownloadProgress.downloadedCount}/${activeDownloadProgress.totalCount})")
+                                if (activeDownloadProgress.alreadyOnDiskCount > 0) {
+                                    append(" · на диске: ${activeDownloadProgress.alreadyOnDiskCount}")
+                                }
+                                if (activeDownloadProgress.currentTrackTitle.isNotBlank()) {
+                                    append(" · ")
+                                    append(activeDownloadProgress.currentTrackTitle)
+                                }
                             }
                         }
                         Text(

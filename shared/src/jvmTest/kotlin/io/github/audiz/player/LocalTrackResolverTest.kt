@@ -76,4 +76,54 @@ class LocalTrackResolverTest {
             directory.deleteRecursively()
         }
     }
+
+    @Test
+    fun matchesMultiArtistFilesInBothDirectionsAndRespectsPrimaryFallback() {
+        val directory = createTempDirectory().toFile()
+        try {
+            val playerSavedCollab = directory.resolve("HQ/ArtistA, ArtistB/ArtistA, ArtistB — Collab.m4a").apply {
+                parentFile.mkdirs()
+                createNewFile()
+            }
+            val playlistSavedPrimary = directory.resolve("LQ/ArtistC/ArtistC — Shared Track.m4a").apply {
+                parentFile.mkdirs()
+                createNewFile()
+            }
+            val commaArtistCollab = directory.resolve("HQ/Tyler, The Creator, Kali Uchis/Tyler, The Creator, Kali Uchis — See You Again.m4a").apply {
+                parentFile.mkdirs()
+                createNewFile()
+            }
+            val resolver = LocalTrackResolver { directory.absolutePath }
+
+            assertEquals(
+                playerSavedCollab.absolutePath,
+                resolver.getDownloadedTrackPathForArtists(listOf("ArtistA", "ArtistB"), "Collab")
+            )
+            assertNull(
+                resolver.getDownloadedTrackPathForArtists(listOf("ArtistA"), "Collab"),
+                "Solo track lookup must not steal a collab file"
+            )
+            assertEquals(
+                playlistSavedPrimary.absolutePath,
+                resolver.getDownloadedTrackPathForArtists(
+                    listOf("ArtistC", "ArtistD"),
+                    "Shared Track",
+                    allowPrimaryArtistFallback = true
+                )
+            )
+            assertNull(
+                resolver.getDownloadedTrackPathForArtists(
+                    listOf("ArtistC", "ArtistD"),
+                    "Shared Track",
+                    allowPrimaryArtistFallback = false
+                )
+            )
+            assertEquals(
+                commaArtistCollab.absolutePath,
+                resolver.getDownloadedTrackPathForArtists(listOf("Tyler, The Creator", "Kali Uchis"), "See You Again")
+            )
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
 }

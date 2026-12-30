@@ -7,6 +7,7 @@ import io.github.audiz.api.MusicRepository
 import io.github.audiz.download.DownloadManager
 import io.github.audiz.external.isSoundCloudTrackId
 import io.github.audiz.external.isYouTubeTrackId
+import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.local.LocalMediaManager
 import io.github.audiz.models.CustomMediaSource
 import io.github.audiz.models.FullArtistInfo
@@ -190,9 +191,17 @@ internal class TrackListActionsCoordinator(
         if (active.isDownloadedTracksScreen) return
         val cleanTitle = active.currentScreenTitle.removeSuffix(" [Офлайн-кеш]").trim().ifBlank { "Мой плейлист" }
         val sourceKey = active.currentCacheKey ?: cleanTitle
+        val orderedTrackIds = if (!active.sortOrder.isDefault && active.loadedTracks.isNotEmpty()) {
+            val loadedIds = active.loadedTracks.map { it.id }
+            val loadedIdSet = loadedIds.mapTo(HashSet(loadedIds.size * 2)) { normalizeCanonicalTrackId(it) }
+            val unloadedTail = active.allTrackIds.filter { normalizeCanonicalTrackId(it) !in loadedIdSet }
+            loadedIds + unloadedTail
+        } else {
+            active.allTrackIds.toList()
+        }
         playlistManager.downloadTrackListToLocal(
             title = cleanTitle,
-            trackIds = active.allTrackIds.toList(),
+            trackIds = orderedTrackIds,
             knownTracks = active.loadedTracks.toList(),
             description = active.viewedUserPlaylist?.description ?: "",
             sourceKey = sourceKey,

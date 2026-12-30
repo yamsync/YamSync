@@ -1,10 +1,19 @@
 package io.github.audiz
 
+import io.github.audiz.api.ApiSessionContext
+import io.github.audiz.api.MediaStreamClient
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.download.DownloadManager
+import io.github.audiz.external.censor.TrackOverrideMeta
+import io.github.audiz.external.censor.TrackOverrideProvider
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.playlist.PlaylistManager
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -377,5 +386,179 @@ class PlaylistDownloadSyncTest {
             "local:C:\\Music\\song.mp3",
             io.github.audiz.external.normalizeCanonicalTrackId("local:C:\\Music\\song.mp3"),
         )
+    }
+
+    @Test
+    fun reusesMultiArtistPlayerDownloadsWithoutRedownloading() = runBlocking {
+        val (tempDir, dm, pm) = createFixture()
+        try {
+            val playerCollabDir = File(tempDir, "HQ/ArtistA, ArtistB").apply { mkdirs() }
+            val playerCollabFile = File(playerCollabDir, "ArtistA, ArtistB — Collab Song.m4a").apply {
+                writeText("collab_from_player")
+            }
+            val playerVersionedCollabDir = File(tempDir, "HQ/DJ One, Singer Two").apply { mkdirs() }
+            val playerVersionedCollabFile = File(playerVersionedCollabDir, "DJ One, Singer Two — Night Drive.m4a").apply {
+                writeText("legacy_collab_no_version")
+            }
+            val playlistCollabDir = File(tempDir, "LQ/ArtistX").apply { mkdirs() }
+            val playlistCollabFile = File(playlistCollabDir, "ArtistX — Club Track.m4a").apply {
+                writeText("collab_from_playlist")
+            }
+            dm.localTrackResolver.invalidateCache()
+
+            val tracks = listOf(
+                FullTrackInfo(
+                    id = "1001",
+                    title = "Collab Song",
+                    artists = listOf(FullArtistInfo(1L, "ArtistA"), FullArtistInfo(2L, "ArtistB"))
+                ),
+                FullTrackInfo(
+                    id = "1002",
+                    title = "Night Drive",
+                    version = "Radio Edit",
+                    artists = listOf(FullArtistInfo(3L, "DJ One"), FullArtistInfo(4L, "Singer Two"))
+                ),
+                FullTrackInfo(
+                    id = "1003",
+                    title = "Club Track",
+                    artists = listOf(FullArtistInfo(5L, "ArtistX"), FullArtistInfo(6L, "ArtistY"))
+                ),
+            )
+
+            pm.downloadTrackListToLocal(
+                title = "Мне нравится",
+                trackIds = tracks.map { it.id },
+                knownTracks = tracks,
+                sourceKey = "likes",
+            )
+            waitForDownloadFinish(pm)
+
+            assertEquals(null, pm.lastDownloadReport)
+            assertEquals(
+                listOf(
+                    playerCollabFile.absolutePath,
+                    playerVersionedCollabFile.absolutePath,
+                    playlistCollabFile.absolutePath,
+                ),
+                pm.localPlaylists.first().trackPaths,
+            )
+            assertEquals("collab_from_player", playerCollabFile.readText())
+            assertEquals("legacy_collab_no_version", playerVersionedCollabFile.readText())
+            assertEquals("collab_from_playlist", playlistCollabFile.readText())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadsOnlyMissingTracksInStrictOrderAndDoesNotStealSoloFileForCollab() = runBlocking {
+        val tempDir = java.nio.file.Files.createTempDirectory("playlist_download_order_test").toFile()
+        val requestedIds = mutableListOf<String>()
+        val statusMessages = mutableListOf<String>()
+        val mockExternalClient = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath.startsWith("/audio/")) {
+                val id = request.url.encodedPath.substringAfterLast('/')
+                requestedIds.add(id)
+                respond(
+                    content = byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 3, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4),
+                    status = HttpStatusCode.OK,
+                )
+            } else {
+                respond(content = "", status = HttpStatusCode.NotFound)
+            }
+        }) {
+            install(HttpTimeout)
+        }
+        try {
+            val context = ApiSessionContext(initialClient = mockExternalClient)
+            val repo = MusicRepository(
+                context = context,
+                mediaStreamClient = MediaStreamClient(
+                    context = context,
+                    getExternalClient = { mockExternalClient },
+                ),
+            )
+            repo.updateTrackOverrideProvider(object : TrackOverrideProvider {
+                override val isEnabled: Boolean = true
+                override fun resolveAudioUrl(trackId: String): String =
+                    "https://mock.local/audio/${trackId.substringBefore(':')}"
+                override fun resolveTrackMeta(trackId: String): TrackOverrideMeta? = null
+                override fun isKnownOverrideUrl(url: String): Boolean = url.startsWith("https://mock.local/audio/")
+            })
+
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val dm = DownloadManager(
+                scope = scope,
+                repository = repo,
+                getMusicStoragePath = { tempDir.absolutePath },
+                getSelectedQuality = { "2" },
+                getPlayingTrackId = { null },
+                getPlayingTrackTitle = { "" },
+                getPlayingArtistName = { "" },
+                getPlayingFilePath = { null },
+            )
+            val pm = PlaylistManager(
+                scope = scope,
+                repository = repo,
+                getMusicStoragePath = { tempDir.absolutePath },
+                getAccessToken = { "" },
+                downloadManager = dm,
+                onStatusMessage = { statusMessages.add(it) },
+            )
+
+            // Existing files: track 2 (multi-artist saved by player), track 4 (solo), track 5 (single artist)
+            val collabDir = File(tempDir, "HQ/DuoA, DuoB").apply { mkdirs() }
+            val existingCollab = File(collabDir, "DuoA, DuoB — Existing Collab.m4a").apply { writeText("existing_collab") }
+            val soloDir = File(tempDir, "HQ/Solo").apply { mkdirs() }
+            val existingSolo = File(soloDir, "Solo — Shared Title.m4a").apply { writeText("existing_solo") }
+            val otherDir = File(tempDir, "HQ/Other").apply { mkdirs() }
+            val existingOther = File(otherDir, "Other — Old Track.m4a").apply { writeText("existing_other") }
+            dm.localTrackResolver.invalidateCache()
+
+            // Playlist order mixes missing and existing tracks inside one chunk of 10,
+            // with collab ("Solo, Guest — Shared Title") appearing BEFORE solo ("Solo — Shared Title").
+            val tracks = listOf(
+                FullTrackInfo(id = "1", title = "First New", artists = listOf(FullArtistInfo(1L, "NewArtist"))),
+                FullTrackInfo(id = "2", title = "Existing Collab", artists = listOf(FullArtistInfo(2L, "DuoA"), FullArtistInfo(3L, "DuoB"))),
+                FullTrackInfo(id = "3", title = "Shared Title", artists = listOf(FullArtistInfo(4L, "Solo"), FullArtistInfo(5L, "Guest"))),
+                FullTrackInfo(id = "4", title = "Shared Title", artists = listOf(FullArtistInfo(4L, "Solo"))),
+                FullTrackInfo(id = "5", title = "Old Track", artists = listOf(FullArtistInfo(6L, "Other"))),
+                FullTrackInfo(id = "6", title = "Last New", artists = listOf(FullArtistInfo(7L, "FinalArtist"))),
+            )
+
+            pm.downloadTrackListToLocal(
+                title = "Мне нравится",
+                trackIds = tracks.map { it.id },
+                knownTracks = tracks,
+                sourceKey = "likes",
+            )
+            waitForDownloadFinish(pm)
+
+            assertEquals(null, pm.lastDownloadReport)
+            // Only the 3 genuinely missing tracks should be downloaded, in exact playlist order.
+            assertEquals(listOf("1", "3", "6"), requestedIds)
+
+            val savedPaths = pm.localPlaylists.first().trackPaths
+            assertEquals(6, savedPaths.size)
+            assertEquals(existingCollab.absolutePath, savedPaths[1])
+            assertEquals(existingSolo.absolutePath, savedPaths[3])
+            assertEquals(existingOther.absolutePath, savedPaths[4])
+            assertNotEquals(existingSolo.absolutePath, savedPaths[2])
+            assertTrue(savedPaths[2].contains("Solo, Guest"), "Collab colliding with solo track should save under joined artists")
+            assertEquals("existing_solo", existingSolo.readText())
+
+            val downloadStepMessages = statusMessages.filter { it.startsWith("📥 Скачивание: ") }
+            assertEquals(3, downloadStepMessages.size)
+            assertTrue(downloadStepMessages[0].startsWith("📥 Скачивание: 1/3 (NewArtist — First New)"))
+            assertTrue(downloadStepMessages[1].startsWith("📥 Скачивание: 2/3 (Solo — Shared Title)"))
+            assertTrue(downloadStepMessages[2].startsWith("📥 Скачивание: 3/3 (FinalArtist — Last New)"))
+            assertTrue(
+                statusMessages.any { it.contains("новых: 3") && it.contains("уже были: 3") },
+                "Final summary should distinguish 3 new and 3 existing tracks: $statusMessages"
+            )
+        } finally {
+            mockExternalClient.close()
+            tempDir.deleteRecursively()
+        }
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.playlist.PlaylistDownloadProgress
+import io.github.audiz.playlist.playlistDownloadSourceKey
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -66,7 +67,7 @@ internal fun YandexUserPlaylistsTab(
     ) {
         itemsIndexed(playlists, key = { index, playlist -> "yandex_pl_${playlist.kind ?: playlist.uid}_$index" }) { index, playlist ->
             val kind = playlist.kind
-            val playlistKey = playlist.kind?.toString() ?: playlist.playlistUuid ?: playlist.title
+            val playlistKey = playlistDownloadSourceKey(playlist)
             val isThisDownloading = downloadProgress != null && downloadProgress.playlistId == playlistKey
             val isAnyDownloading = downloadProgress != null
 
@@ -164,11 +165,12 @@ internal fun YandexUserPlaylistsTab(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    val progressTitle = if (downloadProgress.totalCount > 0) {
-                                        val skippedInfo = if (downloadProgress.skippedCount > 0) " (пропущено ${downloadProgress.skippedCount})" else ""
-                                        "Скачивание: ${downloadProgress.downloadedCount}/${downloadProgress.totalCount}$skippedInfo"
+                                    val progressTitle = if (downloadProgress.isIndeterminate || downloadProgress.totalCount <= 0) {
+                                        downloadProgress.currentTrackTitle.ifBlank { "Подготовка списка треков..." }
                                     } else {
-                                        "Подготовка списка треков..."
+                                        val existingInfo = if (downloadProgress.alreadyOnDiskCount > 0) " · на диске: ${downloadProgress.alreadyOnDiskCount}" else ""
+                                        val skippedInfo = if (downloadProgress.skippedCount > 0) " · ошибок: ${downloadProgress.skippedCount}" else ""
+                                        "Скачивание: ${downloadProgress.downloadedCount}/${downloadProgress.totalCount}$existingInfo$skippedInfo"
                                     }
 
                                     Text(
@@ -202,7 +204,7 @@ internal fun YandexUserPlaylistsTab(
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 } else {
-                                    val fraction = (downloadProgress.downloadedCount + downloadProgress.skippedCount).toFloat() / downloadProgress.totalCount.toFloat()
+                                    val fraction = downloadProgress.downloadedCount.toFloat() / downloadProgress.totalCount.toFloat()
                                     LinearProgressIndicator(
                                         progress = { fraction.coerceIn(0f, 1f) },
                                         modifier = Modifier.fillMaxWidth().height(4.dp),
