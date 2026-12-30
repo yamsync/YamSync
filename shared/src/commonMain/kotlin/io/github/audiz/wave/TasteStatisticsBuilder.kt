@@ -3,6 +3,7 @@ package io.github.audiz.wave
 import io.github.audiz.likes.LikedTrackEntry
 import io.github.audiz.likes.buildTrackTasteLookupKeys
 import io.github.audiz.likes.normalizeTrackTastePart
+import io.github.audiz.local.MusicStorageStats
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.TrackPlayStatEntry
 import kotlinx.serialization.Serializable
@@ -77,6 +78,7 @@ data class TasteStatisticsSnapshot(
     val topArtists: List<TasteArtistStat> = emptyList(),
     val topTracks: List<TasteTrackStat> = emptyList(),
     val topSoftLikedTracks: List<TasteTrackStat> = emptyList(),
+    val storageStats: MusicStorageStats? = null,
 )
 
 @Serializable

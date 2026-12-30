@@ -114,3 +114,22 @@ expect fun loadLocalCoverBytes(pathOrUri: String): ByteArray?
 
 /** Получить локальный URL/URI к обложке трека (для MPRIS/системных уведомлений) */
 expect fun getLocalCoverArtUrl(pathOrUri: String): String?
+
+internal expect fun walkMusicStorageFiles(
+    basePath: String,
+    onFile: (relativePath: String, sizeBytes: Long) -> Unit,
+)
+
+internal expect fun getAvailableDiskSpaceBytes(path: String): Long?
+
+fun collectMusicStorageStats(basePath: String): io.github.audiz.local.MusicStorageStats {
+    val trimmed = basePath.trim()
+    val accumulator = io.github.audiz.local.MusicStorageStatsAccumulator()
+    if (trimmed.isNotEmpty()) {
+        walkMusicStorageFiles(trimmed) { relativePath, sizeBytes ->
+            accumulator.addFile(relativePath, sizeBytes)
+        }
+    }
+    val freeSpacePath = trimmed.ifEmpty { getDefaultMusicDir() }
+    return accumulator.build(freeDiskBytes = getAvailableDiskSpaceBytes(freeSpacePath))
+}

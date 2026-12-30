@@ -830,6 +830,70 @@ actual fun getLocalCoverArtUrl(pathOrUri: String): String? {
     return "file://$cleanPath"
 }
 
+internal actual fun walkMusicStorageFiles(
+    basePath: String,
+    onFile: (relativePath: String, sizeBytes: Long) -> Unit,
+) {
+    if (basePath.isBlank()) return
+    val fileManager = NSFileManager.defaultManager
+    val normalizedBase = basePath.trimEnd('/')
+    if (fileManager.fileExistsAtPath(normalizedBase)) {
+        try {
+            val subpaths = fileManager.subpathsOfDirectoryAtPath(normalizedBase, error = null) as? List<*>
+                ?: emptyList<Any>()
+            for (item in subpaths) {
+                val relPath = item as? String ?: continue
+                val fullPath = "$normalizedBase/$relPath"
+                val attrs = fileManager.attributesOfItemAtPath(fullPath, error = null) ?: continue
+                if (attrs[NSFileType] != NSFileTypeRegular) continue
+                val size = (attrs[NSFileSize] as? NSNumber)?.longLongValue ?: continue
+                onFile(relPath, size)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    // На iOS логи пишутся в Documents/yamusic.log вне подпапки Documents/Music
+    try {
+        val logPath = getLogFilePath()
+        if (logPath.isNotBlank() && !logPath.startsWith("$normalizedBase/")) {
+            val candidates = buildList {
+                add(logPath)
+                for (index in 1..LOG_MAX_BACKUPS) {
+                    add("$logPath.$index")
+                }
+            }
+            for (candidate in candidates) {
+                val attrs = fileManager.attributesOfItemAtPath(candidate, error = null) ?: continue
+                if (attrs[NSFileType] != NSFileTypeRegular) continue
+                val size = (attrs[NSFileSize] as? NSNumber)?.longLongValue ?: continue
+                onFile("_logs/${candidate.substringAfterLast('/')}", size)
+            }
+        }
+    } catch (_: Throwable) {
+    }
+}
+
+internal actual fun getAvailableDiskSpaceBytes(path: String): Long? {
+    val fileManager = NSFileManager.defaultManager
+    var candidate = path.trimEnd('/')
+    while (candidate.isNotEmpty() && !fileManager.fileExistsAtPath(candidate)) {
+        val parent = candidate.substringBeforeLast('/', "")
+        if (parent == candidate) break
+        candidate = parent
+    }
+    val target = candidate.ifBlank {
+        (NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, true).firstOrNull() as? String)
+            ?: return null
+    }
+    return try {
+        val attrs = fileManager.attributesOfFileSystemForPath(target, error = null)
+        (attrs?.get(NSFileSystemFreeSize) as? NSNumber)?.longLongValue?.takeIf { it > 0L }
+    } catch (_: Throwable) {
+        null
+    }
+}
+
 
 
 

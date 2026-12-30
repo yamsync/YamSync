@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.audiz.DispatcherIO
+import io.github.audiz.collectMusicStorageStats
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.likes.LikedTracksStore
 import io.github.audiz.player.TrackPlayStatsStore
@@ -87,7 +88,7 @@ internal class WaveDiagnosticsCoordinator(
                         graphEdges = artistSimilarityStore.exportEdges(),
                         traceLines = traceLines,
                         nowMs = currentTimeMillis(),
-                    )
+                    ).copy(storageStats = collectMusicStorageStats(basePath))
                 }
                 tasteStatistics = snapshot
             } catch (e: CancellationException) {
@@ -123,7 +124,7 @@ internal class WaveDiagnosticsCoordinator(
                         graphEdges = edges,
                         traceLines = traceLines,
                         nowMs = currentTimeMillis(),
-                    )
+                    ).copy(storageStats = collectMusicStorageStats(basePath))
                     val json = TasteStatisticsBuilder.buildExportJson(
                         snapshot = snap,
                         graphEdges = edges,

@@ -20,6 +20,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.audiz.local.MusicStorageCategoryStat
+import io.github.audiz.local.MusicStorageStats
+import io.github.audiz.local.formatStorageBytes
+import io.github.audiz.local.formatTracksCount
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.wave.*
 import kotlinx.coroutines.delay
@@ -38,7 +42,7 @@ internal fun TasteStatisticsContent(
     onToggleTrackLike: (FullTrackInfo) -> Unit,
 ) {
     LaunchedEffect(Unit) {
-        if (stats == null && !isLoading) {
+        if (!isLoading) {
             onRefresh()
         }
     }
@@ -312,7 +316,12 @@ internal fun TasteStatisticsContent(
             }
         }
 
-        // 9. Экспорт графа и диагностики Нашей Волны
+        // 9. Музыка на диске
+        data.storageStats?.let { storage ->
+            MusicStorageCard(storage = storage, accent = accent)
+        }
+
+        // 10. Экспорт графа и диагностики Нашей Волны
         StatsCardContainer(title = "Экспорт профиля Нашей Волны", icon = Icons.Filled.FileDownload) {
             val clipboard = LocalClipboardManager.current
             var justCopied by remember { mutableStateOf(false) }
@@ -877,6 +886,125 @@ private fun StatTrackRow(
             color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MusicStorageCard(
+    storage: MusicStorageStats,
+    accent: Color,
+) {
+    StatsCardContainer(
+        title = "Музыка на диске",
+        icon = Icons.Filled.Storage,
+        headerAction = {
+            Text(
+                text = formatStorageBytes(storage.totalMusicBytes),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1,
+            )
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (storage.totalTrackCount == 0) {
+                Text(
+                    text = "Скачанных треков пока нет",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            val pills = buildList {
+                if (storage.totalTrackCount > 0) {
+                    add(formatTracksCount(storage.totalTrackCount))
+                    if (storage.averageTrackBytes > 0L) {
+                        add("~${formatStorageBytes(storage.averageTrackBytes)} / трек")
+                    }
+                }
+                if (storage.cacheAndLogsBytes > 0L) {
+                    add("Кэш и логи: ${formatStorageBytes(storage.cacheAndLogsBytes)}")
+                }
+                storage.freeDiskBytes?.let { free ->
+                    add("Свободно: ${formatStorageBytes(free)}")
+                }
+            }
+            if (pills.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    pills.forEach { StatPillBadge(it) }
+                }
+            }
+
+            if (storage.categories.isNotEmpty() && storage.totalMusicBytes > 0L) {
+                StorageCategoriesStackedBar(categories = storage.categories, accent = accent)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StorageCategoriesStackedBar(
+    categories: List<MusicStorageCategoryStat>,
+    accent: Color,
+) {
+    val palette = listOf(
+        accent,
+        accent.copy(alpha = 0.65f),
+        MaterialTheme.colorScheme.secondary,
+        MaterialTheme.colorScheme.tertiary,
+        MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f),
+        MaterialTheme.colorScheme.outline,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            categories.forEachIndexed { idx, item ->
+                val weight = item.share.coerceAtLeast(0.03f)
+                Box(
+                    modifier = Modifier
+                        .weight(weight)
+                        .fillMaxHeight()
+                        .background(palette[idx % palette.size]),
+                )
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            categories.forEachIndexed { idx, item ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(palette[idx % palette.size]),
+                    )
+                    Text(
+                        text = "${item.category.label} · ${formatStorageBytes(item.bytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 

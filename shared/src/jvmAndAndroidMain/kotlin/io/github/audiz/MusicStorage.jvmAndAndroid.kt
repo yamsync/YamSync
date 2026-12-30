@@ -1049,4 +1049,102 @@ actual fun getLocalCoverArtUrl(pathOrUri: String): String? {
     }
 }
 
+private fun isSameOrChildPath(candidate: File, parent: File): Boolean {
+    val candPath = runCatching { candidate.canonicalPath }.getOrElse { candidate.absolutePath }
+        .trimEnd(File.separatorChar)
+    val parentPath = runCatching { parent.canonicalPath }.getOrElse { parent.absolutePath }
+        .trimEnd(File.separatorChar)
+    return candPath == parentPath || candPath.startsWith("$parentPath${File.separatorChar}")
+}
+
+internal actual fun walkMusicStorageFiles(
+    basePath: String,
+    onFile: (relativePath: String, sizeBytes: Long) -> Unit,
+) {
+    if (basePath.isBlank()) return
+    val rootDir = File(basePath)
+    if (rootDir.exists() && rootDir.isDirectory) {
+        try {
+            rootDir.walkTopDown()
+                .maxDepth(16)
+                .onFail { _, _ -> }
+                .forEach { file ->
+                    if (file.isFile) {
+                        val rel = file.relativeToOrNull(rootDir)?.invariantSeparatorsPath ?: file.name
+                        onFile(rel, file.length())
+                    }
+                }
+        } catch (_: Throwable) {
+        }
+    }
+
+    // На Android 11+ без полного доступа к памяти не-медиа файлы пишутся в приватное зеркало
+    val mirrorRoot = mirrorNonMediaFile(rootDir)
+    if (mirrorRoot != null && mirrorRoot.exists() && mirrorRoot.isDirectory) {
+        try {
+            mirrorRoot.walkTopDown()
+                .maxDepth(16)
+                .onFail { _, _ -> }
+                .forEach { file ->
+                    if (file.isFile) {
+                        val rel = file.relativeToOrNull(mirrorRoot)?.invariantSeparatorsPath ?: file.name
+                        onFile("_service_mirror/$rel", file.length())
+                    }
+                }
+        } catch (_: Throwable) {
+        }
+    }
+
+    // Логи и кэш обложек всегда лежат в папке по умолчанию, даже если пользователь сменил папку загрузок
+    try {
+        val logFile = File(getLogFilePath())
+        val logParent = logFile.parentFile
+        if (logParent != null && !isSameOrChildPath(logParent, rootDir)) {
+            val candidates = buildList {
+                add(logFile)
+                for (index in 1..LOG_MAX_BACKUPS) {
+                    add(File(logParent, "${logFile.name}.$index"))
+                }
+            }
+            for (candidate in candidates) {
+                if (candidate.isFile) {
+                    onFile("_logs/${candidate.name}", candidate.length())
+                }
+            }
+        }
+    } catch (_: Throwable) {
+    }
+
+    try {
+        val defaultDir = getDefaultMusicDir().takeIf { it.isNotBlank() }?.let(::File)
+        if (defaultDir != null && !isSameOrChildPath(defaultDir, rootDir)) {
+            val coversDir = File(defaultDir, ".covers_cache")
+            if (coversDir.isDirectory) {
+                coversDir.walkTopDown()
+                    .maxDepth(4)
+                    .onFail { _, _ -> }
+                    .forEach { file ->
+                        if (file.isFile) {
+                            onFile(".covers_cache/${file.name}", file.length())
+                        }
+                    }
+            }
+        }
+    } catch (_: Throwable) {
+    }
+}
+
+internal actual fun getAvailableDiskSpaceBytes(path: String): Long? {
+    if (path.isBlank()) return null
+    return try {
+        var dir: File? = File(path)
+        while (dir != null && !dir.exists()) {
+            dir = dir.parentFile
+        }
+        dir?.usableSpace?.takeIf { it > 0L }
+    } catch (_: Throwable) {
+        null
+    }
+}
+
 
