@@ -125,7 +125,8 @@
 
 В поиске доступны четыре вкладки: **Яндекс**, **SoundCloud**, **YouTube Music** и **На диске**. Треки из YouTube Music и SoundCloud можно слушать, сохранять на диск (в отдельные подпапки `YouTube/` и `SoundCloud/` с тегами и обложками) и добавлять в локальные плейлисты.
 
-- **Работает из коробки:** на всех платформах (Desktop, Android, iOS) используются встроенные модули приложения — устанавливать `yt-dlp`, Python или другие утилиты не нужно.
+- **SoundCloud:** работает из коробки на всех платформах — дополнительные утилиты не требуются.
+- **YouTube Music:** для воспроизведения и сохранения треков на всех платформах (Desktop, Android, iOS) укажите адрес **YouTube Gateway** в **Настройки → Сеть**; на Desktop в качестве альтернативы без шлюза можно включить локально установленный **`yt-dlp`**.
 
 ---
 
@@ -223,7 +224,7 @@
 
 ## 🙏 Благодарности
 
-- Команде **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** и проекту **[yt-dlp/ejs](https://github.com/yt-dlp/ejs)** — за открытые наработки по извлечению и подготовке аудиопотоков YouTube, благодаря которым YouTube Music работает в YamSync из коробки на всех платформах.
+- Команде **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** — за открытый инструмент для работы с аудиопотоками YouTube, поддерживаемый в YamSync как опциональный локальный источник на Desktop.
 - **alexeyfv** и проекту **[Slopless](https://github.com/alexeyfv/slopless)** — за открытый датасет ИИ-исполнителей и API детектора.
 - **[Hazzz895](https://github.com/Hazzz895)**, автору **[FckCensor](https://github.com/Hazzz895/FckCensor)** и **[FckCensorData](https://github.com/Hazzz895/FckCensorData)**, а также участникам сообщества (**[Diramix](https://github.com/Diramix)**, **[S4YN3X/F_ckCensor](https://github.com/S4YN3X/F_ckCensor)** и **[fcensor-data](https://github.com/fcensor-data/FkCensorData)**) — за идею, открытый формат списков `list_v2.json` и поддержку баз для опционального дополнения FckCensor.
 
