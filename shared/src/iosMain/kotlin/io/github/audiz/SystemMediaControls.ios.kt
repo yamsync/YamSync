@@ -127,10 +127,10 @@ actual class SystemMediaControls {
                 try {
                     val repeatEvent = event as? MPChangeRepeatModeCommandEvent
                     val mode = when (repeatEvent?.repeatType) {
-                        MPRepeatTypeOff -> PlaybackRepeatMode.OFF
-                        MPRepeatTypeOne -> PlaybackRepeatMode.ONE
-                        MPRepeatTypeAll -> PlaybackRepeatMode.ALL
-                        else -> currentRepeatMode.next()
+                        MPRepeatType.MPRepeatTypeOff -> PlaybackRepeatMode.OFF
+                        MPRepeatType.MPRepeatTypeOne -> PlaybackRepeatMode.ONE
+                        MPRepeatType.MPRepeatTypeAll -> PlaybackRepeatMode.ALL
+                        null -> currentRepeatMode.next()
                     }
                     currentRepeatMode = mode
                     platform.darwin.dispatch_async(platform.darwin.dispatch_get_main_queue()) {
@@ -142,12 +142,12 @@ actual class SystemMediaControls {
 
             commandCenter.changeShuffleModeCommand.enabled = true
             commandCenter.changeShuffleModeCommand.currentShuffleType =
-                if (currentShuffleEnabled) MPShuffleTypeItems else MPShuffleTypeOff
+                if (currentShuffleEnabled) MPShuffleType.MPShuffleTypeItems else MPShuffleType.MPShuffleTypeOff
             commandCenter.changeShuffleModeCommand.addTargetWithHandler { event ->
                 try {
                     val shuffleEvent = event as? MPChangeShuffleModeCommandEvent
                     val enabled = if (shuffleEvent != null) {
-                        shuffleEvent.shuffleType != MPShuffleTypeOff
+                        shuffleEvent.shuffleType != MPShuffleType.MPShuffleTypeOff
                     } else {
                         !currentShuffleEnabled
                     }
@@ -252,14 +252,14 @@ actual class SystemMediaControls {
         try {
             val commandCenter = MPRemoteCommandCenter.sharedCommandCenter()
             commandCenter.changeShuffleModeCommand.currentShuffleType =
-                if (enabled) MPShuffleTypeItems else MPShuffleTypeOff
+                if (enabled) MPShuffleType.MPShuffleTypeItems else MPShuffleType.MPShuffleTypeOff
         } catch (_: Throwable) {}
     }
 
     private fun PlaybackRepeatMode.toMpRepeatType(): MPRepeatType = when (this) {
-        PlaybackRepeatMode.OFF -> MPRepeatTypeOff
-        PlaybackRepeatMode.ONE -> MPRepeatTypeOne
-        PlaybackRepeatMode.ALL -> MPRepeatTypeAll
+        PlaybackRepeatMode.OFF -> MPRepeatType.MPRepeatTypeOff
+        PlaybackRepeatMode.ONE -> MPRepeatType.MPRepeatTypeOne
+        PlaybackRepeatMode.ALL -> MPRepeatType.MPRepeatTypeAll
     }
 
     private suspend fun loadIosArtwork(source: String): MPMediaItemArtwork? = withContext(DispatcherIO) {
