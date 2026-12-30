@@ -235,6 +235,20 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     fun toggleShuffle() = playbackManager.toggleShuffle()
 
+    fun setShuffleEnabled(enabled: Boolean) {
+        if (playbackManager.isShuffleEnabled != enabled) {
+            playbackManager.toggleShuffle()
+        }
+    }
+
+    internal val musicRepository: MusicRepository
+        get() = repository
+
+    suspend fun getLocalHistoryTracksSnapshot(): List<FullTrackInfo> {
+        recentPlaybackHistory.awaitLoaded()
+        return recentPlaybackHistory.toUniqueTracksNewestFirst(onlyMeaningfulListens = true)
+    }
+
     val allTrackIds: List<String> get() = trackListCoordinator.allTrackIds
     val totalTracksCount: Int get() = trackListCoordinator.totalTracksCount
     val isLoadingAllPages: Boolean get() = trackListCoordinator.isLoadingAllPages
@@ -1891,6 +1905,164 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun playHomeFreshTrack(track: FullTrackInfo) = trackListActions.playHomeFreshTrack(track)
     fun playStatisticsTrackList(tracks: List<FullTrackInfo>, startTrack: FullTrackInfo? = null) =
         trackListActions.playStatisticsTrackList(tracks, startTrack)
+
+    fun playPreparedTrackList(
+        tracks: List<FullTrackInfo>,
+        allTrackIds: List<String> = tracks.map { it.id },
+        startTrackId: String? = null,
+        title: String,
+        cacheKey: String? = null,
+        isDownloaded: Boolean = false,
+        userPlaylist: PlaylistInfo? = null,
+        queueSource: CustomMediaSource? = null,
+        queueFolderPath: String? = null,
+        session: LastPlaybackSession? = null,
+        shuffle: Boolean? = null,
+    ) {
+        if (tracks.isEmpty()) return
+        val active = playbackListForNavigation()
+        active.installPreparedTrackList(
+            tracks = tracks,
+            allIds = allTrackIds,
+            title = title,
+            cacheKey = cacheKey,
+            isDownloaded = isDownloaded,
+            userPlaylist = userPlaylist,
+            queueSource = queueSource,
+            queueFolderPath = queueFolderPath,
+            session = session,
+        )
+        if (shuffle != null) {
+            setShuffleEnabled(shuffle)
+        }
+        val target = when {
+            !startTrackId.isNullOrBlank() -> tracks.firstOrNull {
+                PlaybackQueueManager.isSameTrack(it, startTrackId)
+            } ?: tracks.first()
+            shuffle == true && tracks.size > 1 -> tracks.random()
+            else -> tracks.first()
+        }
+        playTrack(
+            trackId = target.id,
+            trackTitle = target.title,
+            artistName = target.artists.joinToString(", ") { it.name }.ifBlank { "Unknown Artist" },
+            albumId = target.albums.firstOrNull()?.id,
+            isManualSelection = true,
+            isWave = false,
+            source = TrackPlaySource.PLAY,
+            coverUriOverride = target.coverUri,
+        )
+    }
+
+    fun playActiveQueueTrack(trackId: String) {
+        val pendingItem = upNextState.pending.firstOrNull { PlaybackQueueManager.isSameTrack(it.track, trackId) }
+        if (pendingItem != null) {
+            playbackManager.upNextQueue.remove(pendingItem.key)
+            playStandaloneTrack(pendingItem.track)
+            return
+        }
+        if (isWaveMode) {
+            val waveIdx = waveTracks.indexOfFirst { PlaybackQueueManager.isSameTrack(it, trackId) }
+            if (waveIdx >= 0) {
+                playWaveTrack(waveIdx, manualPick = true)
+                return
+            }
+            val pastTrack = wavePastTracks.firstOrNull { PlaybackQueueManager.isSameTrack(it, trackId) }
+            if (pastTrack != null) {
+                playStandaloneTrack(pastTrack)
+                return
+            }
+        }
+        val activeTracks = trackListNavigation.active.loadedTracks
+        val track = activeTracks.firstOrNull { PlaybackQueueManager.isSameTrack(it, trackId) } ?: return
+        playTrack(
+            trackId = track.id,
+            trackTitle = track.title,
+            artistName = track.artists.joinToString(", ") { it.name }.ifBlank { "Unknown Artist" },
+            albumId = track.albums.firstOrNull()?.id,
+            isManualSelection = true,
+            isWave = false,
+            source = TrackPlaySource.PLAY,
+            coverUriOverride = track.coverUri,
+        )
+    }
+
+    fun activeQueueWindow(maxBefore: Int = 5, maxAfter: Int = 30): Pair<List<FullTrackInfo>, Int> {
+        val currentId = playerTrackId
+        val upNextPending = upNextState.pending.map { it.track }
+        val insertedCurrent = upNextState.current?.takeIf { it.inserted }?.track
+        if (insertedCurrent != null) {
+            val upcoming = if (isWaveMode) {
+                val tracks = waveTracks.toList()
+                val startAfter = (waveCurrentIndex + 1).coerceAtMost(tracks.size)
+                tracks.drop(startAfter).take(maxAfter)
+            } else {
+                trackListNavigation.active.loadedTracks.take(maxAfter)
+            }
+            val combined = ArrayList<FullTrackInfo>(1 + upNextPending.size + upcoming.size)
+            combined.add(insertedCurrent)
+            combined.addAll(upNextPending)
+            combined.addAll(upcoming)
+            return combined to 0
+        }
+        if (isWaveMode) {
+            val tracks = waveTracks.toList()
+            val curIdx = when {
+                currentId != null -> tracks.indexOfFirst { PlaybackQueueManager.isSameTrack(it, currentId) }
+                else -> -1
+            }.takeIf { it >= 0 } ?: waveCurrentIndex.coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
+            if (tracks.isEmpty()) {
+                val fallback = getCurrentPlayingTrackInfo() ?: return emptyList<FullTrackInfo>() to -1
+                return (listOf(fallback) + upNextPending.take(maxAfter)) to 0
+            }
+            val start = (curIdx - maxBefore).coerceAtLeast(0)
+            val end = (curIdx + maxAfter).coerceAtMost(tracks.lastIndex)
+            val before = tracks.subList(start, curIdx)
+            val current = tracks[curIdx]
+            val after = tracks.subList((curIdx + 1).coerceAtMost(tracks.size), end + 1)
+            val combined = ArrayList<FullTrackInfo>(before.size + 1 + upNextPending.size + after.size)
+            combined.addAll(before)
+            combined.add(current)
+            combined.addAll(upNextPending)
+            combined.addAll(after)
+            return combined to before.size
+        }
+
+        val activeTracks = trackListNavigation.active.loadedTracks.toList()
+        if (activeTracks.isNotEmpty()) {
+            val curIdx = if (currentId != null) {
+                activeTracks.indexOfFirst { PlaybackQueueManager.isSameTrack(it, currentId) }
+            } else {
+                -1
+            }
+            if (curIdx >= 0) {
+                val start = (curIdx - maxBefore).coerceAtLeast(0)
+                val end = (curIdx + maxAfter).coerceAtMost(activeTracks.lastIndex)
+                val before = activeTracks.subList(start, curIdx)
+                val current = activeTracks[curIdx]
+                val after = activeTracks.subList((curIdx + 1).coerceAtMost(activeTracks.size), end + 1)
+                val combined = ArrayList<FullTrackInfo>(before.size + 1 + upNextPending.size + after.size)
+                combined.addAll(before)
+                combined.add(current)
+                combined.addAll(upNextPending)
+                combined.addAll(after)
+                return combined to before.size
+            }
+            val currentInfo = getCurrentPlayingTrackInfo()
+            if (currentInfo != null) {
+                val combined = ArrayList<FullTrackInfo>(1 + upNextPending.size + maxAfter)
+                combined.add(currentInfo)
+                combined.addAll(upNextPending)
+                combined.addAll(activeTracks.take(maxAfter))
+                return combined to 0
+            }
+            return activeTracks.take(maxAfter + 1) to 0
+        }
+
+        val currentInfo = getCurrentPlayingTrackInfo() ?: return emptyList<FullTrackInfo>() to -1
+        return (listOf(currentInfo) + upNextPending.take(maxAfter)) to 0
+    }
+
     fun playTrackByExternalId(trackId: String) = playbackListForNavigation().playTrackByExternalId(trackId)
 
     fun playTrackForceLQ(

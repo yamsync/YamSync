@@ -16,6 +16,7 @@ class YamSyncApplication : Application(), ViewModelStoreOwner {
 
     override val viewModelStore: ViewModelStore = ViewModelStore()
     private val viewModelLock = Any()
+    @Volatile private var activeSearchViewModel: SearchViewModel? = null
 
     private val viewModelFactory = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -34,15 +35,20 @@ class YamSyncApplication : Application(), ViewModelStoreOwner {
 
         // Привязываем контроллер плеера к процессу Application, а не к MainActivity,
         // чтобы закрытие/сворачивание Activity на автомагнитоле не вызывало onCleared() и не обрывало звук.
+        MediaPlaybackBridge.getViewModel = { activeSearchViewModel }
+        MediaPlaybackBridge.ensureViewModel = { ensureSearchViewModel() }
         MediaPlaybackBridge.ensureControllerInitialized = { ensureSearchViewModel() }
         MediaPlaybackBridge.releaseControllerHandler = { releaseSearchViewModel() }
     }
 
     fun ensureSearchViewModel(): SearchViewModel = synchronized(viewModelLock) {
-        ViewModelProvider(this, viewModelFactory)[SearchViewModel::class.java]
+        ViewModelProvider(this, viewModelFactory)[SearchViewModel::class.java].also {
+            activeSearchViewModel = it
+        }
     }
 
     private fun releaseSearchViewModel() = synchronized(viewModelLock) {
+        activeSearchViewModel = null
         viewModelStore.clear()
     }
 

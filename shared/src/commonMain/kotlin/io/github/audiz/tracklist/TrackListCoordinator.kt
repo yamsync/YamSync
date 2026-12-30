@@ -167,6 +167,44 @@ class TrackListCoordinator(
         canLoadMore = false
     }
 
+    internal fun installPreparedTrackList(
+        tracks: List<FullTrackInfo>,
+        allIds: List<String> = tracks.map { it.id },
+        title: String,
+        cacheKey: String? = null,
+        isDownloaded: Boolean = false,
+        userPlaylist: PlaylistInfo? = null,
+        queueSource: CustomMediaSource? = null,
+        queueFolderPath: String? = null,
+        session: LastPlaybackSession? = null,
+    ) {
+        paginationJob?.cancel()
+        setLoadingState(false, notifyUi = false)
+        resetPagination()
+        isDownloadedTracksScreen = isDownloaded
+        currentScreenTitle = title
+        currentArtistId = null
+        currentArtistName = null
+        viewedUserPlaylist = userPlaylist
+        if (!isBrowsingPreview) {
+            playlistManager.currentOpenUserPlaylist = userPlaylist
+        }
+        currentCacheKey = cacheKey
+        activeBrowsedFolderSource = queueSource
+        activeBrowsedFolderPath = queueFolderPath
+        activeQueueSource = queueSource
+        activeQueueFolderPath = queueFolderPath
+        activeQueueFolderName = title
+        replaceTracks(tracks)
+        val resolvedIds = if (allIds.size >= tracks.size) allIds else tracks.map { it.id }
+        allTrackIds = resolvedIds
+        currentOffset = tracks.size
+        canLoadMore = currentOffset < allTrackIds.size
+        if (session != null) {
+            recordSession(session)
+        }
+    }
+
     internal fun prependTrackIfMissing(trackInfo: FullTrackInfo) {
         if (loadedTracks.none { it.id == trackInfo.id }) {
             loadedTracks.add(0, trackInfo)
