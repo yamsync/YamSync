@@ -223,6 +223,14 @@ private fun CompactFullPlayer(
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     FullPlayerContextLabel(state)
                 }
+                if (!mobileControls && actions.onCycleRepeat != null) {
+                    PlayerRepeatButton(
+                        state = state,
+                        onCycle = actions.onCycleRepeat,
+                        size = headerButtonSize,
+                        iconSize = 24.dp,
+                    )
+                }
                 IconButton(
                     onClick = { actions.onConfigClick?.invoke() },
                     enabled = actions.onConfigClick != null,

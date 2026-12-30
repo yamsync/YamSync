@@ -42,6 +42,7 @@ import io.github.audiz.player.PlaybackAnalyticsRecorder
 import io.github.audiz.player.PlaybackManager
 import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.player.PlaybackQueueSource
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.player.PlaybackSessionManager
 import io.github.audiz.player.PlayerPresentationCoordinator
 import io.github.audiz.player.PlayerTrackRemovalCoordinator
@@ -235,11 +236,14 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     fun toggleShuffle() = playbackManager.toggleShuffle()
 
-    fun setShuffleEnabled(enabled: Boolean) {
-        if (playbackManager.isShuffleEnabled != enabled) {
-            playbackManager.toggleShuffle()
-        }
-    }
+    fun setShuffleEnabled(enabled: Boolean) = playbackManager.setShuffleEnabled(enabled)
+
+    val repeatMode: PlaybackRepeatMode
+        get() = playbackManager.repeatMode
+
+    fun cycleRepeatMode(): PlaybackRepeatMode = playbackManager.cycleRepeatMode()
+
+    fun setRepeatMode(mode: PlaybackRepeatMode) = playbackManager.setRepeatMode(mode)
 
     internal val musicRepository: MusicRepository
         get() = repository
@@ -875,6 +879,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             override fun getLoadedTracks(): List<FullTrackInfo> = trackListNavigation.active.loadedTracks
             override fun getSearchTracks(): List<FullTrackInfo> =
                 searchResult?.items?.filter { it.type == "track" }?.mapNotNull { it.track?.toFullTrackInfo() } ?: emptyList()
+            override fun canLoadMoreTracks(): Boolean = trackListNavigation.active.canLoadMore
             override suspend fun loadMoreTracks(): Boolean = trackListNavigation.active.loadNextPageChunk()
         },
         waveBridge = waveManager,

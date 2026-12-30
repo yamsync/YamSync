@@ -18,6 +18,8 @@ import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
@@ -44,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.player.PlayerActions
 import io.github.audiz.player.PlayerUiState
 import kotlinx.coroutines.delay
@@ -105,6 +108,39 @@ internal fun PlayerShuffleButton(
         contentColor = if (state.isShuffle) MaterialTheme.colorScheme.primary
             else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
         onClick = { onToggle?.invoke() },
+    )
+}
+
+internal fun repeatModeIcon(mode: PlaybackRepeatMode) =
+    if (mode == PlaybackRepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
+
+internal fun repeatModeDescription(mode: PlaybackRepeatMode): String = when (mode) {
+    PlaybackRepeatMode.OFF -> "Повтор выключен"
+    PlaybackRepeatMode.ALL -> "Повтор плейлиста"
+    PlaybackRepeatMode.ONE -> "Повтор трека"
+}
+
+@Composable
+internal fun PlayerRepeatButton(
+    state: PlayerUiState,
+    onCycle: (() -> Unit)?,
+    size: Dp,
+    iconSize: Dp,
+    modifier: Modifier = Modifier,
+    inactiveColor: Color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+) {
+    GhostIconButton(
+        icon = repeatModeIcon(state.repeatMode),
+        contentDescription = repeatModeDescription(state.repeatMode),
+        modifier = modifier,
+        size = size,
+        iconSize = iconSize,
+        contentColor = if (state.repeatMode != PlaybackRepeatMode.OFF) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            inactiveColor
+        },
+        onClick = { onCycle?.invoke() },
     )
 }
 
@@ -289,14 +325,13 @@ internal fun FullPlayerAuxiliaryControls(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.Center
         ) {
-            GhostIconButton(
-                icon = Icons.Default.Tune,
-                contentDescription = "Эквалайзер",
-                modifier = controlModifier,
+            PlayerRepeatButton(
+                state = state,
+                onCycle = actions.onCycleRepeat,
                 size = actionButtonSize,
                 iconSize = actionIconSize,
-                contentColor = if (state.isEqualizerActive) MaterialTheme.colorScheme.primary else defaultActionTint,
-                onClick = { actions.onOpenEqualizer?.invoke() }
+                modifier = controlModifier,
+                inactiveColor = defaultActionTint,
             )
         }
 
@@ -330,6 +365,8 @@ internal fun FullPlayerAuxiliaryControls(
                         share()
                     }
                 },
+                isEqualizerActive = state.isEqualizerActive,
+                onOpenEqualizer = actions.onOpenEqualizer,
                 sleepTimerLabel = state.sleepTimerLabel,
                 onOpenSleepTimer = actions.onOpenSleepTimer,
                 size = actionButtonSize,
@@ -398,6 +435,8 @@ internal fun PlayerMoreMenuButton(
     onOpenLyrics: (() -> Unit)?,
     onOpenTrackInfo: (() -> Unit)? = null,
     onShareTrack: (() -> Unit)?,
+    isEqualizerActive: Boolean = false,
+    onOpenEqualizer: (() -> Unit)? = null,
     sleepTimerLabel: String? = null,
     onOpenSleepTimer: (() -> Unit)? = null,
     size: Dp,
@@ -423,7 +462,7 @@ internal fun PlayerMoreMenuButton(
             val icon = if (justCopiedShare) Icons.Filled.Check else Icons.Filled.MoreVert
             val tint = when {
                 justCopiedShare -> Color(0xFF1D9E75)
-                sleepTimerLabel != null -> MaterialTheme.colorScheme.primary
+                sleepTimerLabel != null || isEqualizerActive -> MaterialTheme.colorScheme.primary
                 else -> defaultTint
             }
             GhostIconButton(
@@ -494,6 +533,30 @@ internal fun PlayerMoreMenuButton(
                     onClick = {
                         menuExpanded = false
                         onShareTrack()
+                    },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                )
+            }
+            if (onOpenEqualizer != null) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (isEqualizerActive) "Эквалайзер · вкл" else "Эквалайзер",
+                            color = if (isEqualizerActive) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = null,
+                            tint = if (isEqualizerActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onOpenEqualizer()
                     },
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 )

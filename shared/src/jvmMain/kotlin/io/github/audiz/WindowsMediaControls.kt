@@ -6,6 +6,7 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.util.AppLogger
 
 class WindowsMediaControls(
@@ -14,13 +15,19 @@ class WindowsMediaControls(
     private val onTogglePlayPause: () -> Unit,
     private val onNext: () -> Unit,
     private val onPrev: () -> Unit,
-    private val onSeek: (Long) -> Unit
+    private val onSeek: (Long) -> Unit,
+    private val onRepeatModeChanged: ((PlaybackRepeatMode) -> Unit)? = null,
+    private val onShuffleChanged: ((Boolean) -> Unit)? = null,
 ) {
     @Volatile
     private var isRunning = false
     private var process: Process? = null
     private var writer: BufferedWriter? = null
     private val writeLock = Any()
+    @Volatile
+    private var currentRepeatMode: PlaybackRepeatMode = PlaybackRepeatMode.DEFAULT
+    @Volatile
+    private var currentShuffleEnabled: Boolean = false
 
     fun start() {
         if (isRunning) return
@@ -51,11 +58,20 @@ class WindowsMediaControls(
                     val cmd = rawLine.trim()
                     if (cmd.isEmpty()) continue
                     when (cmd) {
+                        "READY" -> {
+                            sendLine("REPEAT ${currentRepeatMode.name}")
+                            sendLine("SHUFFLE ${if (currentShuffleEnabled) "1" else "0"}")
+                        }
                         "PLAY" -> onPlay()
                         "PAUSE" -> onPause()
                         "TOGGLE" -> onTogglePlayPause()
                         "NEXT" -> onNext()
                         "PREV" -> onPrev()
+                        "REPEAT OFF" -> onRepeatModeChanged?.invoke(PlaybackRepeatMode.OFF)
+                        "REPEAT ALL" -> onRepeatModeChanged?.invoke(PlaybackRepeatMode.ALL)
+                        "REPEAT ONE" -> onRepeatModeChanged?.invoke(PlaybackRepeatMode.ONE)
+                        "SHUFFLE 1" -> onShuffleChanged?.invoke(true)
+                        "SHUFFLE 0" -> onShuffleChanged?.invoke(false)
                     }
                 }
             } catch (e: Exception) {
@@ -105,6 +121,16 @@ class WindowsMediaControls(
         sendLine("STATE $state")
     }
 
+    fun updateRepeatMode(mode: PlaybackRepeatMode) {
+        currentRepeatMode = mode
+        sendLine("REPEAT ${mode.name}")
+    }
+
+    fun updateShuffleState(enabled: Boolean) {
+        currentShuffleEnabled = enabled
+        sendLine("SHUFFLE ${if (enabled) "1" else "0"}")
+    }
+
     fun clear() {
         sendLine("CLEAR")
     }
@@ -123,7 +149,7 @@ class WindowsMediaControls(
     }
 
     private fun ensureExecutableReady(): File? {
-        val targetExe = File(System.getProperty("java.io.tmpdir"), "yamusic_smtc.exe")
+        val targetExe = File(System.getProperty("java.io.tmpdir"), "yamusic_smtc_v2.exe")
         if (targetExe.exists() && targetExe.length() > 0) {
             return targetExe
         }
@@ -240,6 +266,30 @@ namespace YaMusicSmtc
                     }
                 };
 
+                try
+                {
+                    smtc.AutoRepeatModeChangeRequested += (s, e) =>
+                    {
+                        switch (e.RequestedAutoRepeatMode)
+                        {
+                            case MediaPlaybackAutoRepeatMode.Track:
+                                Console.WriteLine("REPEAT ONE");
+                                break;
+                            case MediaPlaybackAutoRepeatMode.List:
+                                Console.WriteLine("REPEAT ALL");
+                                break;
+                            default:
+                                Console.WriteLine("REPEAT OFF");
+                                break;
+                        }
+                    };
+                    smtc.ShuffleEnabledChangeRequested += (s, e) =>
+                    {
+                        Console.WriteLine(e.RequestedShuffleEnabled ? "SHUFFLE 1" : "SHUFFLE 0");
+                    };
+                }
+                catch { }
+
                 Console.WriteLine("READY");
 
                 string line;
@@ -258,6 +308,28 @@ namespace YaMusicSmtc
                             smtc.PlaybackStatus = MediaPlaybackStatus.Paused;
                         else
                             smtc.PlaybackStatus = MediaPlaybackStatus.Stopped;
+                    }
+                    else if (line.StartsWith("REPEAT "))
+                    {
+                        try
+                        {
+                            string mode = line.Substring(7).Trim();
+                            if (mode == "ONE")
+                                smtc.AutoRepeatMode = MediaPlaybackAutoRepeatMode.Track;
+                            else if (mode == "ALL")
+                                smtc.AutoRepeatMode = MediaPlaybackAutoRepeatMode.List;
+                            else
+                                smtc.AutoRepeatMode = MediaPlaybackAutoRepeatMode.None;
+                        }
+                        catch { }
+                    }
+                    else if (line.StartsWith("SHUFFLE "))
+                    {
+                        try
+                        {
+                            smtc.ShuffleEnabled = line.Substring(8).Trim() == "1";
+                        }
+                        catch { }
                     }
                     else if (line.StartsWith("META "))
                     {

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import io.github.audiz.auto.AutoArtworkRegistry
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.ui.CoverImageLoader
 import io.github.audiz.util.AppLogger
 import kotlinx.coroutines.CancellationException
@@ -34,6 +35,8 @@ actual class SystemMediaControls {
         onNext: () -> Unit,
         onPrev: () -> Unit,
         onSeek: (Long) -> Unit,
+        onRepeatModeChanged: ((PlaybackRepeatMode) -> Unit)?,
+        onShuffleChanged: ((Boolean) -> Unit)?,
     ) {
         try {
             val context = AppContextHolder.appContext
@@ -43,6 +46,8 @@ actual class SystemMediaControls {
             MediaPlaybackBridge.onNext = onNext
             MediaPlaybackBridge.onPrev = onPrev
             MediaPlaybackBridge.onSeek = onSeek
+            MediaPlaybackBridge.onRepeatModeChanged = onRepeatModeChanged
+            MediaPlaybackBridge.onShuffleChanged = onShuffleChanged
             MediaPlaybackBridge.onCloseApp = {
                 try {
                     val intent = Intent(context, MediaNotificationActionReceiver::class.java).apply {
@@ -154,6 +159,20 @@ actual class SystemMediaControls {
             MediaPlaybackBridge.isLiked = isLiked
             val context = AppContextHolder.appContext
             MediaPlaybackServiceManager.updateLikedState(context, isLiked)
+        } catch (_: Exception) {}
+    }
+
+    actual fun updateRepeatMode(mode: PlaybackRepeatMode) {
+        try {
+            MediaPlaybackBridge.repeatMode = mode
+            MediaPlaybackService.activeInstance?.onBridgeStateChanged(refreshNotification = false)
+        } catch (_: Exception) {}
+    }
+
+    actual fun updateShuffleState(enabled: Boolean) {
+        try {
+            MediaPlaybackBridge.isShuffleEnabled = enabled
+            MediaPlaybackService.activeInstance?.onBridgeStateChanged(refreshNotification = false)
         } catch (_: Exception) {}
     }
 

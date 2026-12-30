@@ -19,6 +19,7 @@ import io.github.audiz.MediaPlaybackBridge
 import io.github.audiz.SearchViewModel
 import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.models.FullTrackInfo
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.util.AppLogger
 
 @OptIn(UnstableApi::class)
@@ -51,6 +52,7 @@ internal class YamSyncMediaPlayer(
                 Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
                 Player.COMMAND_SEEK_TO_MEDIA_ITEM,
                 Player.COMMAND_SET_SHUFFLE_MODE,
+                Player.COMMAND_SET_REPEAT_MODE,
                 Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
                 Player.COMMAND_GET_TIMELINE,
                 Player.COMMAND_GET_METADATA,
@@ -89,7 +91,12 @@ internal class YamSyncMediaPlayer(
         val isBuffering = vm?.let {
             it.isPlayTrackLoading || it.isNextTrackLoading || it.isPrevTrackLoading || it.isWaveLoading
         } ?: false
-        val shuffleEnabled = vm?.isShuffleEnabled == true
+        val shuffleEnabled = vm?.isShuffleEnabled ?: MediaPlaybackBridge.isShuffleEnabled
+        val repeatMode = when (vm?.repeatMode ?: MediaPlaybackBridge.repeatMode) {
+            PlaybackRepeatMode.OFF -> Player.REPEAT_MODE_OFF
+            PlaybackRepeatMode.ONE -> Player.REPEAT_MODE_ONE
+            PlaybackRepeatMode.ALL -> Player.REPEAT_MODE_ALL
+        }
         val posMs = (vm?.playerPositionMs ?: MediaPlaybackBridge.currentPositionMs).coerceAtLeast(0L)
         val durationMs = (vm?.playerDurationMs ?: MediaPlaybackBridge.durationMs).coerceAtLeast(0L)
         val isLiked = vm?.isCurrentTrackLiked ?: MediaPlaybackBridge.isLiked
@@ -127,6 +134,7 @@ internal class YamSyncMediaPlayer(
             .setSeekForwardIncrementMs(SEEK_INCREMENT_MS)
             .setMaxSeekToPreviousPositionMs(MAX_SEEK_TO_PREV_MS)
             .setShuffleModeEnabled(shuffleEnabled)
+            .setRepeatMode(repeatMode)
             .setPlayWhenReady(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .setPlaybackState(playbackState)
             .setIsLoading(
@@ -330,6 +338,19 @@ internal class YamSyncMediaPlayer(
     override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> {
         ensureControllerReady()
         getViewModel()?.setShuffleEnabled(shuffleModeEnabled)
+            ?: MediaPlaybackBridge.onShuffleChanged?.invoke(shuffleModeEnabled)
+        notifyStateChanged()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
+        ensureControllerReady()
+        val target = when (repeatMode) {
+            Player.REPEAT_MODE_ONE -> PlaybackRepeatMode.ONE
+            Player.REPEAT_MODE_ALL -> PlaybackRepeatMode.ALL
+            else -> PlaybackRepeatMode.OFF
+        }
+        getViewModel()?.setRepeatMode(target) ?: MediaPlaybackBridge.onRepeatModeChanged?.invoke(target)
         notifyStateChanged()
         return Futures.immediateVoidFuture()
     }

@@ -70,6 +70,7 @@ internal class AutoMediaLibraryCallback(
             .add(AutoCustomCommands.CMD_TOGGLE_LIKE)
             .add(AutoCustomCommands.CMD_DISLIKE)
             .add(AutoCustomCommands.CMD_TOGGLE_SHUFFLE)
+            .add(AutoCustomCommands.CMD_CYCLE_REPEAT)
             .add(AutoCustomCommands.CMD_CLOSE_APP)
             .build()
 
@@ -80,10 +81,11 @@ internal class AutoMediaLibraryCallback(
 
         val vm = getViewModel()
         val isLiked = vm?.isCurrentTrackLiked ?: MediaPlaybackBridge.isLiked
-        val isShuffle = vm?.isShuffleEnabled == true
+        val isShuffle = vm?.isShuffleEnabled ?: MediaPlaybackBridge.isShuffleEnabled
+        val repeatMode = vm?.repeatMode ?: MediaPlaybackBridge.repeatMode
         val isWave = vm?.isWaveMode == true
         val buttons = if (isAutomotiveLike(session, controller)) {
-            AutoCustomCommands.buildAutomotiveButtons(isLiked, isShuffle, isWave)
+            AutoCustomCommands.buildAutomotiveButtons(isLiked, isShuffle, repeatMode, isWave)
         } else {
             AutoCustomCommands.buildPhoneButtons(isLiked)
         }
@@ -293,6 +295,13 @@ internal class AutoMediaLibraryCallback(
             MediaPlaybackService.ACTION_TOGGLE_SHUFFLE -> {
                 scope.launch(Dispatchers.Main.immediate) {
                     ensureViewModel()?.toggleShuffle()
+                    onCustomButtonsChanged()
+                }
+                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            MediaPlaybackService.ACTION_CYCLE_REPEAT -> {
+                scope.launch(Dispatchers.Main.immediate) {
+                    ensureViewModel()?.cycleRepeatMode()
                     onCustomButtonsChanged()
                 }
                 Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))

@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.lerp
 import kotlinx.coroutines.isActive
 import io.github.audiz.dsp.AudioVisualizer
+import io.github.audiz.player.PlaybackRepeatMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
@@ -417,20 +418,17 @@ fun FavoriteButton(
     }
 }
 
-/** 3-state repeat cycle: off -> all -> one -> off. */
-enum class RepeatMode3 { OFF, ALL, ONE }
-
 @Composable
 fun RepeatButton(
-    mode: RepeatMode3,
+    mode: PlaybackRepeatMode,
     modifier: Modifier = Modifier,
     size: Dp = 36.dp,
     onClick: () -> Unit
 ) {
     TintedToggleButton(
-        icon = if (mode == RepeatMode3.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-        contentDescription = "Repeat: ${mode.name.lowercase()}",
-        isActive = mode != RepeatMode3.OFF,
+        icon = if (mode == PlaybackRepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+        contentDescription = repeatModeDescription(mode),
+        isActive = mode != PlaybackRepeatMode.OFF,
         size = size,
         modifier = modifier,
         onClick = onClick
@@ -911,7 +909,7 @@ fun PlayerButtonsDemo() {
     var isPlaying by remember { mutableStateOf(true) }
     var isDownloaded by remember { mutableStateOf(false) }
     var isFavorite by remember { mutableStateOf(false) }
-    var repeatMode by remember { mutableStateOf(RepeatMode3.OFF) }
+    var repeatMode by remember { mutableStateOf(PlaybackRepeatMode.DEFAULT) }
     var recordToDisk by remember { mutableStateOf(true) }
 
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -932,13 +930,7 @@ fun PlayerButtonsDemo() {
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
         DownloadStateButton(isDownloaded, onClick = { isDownloaded = !isDownloaded })
         FavoriteButton(isFavorite, onClick = { isFavorite = !isFavorite })
-        RepeatButton(repeatMode, onClick = {
-            repeatMode = when (repeatMode) {
-                RepeatMode3.OFF -> RepeatMode3.ALL
-                RepeatMode3.ALL -> RepeatMode3.ONE
-                RepeatMode3.ONE -> RepeatMode3.OFF
-            }
-        })
+        RepeatButton(repeatMode, onClick = { repeatMode = repeatMode.next() })
         RecordToDiskButton(isSaved = recordToDisk, onClick = { recordToDisk = !recordToDisk })
     }
 

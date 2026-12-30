@@ -92,6 +92,8 @@ internal class PlaybackNavigator(
             )?.let { return NavigationTarget.UpNext(it) }
         }
 
+        if (target == NavigationTarget.None) return target
+
         if (!isWaveMode && !queue.started) {
             val fromForward = queueManager.popNextFromForwardHistory(
                 currentId, queueSource.getLoadedTracks(), queueSource.getSearchTracks(),
@@ -101,7 +103,11 @@ internal class PlaybackNavigator(
         if (target is NavigationTarget.Track && target.shuffled) {
             val rawTracks = queueSource.getLoadedTracks().ifEmpty { queueSource.getSearchTracks() }
             val playableTracks = rawTracks.filter(isTrackPlayable).ifEmpty { rawTracks }
-            queueManager.getShuffleCandidates(currentId, playableTracks)
+            queueManager.getShuffleCandidates(
+                activeId = currentId,
+                tracks = playableTracks,
+                allowWrap = queueManager.repeatMode != PlaybackRepeatMode.OFF,
+            )
             shuffleSeed = Random.nextInt()
         }
         return target
@@ -135,10 +141,12 @@ internal class PlaybackNavigator(
         val loaded = queueSource.getLoadedTracks()
         val tracks = loaded.ifEmpty { queueSource.getSearchTracks() }
         if (tracks.isEmpty()) return waveFallback(activeId)
+        val allowWrap = queueManager.repeatMode != PlaybackRepeatMode.OFF
 
         if (queueManager.isShuffleEnabled) {
             val playableTracks = tracks.filter(isTrackPlayable).ifEmpty { tracks }
-            val candidates = queueManager.previewShuffleCandidates(activeId, playableTracks)
+            val candidates = queueManager.previewShuffleCandidates(activeId, playableTracks, allowWrap = allowWrap)
+            if (candidates.isEmpty()) return NavigationTarget.None
             val planned = queueManager.plannedNextTrack?.takeIf(isTrackPlayable)
             val track = candidates.firstOrNull { PlaybackQueueManager.isSameTrack(it, planned?.id) }
                 ?: candidates[Random(shuffleSeed xor (activeId?.hashCode() ?: 0)).nextInt(candidates.size)]
@@ -146,13 +154,15 @@ internal class PlaybackNavigator(
         }
 
         val index = if (activeId == null) -1 else tracks.indexOfFirst { PlaybackQueueManager.isSameTrack(it, activeId) }
-        if (loaded.isNotEmpty() && index == loaded.lastIndex) return NavigationTarget.LoadMoreAfter(index)
+        val canLoadMore = loaded.isNotEmpty() && queueSource.canLoadMoreTracks()
+        if (canLoadMore && index == loaded.lastIndex) return NavigationTarget.LoadMoreAfter(index)
         val nextAfter = ((index + 1)..tracks.lastIndex).firstOrNull { isTrackPlayable(tracks[it]) }
         if (nextAfter != null) {
             val track = tracks[nextAfter]
             return NavigationTarget.Track(track, track.albums.firstOrNull()?.id.takeUnless { loaded.isEmpty() })
         }
-        if (loaded.isNotEmpty() && index >= 0) return NavigationTarget.LoadMoreAfter(loaded.lastIndex)
+        if (canLoadMore && index >= 0) return NavigationTarget.LoadMoreAfter(loaded.lastIndex)
+        if (!allowWrap && index >= 0) return NavigationTarget.None
         val track = tracks.firstOrNull(isTrackPlayable) ?: tracks.first()
         return NavigationTarget.Track(track, track.albums.firstOrNull()?.id.takeUnless { loaded.isEmpty() })
     }
@@ -164,6 +174,9 @@ internal class PlaybackNavigator(
             for (i in (index - 1) downTo 0) {
                 if (isTrackPlayable(tracks[i])) return tracks[i]
             }
+        }
+        if (queueManager.repeatMode == PlaybackRepeatMode.OFF && index >= 0) {
+            return null
         }
         for (i in tracks.lastIndex downTo 0) {
             if (isTrackPlayable(tracks[i])) return tracks[i]

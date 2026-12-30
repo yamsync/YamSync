@@ -12,6 +12,7 @@ import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellationException
 import io.github.audiz.models.isLocalTrackId
 import io.github.audiz.player.NowPlayingArtworkLoader
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.ui.CoverImageLoader
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -26,6 +27,8 @@ actual class SystemMediaControls {
     private var onNextCallback: (() -> Unit)? = null
     private var onPrevCallback: (() -> Unit)? = null
     private var onSeekCallback: ((Long) -> Unit)? = null
+    private var onRepeatModeChangedCallback: ((PlaybackRepeatMode) -> Unit)? = null
+    private var onShuffleChangedCallback: ((Boolean) -> Unit)? = null
     private var onToggleLikeCallback: (() -> Unit)? = null
     private var onDislikeCallback: (() -> Unit)? = null
 
@@ -33,6 +36,8 @@ actual class SystemMediaControls {
     private var currentTrackKey: String? = null
     private var currentCoverUri: String? = null
     private var currentPlaybackRate = 0.0
+    private var currentRepeatMode: PlaybackRepeatMode = PlaybackRepeatMode.DEFAULT
+    private var currentShuffleEnabled: Boolean = false
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val artworkLoader = NowPlayingArtworkLoader<MPMediaItemArtwork>(
         scope = scope,
@@ -51,7 +56,9 @@ actual class SystemMediaControls {
         onTogglePlayPause: () -> Unit,
         onNext: () -> Unit,
         onPrev: () -> Unit,
-        onSeek: (Long) -> Unit
+        onSeek: (Long) -> Unit,
+        onRepeatModeChanged: ((PlaybackRepeatMode) -> Unit)?,
+        onShuffleChanged: ((Boolean) -> Unit)?,
     ) {
         this.onPlayCallback = onPlay
         this.onPauseCallback = onPause
@@ -59,6 +66,8 @@ actual class SystemMediaControls {
         this.onNextCallback = onNext
         this.onPrevCallback = onPrev
         this.onSeekCallback = onSeek
+        this.onRepeatModeChangedCallback = onRepeatModeChanged
+        this.onShuffleChangedCallback = onShuffleChanged
 
         try {
             val commandCenter = MPRemoteCommandCenter.sharedCommandCenter()
@@ -107,6 +116,44 @@ actual class SystemMediaControls {
                         platform.darwin.dispatch_async(platform.darwin.dispatch_get_main_queue()) {
                             try { onSeekCallback?.invoke(posMs) } catch (_: Throwable) {}
                         }
+                    }
+                } catch (_: Throwable) {}
+                MPRemoteCommandHandlerStatusSuccess
+            }
+
+            commandCenter.changeRepeatModeCommand.enabled = true
+            commandCenter.changeRepeatModeCommand.currentRepeatType = currentRepeatMode.toMpRepeatType()
+            commandCenter.changeRepeatModeCommand.addTargetWithHandler { event ->
+                try {
+                    val repeatEvent = event as? MPChangeRepeatModeCommandEvent
+                    val mode = when (repeatEvent?.repeatType) {
+                        MPRepeatTypeOff -> PlaybackRepeatMode.OFF
+                        MPRepeatTypeOne -> PlaybackRepeatMode.ONE
+                        MPRepeatTypeAll -> PlaybackRepeatMode.ALL
+                        else -> currentRepeatMode.next()
+                    }
+                    currentRepeatMode = mode
+                    platform.darwin.dispatch_async(platform.darwin.dispatch_get_main_queue()) {
+                        try { onRepeatModeChangedCallback?.invoke(mode) } catch (_: Throwable) {}
+                    }
+                } catch (_: Throwable) {}
+                MPRemoteCommandHandlerStatusSuccess
+            }
+
+            commandCenter.changeShuffleModeCommand.enabled = true
+            commandCenter.changeShuffleModeCommand.currentShuffleType =
+                if (currentShuffleEnabled) MPShuffleTypeItems else MPShuffleTypeOff
+            commandCenter.changeShuffleModeCommand.addTargetWithHandler { event ->
+                try {
+                    val shuffleEvent = event as? MPChangeShuffleModeCommandEvent
+                    val enabled = if (shuffleEvent != null) {
+                        shuffleEvent.shuffleType != MPShuffleTypeOff
+                    } else {
+                        !currentShuffleEnabled
+                    }
+                    currentShuffleEnabled = enabled
+                    platform.darwin.dispatch_async(platform.darwin.dispatch_get_main_queue()) {
+                        try { onShuffleChangedCallback?.invoke(enabled) } catch (_: Throwable) {}
                     }
                 } catch (_: Throwable) {}
                 MPRemoteCommandHandlerStatusSuccess
@@ -190,6 +237,29 @@ actual class SystemMediaControls {
             val commandCenter = MPRemoteCommandCenter.sharedCommandCenter()
             commandCenter.likeCommand.active = isLiked
         } catch (_: Throwable) {}
+    }
+
+    actual fun updateRepeatMode(mode: PlaybackRepeatMode) {
+        currentRepeatMode = mode
+        try {
+            val commandCenter = MPRemoteCommandCenter.sharedCommandCenter()
+            commandCenter.changeRepeatModeCommand.currentRepeatType = mode.toMpRepeatType()
+        } catch (_: Throwable) {}
+    }
+
+    actual fun updateShuffleState(enabled: Boolean) {
+        currentShuffleEnabled = enabled
+        try {
+            val commandCenter = MPRemoteCommandCenter.sharedCommandCenter()
+            commandCenter.changeShuffleModeCommand.currentShuffleType =
+                if (enabled) MPShuffleTypeItems else MPShuffleTypeOff
+        } catch (_: Throwable) {}
+    }
+
+    private fun PlaybackRepeatMode.toMpRepeatType(): MPRepeatType = when (this) {
+        PlaybackRepeatMode.OFF -> MPRepeatTypeOff
+        PlaybackRepeatMode.ONE -> MPRepeatTypeOne
+        PlaybackRepeatMode.ALL -> MPRepeatTypeAll
     }
 
     private suspend fun loadIosArtwork(source: String): MPMediaItemArtwork? = withContext(DispatcherIO) {

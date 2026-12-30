@@ -370,6 +370,7 @@ fun App(
                 onPlayPause = { searchViewModel.togglePlayPause() },
                 onSeek = { searchViewModel.seekPlayer(it) },
                 onToggleShuffle = { searchViewModel.toggleShuffle() },
+                onCycleRepeat = { searchViewModel.cycleRepeatMode() },
                 onNext = { searchViewModel.playNextTrack() },
                 onPrev = { searchViewModel.playPrevTrack() },
                 onConfigClick = { nav.settingsExpanded = !nav.settingsExpanded },

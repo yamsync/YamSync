@@ -32,6 +32,7 @@ internal class PlaybackListenTracker(
     private var seekBackCount: Int = 0
     private var seekForwardCount: Int = 0
     private var replayCount: Int = 0
+    private var completedRepeatCycles: Int = 0
     private var lastFlushedOutcome: PlaybackOutcomeDetails? = null
     private var savedAtListenedThresholdTrackId: String? = null
     private var wavePreLockNotifiedTrackId: String? = null
@@ -56,6 +57,7 @@ internal class PlaybackListenTracker(
         seekBackCount = 0
         seekForwardCount = 0
         replayCount = 0
+        completedRepeatCycles = 0
         savedAtListenedThresholdTrackId = null
         wavePreLockNotifiedTrackId = null
         waveManualFocusNotifiedTrackId = null
@@ -81,6 +83,12 @@ internal class PlaybackListenTracker(
         if (currentListenedMs(fallbackPositionMs, isPlaying, isPaused) >= RESTART_REPLAY_MIN_LISTENED_MS) {
             replayCount++
         }
+    }
+
+    fun recordRepeatCycleCompletion() {
+        if (activeTrackId == null) return
+        completedRepeatCycles++
+        replayCount++
     }
 
     fun recordSeek(currentTrackId: String?, prevPosMs: Long, newPosMs: Long) {
@@ -206,15 +214,17 @@ internal class PlaybackListenTracker(
         activeArtist = ""
         activeTitle = ""
 
+        val effectiveCompleted = completed || completedRepeatCycles > 0
+        val effectiveEndReason = if (completed || completedRepeatCycles == 0) endReason else PlaybackEndReason.NATURAL_END
         val accumulated = confirmedListenedMs + pendingActiveTickMs(isPlaying, isPaused)
-        val listened = if (accumulated == 0L && !completed && startedAtMs > 0L) 1L else accumulated
+        val listened = if (accumulated == 0L && !effectiveCompleted && startedAtMs > 0L) 1L else accumulated
         val total = if (activeDurationMs > 0L) activeDurationMs else fallbackDurationMs
         val details = PlaybackOutcomeDetails(
             trackId = finishedId,
             listenedMs = listened,
             durationMs = total,
-            completed = completed,
-            endReason = endReason,
+            completed = effectiveCompleted,
+            endReason = effectiveEndReason,
             seekBackCount = seekBackCount,
             seekForwardCount = seekForwardCount,
             replayCount = replayCount,
@@ -227,6 +237,7 @@ internal class PlaybackListenTracker(
         seekBackCount = 0
         seekForwardCount = 0
         replayCount = 0
+        completedRepeatCycles = 0
         lastFlushedOutcome = details
         return FlushedListenOutcome(
             trackId = finishedId,

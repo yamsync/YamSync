@@ -37,6 +37,17 @@ class PlaybackQueueManager {
             saveAppConfig(AppConfigKeys.PLAYER_SHUFFLE, value.toString())
         }
 
+    private var _repeatMode = mutableStateOf(
+        PlaybackRepeatMode.fromConfigValue(loadAppConfig(AppConfigKeys.PLAYER_REPEAT_MODE))
+    )
+    var repeatMode: PlaybackRepeatMode
+        get() = _repeatMode.value
+        set(value) {
+            if (_repeatMode.value == value) return
+            _repeatMode.value = value
+            saveAppConfig(AppConfigKeys.PLAYER_REPEAT_MODE, value.name)
+        }
+
     var plannedNextTrack by mutableStateOf<FullTrackInfo?>(null)
 
     val playbackHistory = mutableStateListOf<String>()
@@ -59,6 +70,16 @@ class PlaybackQueueManager {
             isShuffleEnabled = enabled
             resetShuffleCycle()
         }
+    }
+
+    fun cycleRepeatMode(): PlaybackRepeatMode {
+        val next = repeatMode.next()
+        repeatMode = next
+        return next
+    }
+
+    fun setRepeat(mode: PlaybackRepeatMode) {
+        repeatMode = mode
     }
 
     fun recordPlayed(trackId: String) {
@@ -194,10 +215,16 @@ class PlaybackQueueManager {
      */
     fun getShuffleCandidates(
         activeId: String?,
-        tracks: List<FullTrackInfo>
+        tracks: List<FullTrackInfo>,
+        allowWrap: Boolean = true,
     ): List<FullTrackInfo> {
         if (tracks.isEmpty()) return emptyList()
-        if (tracks.size <= 1) return tracks
+        if (tracks.size <= 1) {
+            if (!allowWrap && activeId != null && tracks.all { isSameTrack(it, activeId) }) {
+                return emptyList()
+            }
+            return tracks
+        }
 
         // Если в сыгранных треках круга нет ни одного трека из переданного списка (пользователь переключил плейлист), сбрасываем круг
         val hasAnyTrackFromCurrentList = tracks.any { isTrackPlayedInCycle(it) }
@@ -215,6 +242,10 @@ class PlaybackQueueManager {
             return unplayed
         }
 
+        if (!allowWrap) {
+            return emptyList()
+        }
+
         // 3. Все треки плейлиста сыграли! Круг завершен.
         // Запоминаем последний отыгравший трек для защиты стыка между кругами
         lastCompletedCycleTrackId = activeId
@@ -224,9 +255,18 @@ class PlaybackQueueManager {
         return newShuffleCycleTracks(activeId, tracks)
     }
 
-    internal fun previewShuffleCandidates(activeId: String?, tracks: List<FullTrackInfo>): List<FullTrackInfo> {
-        if (tracks.size <= 1) return tracks
-        return unplayedShuffleTracks(activeId, tracks).ifEmpty { newShuffleCycleTracks(activeId, tracks) }
+    internal fun previewShuffleCandidates(
+        activeId: String?,
+        tracks: List<FullTrackInfo>,
+        allowWrap: Boolean = true,
+    ): List<FullTrackInfo> {
+        if (tracks.isEmpty()) return emptyList()
+        if (tracks.size <= 1) {
+            return if (!allowWrap && activeId != null && tracks.all { isSameTrack(it, activeId) }) emptyList() else tracks
+        }
+        val unplayed = unplayedShuffleTracks(activeId, tracks)
+        if (unplayed.isNotEmpty()) return unplayed
+        return if (allowWrap) newShuffleCycleTracks(activeId, tracks) else emptyList()
     }
 
     private fun unplayedShuffleTracks(activeId: String?, tracks: List<FullTrackInfo>): List<FullTrackInfo> =

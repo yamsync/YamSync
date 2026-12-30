@@ -102,6 +102,7 @@ class PlaybackManager(
     var crossfadeSeconds by mutableStateOf(loadAppConfig(AppConfigKeys.PLAYER_CROSSFADE_SECONDS)?.toIntOrNull() ?: 3)
 
     val isShuffleEnabled: Boolean get() = queueManager.isShuffleEnabled
+    val repeatMode: PlaybackRepeatMode get() = queueManager.repeatMode
 
     var isNextLoading by mutableStateOf(false)
         private set
@@ -270,7 +271,15 @@ class PlaybackManager(
             onNext = { playNextTrack() },
             onPrev = { playPrevTrack() },
             onSeek = { seekTo(it) },
+            onRepeatModeChanged = { mode ->
+                scope.launch { setRepeatMode(mode) }
+            },
+            onShuffleChanged = { enabled ->
+                scope.launch { setShuffleEnabled(enabled) }
+            },
         )
+        systemMediaControls.updateRepeatMode(queueManager.repeatMode)
+        systemMediaControls.updateShuffleState(queueManager.isShuffleEnabled)
 
         audioPlayer.setOnCompletionListener {
             if (!hasTriggeredAutoAdvance) {
@@ -281,7 +290,7 @@ class PlaybackManager(
         // Аппаратный тайм-обсервер надёжно срабатывает в фоне и при выключенном экране на iOS.
         audioPlayer.setOnNearEndListener {
             scope.launch {
-                if (shouldStopAtTrackEnd?.invoke() == true) return@launch
+                if (shouldSkipEarlyAutoAdvance()) return@launch
                 val totalDur = if (durationMs > 0) durationMs else audioPlayer.getDurationMs()
                 val effectiveCrossfadeMs = effectiveCrossfadeMs(totalDur)
 
@@ -519,6 +528,13 @@ class PlaybackManager(
     }
 
     internal fun advanceAfterTrackEnd(prevId: String? = trackId, crossfadeMs: Long, finished: Boolean = true) {
+        if (finished && queueManager.repeatMode == PlaybackRepeatMode.ONE && prevId != null) {
+            if (prevId == listenTracker.activeTrackId) {
+                listenTracker.recordRepeatCycleCompletion()
+            }
+            repeatTrack(prevId)
+            return
+        }
         if (prevId != null && prevId == listenTracker.activeTrackId) {
             flushPlaybackOutcome(
                 completed = finished,
@@ -537,7 +553,53 @@ class PlaybackManager(
         if (finished && bridge?.isWaveMode == true && !isPlayingUpNextTrack) {
             bridge.reportWaveTrackFinished(prevId)
         }
-        playNextTrack(prevId, source = TrackPlaySource.PLAY, crossfadeMs = crossfadeMs)
+        playNextTrack(prevId, source = TrackPlaySource.PLAY, crossfadeMs = crossfadeMs, isAutoAdvance = true)
+    }
+
+    private fun repeatTrack(targetTrackId: String) {
+        val info = findTrackInfo(targetTrackId)
+        val title = info?.title?.takeIf { it.isNotBlank() } ?: trackTitle
+        val artist = info?.artists?.joinToString { it.name }?.takeIf { it.isNotBlank() } ?: artistName
+        val resolvedAlbumId = info?.albums?.firstOrNull()?.id ?: albumId
+        val resolvedCoverUri = info?.coverUri ?: coverUri
+        val isWave = waveBridge?.isWaveMode == true && !isPlayingUpNextTrack
+        playTrack(
+            targetTrackId = targetTrackId,
+            targetTrackTitle = title,
+            targetArtistName = artist,
+            targetAlbumId = resolvedAlbumId,
+            targetCoverUri = resolvedCoverUri,
+            isManualSelection = false,
+            isWave = isWave,
+            source = TrackPlaySource.PLAY,
+            crossfadeMs = 0L,
+            queueSelection = isPlayingUpNextTrack,
+            isRepeatRestart = true,
+        )
+    }
+
+    private fun stopAtEndOfQueue(lastTrackId: String?) {
+        progressMonitor.cancel()
+        audioPlayer.stop()
+        isPlaying = false
+        isPaused = false
+        if (trackId == null && lastTrackId != null) {
+            trackId = lastTrackId
+        }
+        positionMs = 0L
+        hasTriggeredAutoAdvance = false
+        resetLoadingFlags()
+        releasePlaybackWakeLock()
+        systemMediaControls.updatePlaybackState(false, false, 0L)
+    }
+
+    internal fun shouldSkipEarlyAutoAdvance(): Boolean {
+        if (shouldStopAtTrackEnd?.invoke() == true) return true
+        if (queueManager.repeatMode == PlaybackRepeatMode.ONE) return true
+        if (queueManager.repeatMode == PlaybackRepeatMode.OFF && waveBridge?.isWaveMode != true) {
+            if (navigator.planNext(trackId) == NavigationTarget.None) return true
+        }
+        return false
     }
 
     internal fun flushNotInMoodOutcome(targetTrackId: String, stopAudio: Boolean = false) {
@@ -736,12 +798,48 @@ class PlaybackManager(
 
     fun toggleShuffle() {
         queueManager.toggleShuffle()
+        onShuffleUpdated()
+    }
+
+    fun setShuffleEnabled(enabled: Boolean) {
+        if (queueManager.isShuffleEnabled == enabled) return
+        queueManager.setShuffle(enabled)
+        onShuffleUpdated()
+    }
+
+    private fun onShuffleUpdated() {
+        systemMediaControls.updateShuffleState(queueManager.isShuffleEnabled)
         upNextQueue.captureShuffleCycle(queueManager.playedInCycleTrackIds)
         preloader.cancel()
         preloader.clearAudio()
         queueManager.plannedNextTrack = null
         queueManager.plannedNextTrack = calculateNextTrackCandidate()
-        schedulePreload()
+        if (isPlaying) {
+            schedulePreload()
+        }
+    }
+
+    fun cycleRepeatMode(): PlaybackRepeatMode {
+        val next = queueManager.cycleRepeatMode()
+        onRepeatModeUpdated(next)
+        return next
+    }
+
+    fun setRepeatMode(mode: PlaybackRepeatMode) {
+        if (queueManager.repeatMode == mode) return
+        queueManager.setRepeat(mode)
+        onRepeatModeUpdated(mode)
+    }
+
+    private fun onRepeatModeUpdated(mode: PlaybackRepeatMode) {
+        systemMediaControls.updateRepeatMode(mode)
+        preloader.cancel()
+        preloader.clearAudio()
+        queueManager.plannedNextTrack = null
+        queueManager.plannedNextTrack = calculateNextTrackCandidate()
+        if (isPlaying) {
+            schedulePreload()
+        }
     }
 
     fun setLoadingFlags(next: Boolean, prev: Boolean, play: Boolean) {
@@ -958,6 +1056,7 @@ class PlaybackManager(
         source: TrackPlaySource = TrackPlaySource.PLAY,
         crossfadeMs: Long = 0L,
         queueSelection: Boolean = false,
+        isRepeatRestart: Boolean = false,
     ) {
         if (listenTracker.activeTrackId != null && listenTracker.activeTrackId != targetTrackId) {
             val endReason = when {
@@ -967,14 +1066,14 @@ class PlaybackManager(
                 else -> PlaybackEndReason.USER_PICKED_OTHER
             }
             flushPlaybackOutcome(completed = false, endReason = endReason)
-        } else if (listenTracker.activeTrackId != null && listenTracker.activeTrackId == targetTrackId) {
+        } else if (!isRepeatRestart && listenTracker.activeTrackId != null && listenTracker.activeTrackId == targetTrackId) {
             listenTracker.recordReplayOnTrackRestart(positionMs, isPlaying, isPaused)
         }
         if (isManualSelection) {
             clearUpNextForSelection()
         }
         restoringUpNext = false
-        if (!isManualSelection && !queueSelection) {
+        if (!isManualSelection && !queueSelection && !isRepeatRestart) {
             val info = findTrackInfo(targetTrackId) ?: FullTrackInfo(id = targetTrackId, title = targetTrackTitle)
             upNextQueue.normalTrackSelected(info)
         }
@@ -1507,7 +1606,9 @@ class PlaybackManager(
                 return@launch
             }
             isPlaying = false
-            trackId = null
+            if (!isNaturalCompletion || interruptedByStreamFailure) {
+                trackId = null
+            }
             if (!interruptedByStreamFailure) {
                 positionMs = durationMs
             }
@@ -1551,11 +1652,17 @@ class PlaybackManager(
         }
     }
 
-    fun playNextTrack(currentId: String? = trackId, source: TrackPlaySource = TrackPlaySource.NEXT, crossfadeMs: Long = 0L) {
-        AppLogger.d("PlaybackManager", "playNextTrack(source=$source, currentId=${currentId ?: trackId})")
+    fun playNextTrack(
+        currentId: String? = trackId,
+        source: TrackPlaySource = TrackPlaySource.NEXT,
+        crossfadeMs: Long = 0L,
+        isAutoAdvance: Boolean = false,
+    ) {
+        val effectiveId = currentId ?: trackId
+        AppLogger.d("PlaybackManager", "playNextTrack(source=$source, currentId=$effectiveId, auto=$isAutoAdvance)")
         lastPrevClickTimestamp = 0L
         if (source == TrackPlaySource.NEXT) setLoadingFor(source)
-        playNextTarget(navigator.resolveNext(currentId ?: trackId), source, crossfadeMs)
+        playNextTarget(navigator.resolveNext(effectiveId), source, crossfadeMs, isAutoAdvance, effectiveId)
     }
 
     internal fun planSwipe(previous: Boolean): PlayerSwipePlan? {
@@ -1609,18 +1716,30 @@ class PlaybackManager(
         }
     }
 
-    private fun playNextTarget(target: NavigationTarget, source: TrackPlaySource, crossfadeMs: Long) {
+    private fun playNextTarget(
+        target: NavigationTarget,
+        source: TrackPlaySource,
+        crossfadeMs: Long,
+        isAutoAdvance: Boolean = false,
+        lastTrackId: String? = trackId,
+    ) {
         when (target) {
             is NavigationTarget.UpNext -> playUpNextTrack(target.preview, source, crossfadeMs)
             is NavigationTarget.Wave -> waveBridge?.playNextWaveTrack(crossfadeMs, source)
             is NavigationTarget.Track -> playNavigationTrack(target, source, crossfadeMs)
-            is NavigationTarget.LoadMoreAfter -> loadMoreAndPlayNext(target.currentIndex, source, crossfadeMs)
+            is NavigationTarget.LoadMoreAfter -> loadMoreAndPlayNext(target.currentIndex, source, crossfadeMs, isAutoAdvance, lastTrackId)
             NavigationTarget.WaveFallback -> waveBridge?.playNextWaveTrack(source = source)
-            NavigationTarget.None -> isNextLoading = false
+            NavigationTarget.None -> if (isAutoAdvance) stopAtEndOfQueue(lastTrackId) else isNextLoading = false
         }
     }
 
-    private fun loadMoreAndPlayNext(currentIndex: Int, source: TrackPlaySource, crossfadeMs: Long) {
+    private fun loadMoreAndPlayNext(
+        currentIndex: Int,
+        source: TrackPlaySource,
+        crossfadeMs: Long,
+        isAutoAdvance: Boolean,
+        lastTrackId: String?,
+    ) {
         if (source == TrackPlaySource.NEXT) isNextLoading = true
         scope.launch {
             try {
@@ -1636,9 +1755,19 @@ class PlaybackManager(
                 println("PlaybackManager: Ошибка догрузки следующей страницы: ${e.message}")
                 if (source == TrackPlaySource.NEXT) isNextLoading = false
             }
+            if (queueManager.repeatMode == PlaybackRepeatMode.OFF) {
+                if (isAutoAdvance) {
+                    stopAtEndOfQueue(lastTrackId)
+                } else if (source == TrackPlaySource.NEXT) {
+                    isNextLoading = false
+                }
+                return@launch
+            }
             val firstTrack = queueSource.getLoadedTracks().firstOrNull { !isUnavailableLikedTrackId(it.id) }
             if (firstTrack != null) {
                 playNavigationTrack(firstTrack, source, crossfadeMs)
+            } else if (isAutoAdvance) {
+                stopAtEndOfQueue(lastTrackId)
             } else if (source == TrackPlaySource.NEXT) {
                 isNextLoading = false
             }
@@ -1697,7 +1826,13 @@ class PlaybackManager(
             is NavigationTarget.UpNext -> playUpNextTrack(target.preview, source)
             is NavigationTarget.Wave, NavigationTarget.WaveFallback -> waveBridge?.playPrevWaveTrack()
             is NavigationTarget.Track -> playNavigationTrack(target, source)
-            is NavigationTarget.LoadMoreAfter, NavigationTarget.None -> isPrevLoading = false
+            is NavigationTarget.LoadMoreAfter -> isPrevLoading = false
+            NavigationTarget.None -> {
+                isPrevLoading = false
+                if (!upNextQueue.state.started && queueManager.repeatMode == PlaybackRepeatMode.OFF && trackId != null) {
+                    seekTo(0L)
+                }
+            }
         }
     }
 

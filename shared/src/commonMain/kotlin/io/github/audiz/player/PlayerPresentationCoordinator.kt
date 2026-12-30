@@ -186,6 +186,7 @@ internal class PlayerPresentationCoordinator(
             volume = playbackManager.volume,
             bitrate = playbackManager.bitrate,
             isShuffle = playbackManager.isShuffleEnabled,
+            repeatMode = playbackManager.repeatMode,
             isNextLoading = playbackManager.isNextLoading,
             isPrevLoading = playbackManager.isPrevLoading,
             isPlayLoading = playbackManager.isPlayLoading,

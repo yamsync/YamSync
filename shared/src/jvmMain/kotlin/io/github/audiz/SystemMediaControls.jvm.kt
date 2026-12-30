@@ -1,6 +1,7 @@
 package io.github.audiz
 
 import io.github.audiz.player.NowPlayingArtworkLoader
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.ui.CoverImageLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,7 +72,9 @@ actual class SystemMediaControls {
         onTogglePlayPause: () -> Unit,
         onNext: () -> Unit,
         onPrev: () -> Unit,
-        onSeek: (Long) -> Unit
+        onSeek: (Long) -> Unit,
+        onRepeatModeChanged: ((PlaybackRepeatMode) -> Unit)?,
+        onShuffleChanged: ((Boolean) -> Unit)?,
     ) {
         DesktopMediaKeys.onTogglePlayPause = onTogglePlayPause
         DesktopMediaKeys.onNext = onNext
@@ -84,7 +87,9 @@ actual class SystemMediaControls {
                     onTogglePlayPause = onTogglePlayPause,
                     onNext = onNext,
                     onPrev = onPrev,
-                    onSeek = onSeek
+                    onSeek = onSeek,
+                    onRepeatModeChanged = onRepeatModeChanged,
+                    onShuffleChanged = onShuffleChanged,
                 ).apply {
                     start()
                 }
@@ -99,7 +104,9 @@ actual class SystemMediaControls {
                     onTogglePlayPause = onTogglePlayPause,
                     onNext = onNext,
                     onPrev = onPrev,
-                    onSeek = onSeek
+                    onSeek = onSeek,
+                    onRepeatModeChanged = onRepeatModeChanged,
+                    onShuffleChanged = onShuffleChanged,
                 ).apply {
                     start()
                 }
@@ -114,7 +121,9 @@ actual class SystemMediaControls {
                     onTogglePlayPause = onTogglePlayPause,
                     onNext = onNext,
                     onPrev = onPrev,
-                    onSeek = onSeek
+                    onSeek = onSeek,
+                    onRepeatModeChanged = onRepeatModeChanged,
+                    onShuffleChanged = onShuffleChanged,
                 ).apply {
                     start()
                 }
@@ -156,6 +165,26 @@ actual class SystemMediaControls {
 
     actual fun updateLikedState(isLiked: Boolean) {
         // На десктопе не требуется
+    }
+
+    actual fun updateRepeatMode(mode: PlaybackRepeatMode) {
+        if (isLinux) {
+            mprisServer?.updateLoopStatus(mode)
+        } else if (isWindows) {
+            windowsControls?.updateRepeatMode(mode)
+        } else if (isMac) {
+            macControls?.updateRepeatMode(mode)
+        }
+    }
+
+    actual fun updateShuffleState(enabled: Boolean) {
+        if (isLinux) {
+            mprisServer?.updateShuffle(enabled)
+        } else if (isWindows) {
+            windowsControls?.updateShuffleState(enabled)
+        } else if (isMac) {
+            macControls?.updateShuffleState(enabled)
+        }
     }
 
     actual fun updatePlaybackState(

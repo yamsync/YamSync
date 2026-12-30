@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.player.PlayerActions
 import io.github.audiz.player.PlayerUiState
 import kotlinx.coroutines.delay
@@ -235,8 +236,10 @@ fun DesktopPlayerBar(
                             active = state.isShuffle
                         )
                         CompactPlayerAction(
-                            Icons.Filled.Tune, "Эквалайзер и срезы частот", actions.onOpenEqualizer,
-                            active = state.isEqualizerActive
+                            repeatModeIcon(state.repeatMode),
+                            repeatModeDescription(state.repeatMode),
+                            actions.onCycleRepeat,
+                            active = state.repeatMode != PlaybackRepeatMode.OFF
                         )
                         BadgedBox(badge = {
                             if (state.upNextCount > 0) Badge { Text(state.upNextCount.toString()) }
@@ -296,6 +299,8 @@ fun DesktopPlayerBar(
                                     justCopiedShare = true
                                 }
                             },
+                            isEqualizerActive = state.isEqualizerActive,
+                            onOpenEqualizer = actions.onOpenEqualizer,
                             sleepTimerLabel = state.sleepTimerLabel,
                             onOpenSleepTimer = actions.onOpenSleepTimer,
                             size = buttonSize,

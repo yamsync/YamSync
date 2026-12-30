@@ -7,6 +7,8 @@ interface PlaybackQueueSource {
 
     fun getSearchTracks(): List<FullTrackInfo> = emptyList()
 
+    fun canLoadMoreTracks(): Boolean = true
+
     /** Асинхронная дозагрузка следующей страницы плейлиста. Возвращает true, если загружены новые треки */
     suspend fun loadMoreTracks(): Boolean = false
 }

@@ -6,6 +6,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.SessionCommand
 import io.github.audiz.MediaPlaybackService
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.shared.R
 
 @OptIn(UnstableApi::class)
@@ -13,11 +14,13 @@ internal object AutoCustomCommands {
     val CMD_TOGGLE_LIKE = SessionCommand(MediaPlaybackService.ACTION_TOGGLE_LIKE, Bundle.EMPTY)
     val CMD_DISLIKE = SessionCommand(MediaPlaybackService.ACTION_DISLIKE, Bundle.EMPTY)
     val CMD_TOGGLE_SHUFFLE = SessionCommand(MediaPlaybackService.ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY)
+    val CMD_CYCLE_REPEAT = SessionCommand(MediaPlaybackService.ACTION_CYCLE_REPEAT, Bundle.EMPTY)
     val CMD_CLOSE_APP = SessionCommand(MediaPlaybackService.ACTION_CLOSE_APP, Bundle.EMPTY)
 
     fun buildAutomotiveButtons(
         isLiked: Boolean,
         isShuffleEnabled: Boolean,
+        repeatMode: PlaybackRepeatMode,
         isWaveMode: Boolean,
     ): List<CommandButton> {
         val buttons = mutableListOf(
@@ -50,6 +53,28 @@ internal object AutoCustomCommands {
                     .build()
             )
         }
+        buttons.add(
+            CommandButton.Builder(
+                when (repeatMode) {
+                    PlaybackRepeatMode.OFF -> CommandButton.ICON_REPEAT_OFF
+                    PlaybackRepeatMode.ALL -> CommandButton.ICON_REPEAT_ALL
+                    PlaybackRepeatMode.ONE -> CommandButton.ICON_REPEAT_ONE
+                }
+            )
+                .setDisplayName(
+                    when (repeatMode) {
+                        PlaybackRepeatMode.OFF -> "Повтор выкл"
+                        PlaybackRepeatMode.ALL -> "Повтор плейлиста"
+                        PlaybackRepeatMode.ONE -> "Повтор трека"
+                    }
+                )
+                .setCustomIconResId(
+                    if (repeatMode == PlaybackRepeatMode.ONE) R.drawable.ic_auto_repeat_one else R.drawable.ic_auto_repeat
+                )
+                .setSessionCommand(CMD_CYCLE_REPEAT)
+                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .build()
+        )
         return buttons
     }
 

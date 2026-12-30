@@ -55,6 +55,7 @@ object AppConfigKeys {
     const val YAMSYNC_KNOWN_DEVICES = "yamsync_known_devices"
     const val PLAYER_UP_NEXT = "player_up_next"
     const val PLAYER_SHUFFLE = "player_shuffle"
+    const val PLAYER_REPEAT_MODE = "player_repeat_mode"
     const val SLEEP_TIMER_FINISH_TRACK = "sleep_timer_finish_track"
     const val SLEEP_TIMER_FADE_OUT = "sleep_timer_fade_out"
     const val SLEEP_TIMER_CUSTOM_MINUTES = "sleep_timer_custom_minutes"

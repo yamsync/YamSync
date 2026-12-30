@@ -30,6 +30,7 @@ import io.github.audiz.auto.AutoMediaLibraryRepository
 import io.github.audiz.auto.AutoPlaybackController
 import io.github.audiz.auto.YamSyncMediaPlayer
 import io.github.audiz.auto.YamSyncNotificationProvider
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.util.AppLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +48,8 @@ object MediaPlaybackBridge {
     var onNext: (() -> Unit)? = null
     var onPrev: (() -> Unit)? = null
     var onSeek: ((Long) -> Unit)? = null
+    var onRepeatModeChanged: ((PlaybackRepeatMode) -> Unit)? = null
+    var onShuffleChanged: ((Boolean) -> Unit)? = null
     var onToggleLike: (() -> Unit)? = null
     var onDislike: (() -> Unit)? = null
     var onCloseApp: (() -> Unit)? = null
@@ -65,6 +68,8 @@ object MediaPlaybackBridge {
     @Volatile var durationMs: Long = 0L
     @Volatile var isPlaying: Boolean = false
     @Volatile var isLiked: Boolean = false
+    @Volatile var isShuffleEnabled: Boolean = false
+    @Volatile var repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.DEFAULT
     @Volatile var hasLostAudioFocusPermanently: Boolean = false
 
     fun clearPlaybackCallbacks() {
@@ -74,6 +79,8 @@ object MediaPlaybackBridge {
         onNext = null
         onPrev = null
         onSeek = null
+        onRepeatModeChanged = null
+        onShuffleChanged = null
         onToggleLike = null
         onDislike = null
         onCloseApp = null
@@ -98,6 +105,7 @@ class MediaPlaybackService : MediaLibraryService() {
         const val ACTION_FAST_FORWARD = "io.github.audiz.ACTION_FAST_FORWARD"
         const val ACTION_TOGGLE_LIKE = "io.github.audiz.ACTION_TOGGLE_LIKE"
         const val ACTION_TOGGLE_SHUFFLE = "io.github.audiz.ACTION_TOGGLE_SHUFFLE"
+        const val ACTION_CYCLE_REPEAT = "io.github.audiz.ACTION_CYCLE_REPEAT"
         const val ACTION_CLOSE_APP = "io.github.audiz.ACTION_CLOSE_APP"
         const val ACTION_DISLIKE = "io.github.audiz.ACTION_DISLIKE"
         const val ACTION_STOP = "io.github.audiz.ACTION_STOP"
@@ -241,6 +249,7 @@ class MediaPlaybackService : MediaLibraryService() {
             ACTION_FAST_FORWARD,
             ACTION_TOGGLE_LIKE,
             ACTION_TOGGLE_SHUFFLE,
+            ACTION_CYCLE_REPEAT,
             ACTION_DISLIKE -> {
                 promoteToForegroundFallback()
                 dispatchCustomServiceAction(action)
@@ -362,6 +371,9 @@ class MediaPlaybackService : MediaLibraryService() {
             ACTION_TOGGLE_SHUFFLE -> {
                 ensureViewModelAndObserve()?.toggleShuffle()
             }
+            ACTION_CYCLE_REPEAT -> {
+                ensureViewModelAndObserve()?.cycleRepeatMode()
+            }
             ACTION_DISLIKE -> {
                 ensureControllerReady()
                 MediaPlaybackBridge.onDislike?.invoke()
@@ -413,6 +425,7 @@ class MediaPlaybackService : MediaLibraryService() {
                             isLoading = vm.isPlayTrackLoading || vm.isNextTrackLoading || vm.isPrevTrackLoading || vm.isWaveLoading,
                             isLiked = vm.isCurrentTrackLiked,
                             isShuffle = vm.isShuffleEnabled,
+                            repeatMode = vm.repeatMode,
                             isWave = vm.isWaveMode,
                             waveIndex = vm.waveCurrentIndex,
                             waveSize = vm.waveTracks.size,
@@ -470,11 +483,12 @@ class MediaPlaybackService : MediaLibraryService() {
         val session = mediaLibrarySession ?: return
         val vm = MediaPlaybackBridge.getViewModel?.invoke()
         val isLiked = vm?.isCurrentTrackLiked ?: MediaPlaybackBridge.isLiked
-        val isShuffle = vm?.isShuffleEnabled == true
+        val isShuffle = vm?.isShuffleEnabled ?: MediaPlaybackBridge.isShuffleEnabled
+        val repeatMode = vm?.repeatMode ?: MediaPlaybackBridge.repeatMode
         val isWave = vm?.isWaveMode == true
 
         val phoneButtons = AutoCustomCommands.buildPhoneButtons(isLiked)
-        val autoButtons = AutoCustomCommands.buildAutomotiveButtons(isLiked, isShuffle, isWave)
+        val autoButtons = AutoCustomCommands.buildAutomotiveButtons(isLiked, isShuffle, repeatMode, isWave)
         try {
             session.setCustomLayout(phoneButtons)
             session.setMediaButtonPreferences(phoneButtons)
@@ -587,6 +601,7 @@ class MediaPlaybackService : MediaLibraryService() {
         val isLoading: Boolean,
         val isLiked: Boolean,
         val isShuffle: Boolean,
+        val repeatMode: PlaybackRepeatMode,
         val isWave: Boolean,
         val waveIndex: Int,
         val waveSize: Int,

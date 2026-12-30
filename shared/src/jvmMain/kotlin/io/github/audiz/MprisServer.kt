@@ -1,5 +1,6 @@
 package io.github.audiz
 
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.util.AppLogger
 import java.io.ByteArrayOutputStream
 import java.io.PrintWriter
@@ -27,7 +28,9 @@ class MprisServer(
     private val onNext: () -> Unit,
     private val onPrev: () -> Unit,
     private val onSeek: (Long) -> Unit,
-    private val onVolumeChanged: ((Float) -> Unit)? = null
+    private val onVolumeChanged: ((Float) -> Unit)? = null,
+    private val onRepeatModeChanged: ((PlaybackRepeatMode) -> Unit)? = null,
+    private val onShuffleChanged: ((Boolean) -> Unit)? = null,
 ) {
     @Volatile
     private var isRunning = false
@@ -43,7 +46,7 @@ class MprisServer(
     @Volatile private var playbackStatus = "Stopped" // "Playing", "Paused", "Stopped"
     @Volatile private var trackId = "0"
     @Volatile private var volume = 1.0f
-    @Volatile private var loopStatus = "None" // "None", "Track", "Playlist"
+    @Volatile private var loopStatus = "Playlist" // "None", "Track", "Playlist"
     @Volatile private var shuffle = false
     @Volatile private var artUrl = ""
     private val desktopEntryName: String by lazy { resolveDesktopEntry() }
@@ -121,6 +124,25 @@ class MprisServer(
 
     fun updateVolume(vol: Float) {
         this.volume = vol.coerceIn(0f, 1f)
+    }
+
+    fun updateLoopStatus(mode: PlaybackRepeatMode) {
+        val next = when (mode) {
+            PlaybackRepeatMode.OFF -> "None"
+            PlaybackRepeatMode.ONE -> "Track"
+            PlaybackRepeatMode.ALL -> "Playlist"
+        }
+        if (this.loopStatus != next) {
+            this.loopStatus = next
+            sendPropertiesChanged()
+        }
+    }
+
+    fun updateShuffle(enabled: Boolean) {
+        if (this.shuffle != enabled) {
+            this.shuffle = enabled
+            sendPropertiesChanged()
+        }
     }
 
     fun updateMetadata(title: String, artist: String, album: String, durationMs: Long, id: String?, artUrl: String? = null) {
@@ -554,8 +576,17 @@ class MprisServer(
                                         if (sig == "s") {
                                             val newLoop = readDbusStringSafe(stream)
                                             log("Действие: Set LoopStatus=$newLoop")
-                                            this.loopStatus = newLoop
-                                            sendPropertiesChanged()
+                                            val parsed = when (newLoop) {
+                                                "None" -> PlaybackRepeatMode.OFF
+                                                "Track" -> PlaybackRepeatMode.ONE
+                                                "Playlist" -> PlaybackRepeatMode.ALL
+                                                else -> null
+                                            }
+                                            if (parsed != null) {
+                                                this.loopStatus = newLoop
+                                                onRepeatModeChanged?.invoke(parsed)
+                                                sendPropertiesChanged()
+                                            }
                                         }
                                     }
                                 }
@@ -578,6 +609,7 @@ class MprisServer(
                                                 val newShuffle = stream.int != 0
                                                 log("Действие: Set Shuffle=$newShuffle")
                                                 this.shuffle = newShuffle
+                                                onShuffleChanged?.invoke(newShuffle)
                                                 sendPropertiesChanged()
                                             }
                                         }

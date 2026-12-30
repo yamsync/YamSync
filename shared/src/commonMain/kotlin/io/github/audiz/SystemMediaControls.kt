@@ -1,5 +1,7 @@
 package io.github.audiz
 
+import io.github.audiz.player.PlaybackRepeatMode
+
 /**
  * 🎵 Кросс-платформенная интеграция с системным медиаплеером / виджетом звука ОС
  * (MPRIS на Linux, SMTC на Windows, MediaSession на Android, NowPlaying на iOS)
@@ -11,7 +13,9 @@ expect class SystemMediaControls() {
         onTogglePlayPause: () -> Unit,
         onNext: () -> Unit,
         onPrev: () -> Unit,
-        onSeek: (Long) -> Unit
+        onSeek: (Long) -> Unit,
+        onRepeatModeChanged: ((PlaybackRepeatMode) -> Unit)? = null,
+        onShuffleChanged: ((Boolean) -> Unit)? = null,
     )
 
     fun setCustomActions(
@@ -30,6 +34,10 @@ expect class SystemMediaControls() {
     )
 
     fun updateLikedState(isLiked: Boolean)
+
+    fun updateRepeatMode(mode: PlaybackRepeatMode)
+
+    fun updateShuffleState(enabled: Boolean)
 
     fun updatePlaybackState(
         isPlaying: Boolean,

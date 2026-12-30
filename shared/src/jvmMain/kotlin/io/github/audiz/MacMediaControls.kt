@@ -5,6 +5,7 @@ import com.sun.jna.Callback
 import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import com.sun.jna.Structure
+import io.github.audiz.player.PlaybackRepeatMode
 import io.github.audiz.util.AppLogger
 
 /**
@@ -19,7 +20,9 @@ class MacMediaControls(
     private val onTogglePlayPause: () -> Unit,
     private val onNext: () -> Unit,
     private val onPrev: () -> Unit,
-    private val onSeek: (Long) -> Unit
+    private val onSeek: (Long) -> Unit,
+    private val onRepeatModeChanged: ((PlaybackRepeatMode) -> Unit)? = null,
+    private val onShuffleChanged: ((Boolean) -> Unit)? = null,
 ) {
     private companion object {
         const val TAG = "MacMediaControls"
@@ -28,6 +31,11 @@ class MacMediaControls(
         const val STATE_PLAYING = 1L
         const val STATE_PAUSED = 2L
         const val STATE_STOPPED = 3L
+        const val REPEAT_OFF = 0L
+        const val REPEAT_ONE = 1L
+        const val REPEAT_ALL = 2L
+        const val SHUFFLE_OFF = 0L
+        const val SHUFFLE_ITEMS = 1L
     }
 
     /** Сигнатура блока-обработчика: NSInteger (^)(MPRemoteCommandEvent *event) */
@@ -75,6 +83,8 @@ class MacMediaControls(
     private var positionSec = 0.0
     private var rate = 0.0
     private var hasTrack = false
+    private var repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.DEFAULT
+    private var shuffleEnabled = false
 
     fun start() {
         synchronized(lock) {
@@ -107,6 +117,33 @@ class MacMediaControls(
                     }
                     STATUS_SUCCESS
                 }
+                registerCommand("changeRepeatModeCommand") { event ->
+                    val mode = if (event != null) {
+                        when (sendLong(event, "repeatType")) {
+                            REPEAT_OFF -> PlaybackRepeatMode.OFF
+                            REPEAT_ONE -> PlaybackRepeatMode.ONE
+                            REPEAT_ALL -> PlaybackRepeatMode.ALL
+                            else -> repeatMode.next()
+                        }
+                    } else {
+                        repeatMode.next()
+                    }
+                    repeatMode = mode
+                    onRepeatModeChanged?.invoke(mode)
+                    STATUS_SUCCESS
+                }
+                registerCommand("changeShuffleModeCommand") { event ->
+                    val enabled = if (event != null) {
+                        sendLong(event, "shuffleType") != SHUFFLE_OFF
+                    } else {
+                        !shuffleEnabled
+                    }
+                    shuffleEnabled = enabled
+                    onShuffleChanged?.invoke(enabled)
+                    STATUS_SUCCESS
+                }
+                applyRepeatModeLocked()
+                applyShuffleStateLocked()
                 // Метка «Playing/Paused» нужна, чтобы macOS считала приложение активным Now Playing
                 send(infoCenter!!, "setPlaybackState:", STATE_STOPPED)
             }
@@ -142,6 +179,39 @@ class MacMediaControls(
             }
             publishInfo()
         }
+    }
+
+    fun updateRepeatMode(mode: PlaybackRepeatMode) {
+        synchronized(lock) {
+            repeatMode = mode
+            if (!started) return
+            withPool { applyRepeatModeLocked() }
+        }
+    }
+
+    fun updateShuffleState(enabled: Boolean) {
+        synchronized(lock) {
+            shuffleEnabled = enabled
+            if (!started) return
+            withPool { applyShuffleStateLocked() }
+        }
+    }
+
+    private fun applyRepeatModeLocked() {
+        val center = commandCenter ?: return
+        val cmd = send(center, "changeRepeatModeCommand") ?: return
+        val value = when (repeatMode) {
+            PlaybackRepeatMode.OFF -> REPEAT_OFF
+            PlaybackRepeatMode.ONE -> REPEAT_ONE
+            PlaybackRepeatMode.ALL -> REPEAT_ALL
+        }
+        send(cmd, "setCurrentRepeatType:", value)
+    }
+
+    private fun applyShuffleStateLocked() {
+        val center = commandCenter ?: return
+        val cmd = send(center, "changeShuffleModeCommand") ?: return
+        send(cmd, "setCurrentShuffleType:", if (shuffleEnabled) SHUFFLE_ITEMS else SHUFFLE_OFF)
     }
 
     fun clear() {
@@ -183,7 +253,8 @@ class MacMediaControls(
 
     private val COMMANDS = listOf(
         "playCommand", "pauseCommand", "togglePlayPauseCommand",
-        "nextTrackCommand", "previousTrackCommand", "changePlaybackPositionCommand"
+        "nextTrackCommand", "previousTrackCommand", "changePlaybackPositionCommand",
+        "changeRepeatModeCommand", "changeShuffleModeCommand"
     )
 
     // region Now Playing info
@@ -261,6 +332,9 @@ class MacMediaControls(
 
     private fun sendDouble(target: Pointer, selector: String): Double =
         msgSend.invokeDouble(arrayOf<Any?>(target, sel(selector)))
+
+    private fun sendLong(target: Pointer, selector: String): Long =
+        msgSend.invokeLong(arrayOf<Any?>(target, sel(selector)))
 
     private fun nsString(value: String): Pointer? =
         send(cls("NSString"), "stringWithUTF8String:", value)
