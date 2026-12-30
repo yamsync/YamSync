@@ -1801,11 +1801,6 @@ class PlaybackManager(
                 println("PlaybackManager: ⏮ Трек играет $currentPos мс (> 5 сек) -> перезапуск с начала")
                 lastPrevClickTimestamp = now
                 seekTo(0L)
-                if (isPaused) {
-                    resumePausedPlayback()
-                } else if (!isPlaying) {
-                    togglePlayPause()
-                }
                 return
             }
 

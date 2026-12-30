@@ -22,7 +22,9 @@ actual class AudioPlayer actual constructor() {
 
     private val callback: AudioBackendCallback = object : AudioBackendCallback {
         override fun onPlaybackStarted(sessionId: Long) {
-            if (sessionId == currentSessionId) {
+            // Игнорируем коллбэк на паузе (например, при seek на паузе), иначе PlaybackManager
+            // синхронно снимет паузу через Main.immediate при остановленном бэкенде.
+            if (sessionId == currentSessionId && !isPausedState) {
                 isPlayingState = true
                 isPausedState = false
                 onPlaybackStartedListener?.invoke()
@@ -231,7 +233,13 @@ actual class AudioPlayer actual constructor() {
         }
     }
 
-    private fun playWithFallback(file: File, sessionId: Long, seekPosMs: Long = 0L, crossfadeMs: Long = 0L) {
+    private fun playWithFallback(
+        file: File,
+        sessionId: Long,
+        seekPosMs: Long = 0L,
+        crossfadeMs: Long = 0L,
+        startPaused: Boolean = false,
+    ) {
         if (sessionId != currentSessionId) return
 
         if (durationMs <= 0L) {
@@ -243,7 +251,7 @@ actual class AudioPlayer actual constructor() {
             activeBackend = ffmpegPumpBackend
             ffmpegPumpBackend.setDurationMs(durationMs)
             ffmpegPumpBackend.setVolume(currentVolume)
-            ffmpegPumpBackend.play(PlaybackSource.LocalFile(file), sessionId, seekPosMs, crossfadeMs)
+            ffmpegPumpBackend.play(PlaybackSource.LocalFile(file), sessionId, seekPosMs, crossfadeMs, startPaused = startPaused)
             return
         }
 
@@ -378,10 +386,7 @@ actual class AudioPlayer actual constructor() {
                 activeBackend = ffmpegPumpBackend
                 ffmpegPumpBackend.setDurationMs(durationMs)
                 ffmpegPumpBackend.setVolume(currentVolume)
-                ffmpegPumpBackend.play(PlaybackSource.Url(url), sessionId, targetMs)
-                if (wasPaused) {
-                    pause()
-                }
+                ffmpegPumpBackend.play(PlaybackSource.Url(url), sessionId, targetMs, startPaused = wasPaused)
             } finally {
                 isSeekingFlag = false
             }
@@ -401,9 +406,9 @@ actual class AudioPlayer actual constructor() {
                 currentPositionMs = targetMs
 
                 val playFile = FfmpegUtils.preparePlayableFile(file, ::createSecureTempFile)
-                playWithFallback(playFile, sessionId, targetMs)
+                playWithFallback(playFile, sessionId, targetMs, startPaused = wasPaused)
 
-                if (wasPaused) {
+                if (wasPaused && activeBackend != ffmpegPumpBackend) {
                     pause()
                 }
             } finally {
