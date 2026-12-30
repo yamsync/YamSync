@@ -422,6 +422,11 @@ internal class RemoteWaveCoordinator(
                             client.recordPersonalPackSynced(now)
                             syncedPack = true
                             AppLogger.i(TAG, "Обновлён персональный кэш рекомендаций (треков=${parsed.trackCount})")
+                        }.onFailure { err ->
+                            AppLogger.w(TAG, "Не удалось сохранить персональный кэш: ${err.message}")
+                            if (forcePersonalPack) {
+                                uiState = buildUiState(errorMessage = "Не удалось сохранить персональный кэш на устройство")
+                            }
                         }
                     }
                     is RemotePackCallResult.EpochMismatch -> {
@@ -436,14 +441,31 @@ internal class RemoteWaveCoordinator(
                                         loadedPersonalPack = parsed
                                         client.recordPersonalPackSynced(now)
                                         syncedPack = true
+                                    }.onFailure { err ->
+                                        AppLogger.w(TAG, "Не удалось сохранить персональный кэш после обновления базы: ${err.message}")
                                     }
                                 }
                             }
                         }
+                        if (!syncedPack && forcePersonalPack) {
+                            AppLogger.w(TAG, "Не удалось обновить персональный кэш после смены эпохи (${packRes.serverBasisEpoch})")
+                            uiState = buildUiState(errorMessage = "Не удалось обновить персональный кэш (версия базы)")
+                        }
+                    }
+                    is RemotePackCallResult.RateLimited -> {
+                        AppLogger.w(TAG, "Обновление персонального кэша ограничено сервером (retry_after=${packRes.retryAfterSec}с)")
+                        if (forcePersonalPack) {
+                            uiState = buildUiState(errorMessage = formatPersonalPackRateLimitMessage(packRes.retryAfterSec))
+                        }
                     }
                     is RemotePackCallResult.Fallback -> {
-                        if (forcePersonalPack) {
-                            uiState = buildUiState(errorMessage = "Не удалось обновить персональный кэш")
+                        AppLogger.w(TAG, "Не удалось обновить персональный кэш (${packRes.reason})")
+                        if (packRes.authInvalidated) {
+                            uiState = buildUiState(
+                                errorMessage = if (forcePersonalPack) "Сессия устройства истекла — подключите его заново" else null,
+                            )
+                        } else if (forcePersonalPack) {
+                            uiState = buildUiState(errorMessage = formatPersonalPackErrorMessage(packRes.reason))
                         }
                     }
                 }
@@ -536,6 +558,25 @@ internal class RemoteWaveCoordinator(
         private const val DEFAULT_PERSONAL_PACK_LIMIT = 4_000
         private const val PERSONAL_PACK_REFRESH_INTERVAL_MS = 12L * 60 * 60 * 1_000L
         private const val FEEDBACK_INTERVAL_MS = 24L * 60 * 60 * 1_000L
+
+        internal fun formatPersonalPackRateLimitMessage(retryAfterSec: Long?): String {
+            val sec = retryAfterSec?.takeIf { it > 0L } ?: return "Слишком частые обновления кэша — попробуйте позже"
+            val minutes = ((sec + 59L) / 60L).coerceAtLeast(1L)
+            return if (minutes >= 60L) {
+                val hours = (minutes + 30L) / 60L
+                "Лимит обновлений кэша — попробуйте примерно через $hours ч."
+            } else {
+                "Лимит обновлений кэша — попробуйте через $minutes мин."
+            }
+        }
+
+        internal fun formatPersonalPackErrorMessage(reason: String): String = when {
+            reason == "network_error" -> "Не удалось обновить персональный кэш: проверьте подключение к сети"
+            reason == "auth_unavailable" || reason == "auth_retry_exhausted" ->
+                "Не удалось обновить персональный кэш: ошибка авторизации"
+            reason.startsWith("http_") -> "Не удалось обновить персональный кэш (код ${reason.removePrefix("http_")})"
+            else -> "Не удалось обновить персональный кэш"
+        }
 
         internal fun aiPolicyFor(mode: AiFilterMode): String = when (mode) {
             AiFilterMode.SKIP_IN_WAVE -> "exclude"

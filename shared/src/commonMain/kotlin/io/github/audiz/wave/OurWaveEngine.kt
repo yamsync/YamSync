@@ -332,7 +332,7 @@ class OurWaveEngine internal constructor(
             remoteCoordinator.isConnectedAndEnabled &&
             remoteEligibleMode &&
             (allowYm || youtubeAvailable)
-        val remoteAbTestEnabled = remoteCoordinator?.isAbTestEnabled ?: true
+        val remoteAbTestEnabled = remoteCoordinator?.isAbTestEnabled ?: false
         val batchAbTestFlag: Boolean? = if (remoteConfigured) remoteAbTestEnabled else null
         val remoteAvailable = remoteConfigured && remoteCoordinator.isAvailableForRequests
         val forceYandexLocalOnly = !youtubeAvailable && allowYm && !remoteAvailable

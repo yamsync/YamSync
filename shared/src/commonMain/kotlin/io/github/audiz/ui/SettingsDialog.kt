@@ -410,7 +410,7 @@ private enum class SettingsSection(
         }
         MyWave -> buildList {
             if (state.remoteWaveState.isConnected && state.remoteWaveState.isEnabled) {
-                add(if (state.remoteWaveState.abTestEnabled) "ИИ+ (A/B)" else "Только ИИ+")
+                add(if (state.remoteWaveState.abTestEnabled) "ИИ+ (A/B)" else "ИИ+")
             }
             if (state.waveLoopProtectionEnabled) add("Анти-повтор")
         }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "Защита от повторов и настройки волны"

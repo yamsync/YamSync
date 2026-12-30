@@ -18,7 +18,7 @@ data class RemoteWaveCredentials(
     val lastPersonalPackAtMs: Long = 0L,
     val lastFeedbackAtMs: Long = 0L,
     val enabled: Boolean = true,
-    val abTestEnabled: Boolean = true,
+    val abTestEnabled: Boolean = false,
     val feedbackOptIn: Boolean = false,
     val authInvalidated: Boolean = false,
 ) {
@@ -29,7 +29,7 @@ data class RemoteWaveCredentials(
 data class RemoteWaveConnectionUiState(
     val isConnected: Boolean = false,
     val isEnabled: Boolean = true,
-    val abTestEnabled: Boolean = true,
+    val abTestEnabled: Boolean = false,
     val isActivating: Boolean = false,
     val isSyncingPack: Boolean = false,
     val authNeedsReconnect: Boolean = false,

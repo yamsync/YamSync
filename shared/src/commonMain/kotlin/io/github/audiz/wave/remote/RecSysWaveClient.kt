@@ -40,7 +40,8 @@ internal sealed interface RemoteNextCallResult {
 internal sealed interface RemotePackCallResult {
     data class Success(val bytes: ByteArray) : RemotePackCallResult
     data class EpochMismatch(val serverBasisEpoch: Int) : RemotePackCallResult
-    data class Fallback(val reason: String) : RemotePackCallResult
+    data class RateLimited(val retryAfterSec: Long? = null) : RemotePackCallResult
+    data class Fallback(val reason: String, val authInvalidated: Boolean = false) : RemotePackCallResult
 }
 
 internal data class DownloadedRemoteAssets(
@@ -364,7 +365,8 @@ internal class RecSysWaveClient(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                AppLogger.w(TAG, "Ошибка сети при обновлении персонального кэша: ${e.message}")
                 return RemotePackCallResult.Fallback("network_error")
             }
 
@@ -384,6 +386,24 @@ internal class RecSysWaveClient(
                         RemotePackCallResult.EpochMismatch(srvEpoch)
                     } else {
                         RemotePackCallResult.Fallback("epoch_mismatch")
+                    }
+                }
+                HttpStatusCode.TooManyRequests -> {
+                    val retryAfterSec = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
+                    RemotePackCallResult.RateLimited(retryAfterSec)
+                }
+                HttpStatusCode.Unauthorized,
+                HttpStatusCode.Forbidden,
+                -> {
+                    val err = parseErrorBody(response)
+                    val revoked = (response.status == HttpStatusCode.Forbidden &&
+                        (err?.error == "quota_revoked" || err?.error == "quota_expired")) ||
+                        (response.status == HttpStatusCode.Unauthorized && err?.error == "device_revoked")
+                    if (revoked) {
+                        markAuthInvalidated()
+                        RemotePackCallResult.Fallback(err?.error ?: "auth_invalidated", authInvalidated = true)
+                    } else {
+                        RemotePackCallResult.Fallback("http_${response.status.value}")
                     }
                 }
                 else -> RemotePackCallResult.Fallback("http_${response.status.value}")

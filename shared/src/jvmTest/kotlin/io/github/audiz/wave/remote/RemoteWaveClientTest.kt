@@ -225,7 +225,7 @@ class RemoteWaveClientTest {
     }
 
     @Test
-    fun `disabling A-B test pins active remote server without experiment metadata and persists setting`() {
+    fun `A-B test is disabled by default so remote server is used directly unless opted in`() {
         val ctrl = WaveSwitchbackController(blockSize = 2, random = Random(42))
         repeat(6) {
             val a = ctrl.currentAssignment(
@@ -244,17 +244,17 @@ class RemoteWaveClientTest {
             loadConfig = { store[it] },
             saveConfig = { k, v -> store[k] = v },
         )
+        assertFalse(client1.isAbTestEnabled())
+        client1.setAbTestEnabled(true)
         assertTrue(client1.isAbTestEnabled())
-        client1.setAbTestEnabled(false)
-        assertFalse(client1.isAbTestEnabled())
         client1.disconnect()
-        assertFalse(client1.isAbTestEnabled())
+        assertTrue(client1.isAbTestEnabled())
 
         val client2 = RecSysWaveClient(
             loadConfig = { store[it] },
             saveConfig = { k, v -> store[k] = v },
         )
-        assertFalse(client2.isAbTestEnabled())
+        assertTrue(client2.isAbTestEnabled())
     }
 
     @Test
@@ -578,5 +578,79 @@ class RemoteWaveClientTest {
 
         assertEquals("yt:-0OhRQCx2f0", enriched[2].id)
         assertEquals("https://i.ytimg.com/vi/-0OhRQCx2f0/mqdefault.jpg", enriched[2].coverUri)
+    }
+
+    @Test
+    fun `personal pack HTTP 429 reports rate limit details instead of generic failure`() = runBlocking {
+        val map = ArtistVectorMap.parse(resolveResourceFile("artist_vectors.bin").readBytes())
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        server.createContext("/api/recsys/activate") { ex ->
+            val resp = """
+                {
+                  "access_token": "tok_rl",
+                  "refresh_token": "ref_rl",
+                  "api_base_url": "$baseUrl",
+                  "expires_at": 4102444800,
+                  "devices_used": 1,
+                  "devices_limit": 3
+                }
+            """.trimIndent().encodeToByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.createContext("/api/recsys/personal-pack") { ex ->
+            val err = """{"error":"rate_limited"}""".encodeToByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.responseHeaders.add("Retry-After", "900")
+            ex.sendResponseHeaders(429, err.size.toLong())
+            ex.responseBody.use { it.write(err) }
+        }
+        server.start()
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val configMap = HashMap<String, String>()
+        try {
+            val client = RecSysWaveClient(
+                loadConfig = { configMap[it] },
+                saveConfig = { k, v -> configMap[k] = v },
+                generateDeviceId = { "dev-rl-1" },
+            )
+            val coordinator = RemoteWaveCoordinator(
+                scope = scope,
+                client = client,
+                personalPackStore = PersonalPackStore(
+                    getMusicStoragePath = { "/virtual" },
+                    readBytes = { null },
+                    writeBytes = { _, _ -> true },
+                ),
+            )
+            val ticket = "yamsync://recsys?t=${RemoteBase64.encodeUrlNoPad("""{"e":"$baseUrl","c":"otc_rl"}""".encodeToByteArray())}"
+            assertIs<RemoteActivationResult.Success>(coordinator.activateWithTicket(ticket))
+
+            val directRes = client.fetchPersonalPack(
+                RemotePersonalPackRequest(clientBasisEpoch = map.basisEpoch, allowedSources = listOf("yandex"))
+            )
+            val rateLimited = assertIs<RemotePackCallResult.RateLimited>(directRes)
+            assertEquals(900L, rateLimited.retryAfterSec)
+
+            val synced = coordinator.runBackgroundMaintenance(
+                vectorMap = map,
+                tasteArtists = listOf(RemoteTasteArtist("Enigma", 142, 5f)),
+                clusterAnchors = emptyList(),
+                dislikedArtists = emptyList(),
+                allowedSources = listOf("yandex"),
+                aiFilterMode = AiFilterMode.LABELS,
+                allowedAiArtistIds = emptyList(),
+                forcePersonalPack = true,
+            )
+            assertFalse(synced)
+            val msg = coordinator.uiState.errorMessage.orEmpty()
+            assertTrue("15 мин" in msg, "Expected rate-limit hint in UI error message, got: $msg")
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
     }
 }

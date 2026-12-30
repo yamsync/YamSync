@@ -852,7 +852,7 @@ private fun RemoteWaveServerSettingsCard(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(
-                        text = "A/B-тест волны (ИИ+ / ИИ)",
+                        text = "A/B-тест волны (опционально)",
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -861,7 +861,7 @@ private fun RemoteWaveServerSettingsCard(
                         text = if (remote.abTestEnabled) {
                             "Включён: волна чередует серверную (ИИ+) и локальную (ИИ) модели для сравнения."
                         } else {
-                            "Выключен: играет только ИИ+ (локальная модель включается лишь при сбое связи)."
+                            "Выключен по умолчанию: всегда играет ИИ+ (локальная модель включается лишь при сбое связи)."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
