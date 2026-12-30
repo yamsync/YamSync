@@ -67,6 +67,10 @@ class YouTubeMusicClient(
     val isGatewayConfigured: Boolean
         get() = gatewayClient.isConfigured()
 
+    fun setManagedGatewayAuthProvider(provider: ManagedYouTubeGatewayAuthProvider?) {
+        gatewayClient.setManagedAuthProvider(provider)
+    }
+
     fun isGatewayStreamUrl(url: String): Boolean = gatewayClient.isGatewayUrl(url)
 
     fun onProxyChanged() {

@@ -653,4 +653,153 @@ class RemoteWaveClientTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `managed youtube gateway auth handles temporary grant, 401 refresh, manual priority and 403 expiry`() = runBlocking {
+        assertEquals("01.01.1970", formatUnixDateDdMmYyyy(0L))
+        assertEquals("17.04.2026", formatUnixDateDdMmYyyy(1_776_384_000L))
+
+        val nowSec = 1_800_000_000L
+        val ytExpSec = nowSec + 14 * 86_400L
+        val healthCalls = AtomicInteger(0)
+        val refreshCalls = AtomicInteger(0)
+        val manualHits = AtomicInteger(0)
+        val forceGatewayExpired = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        server.createContext("/api/recsys/activate") { ex ->
+            val resp = """
+                {
+                  "access_token": "tok_v1_initial",
+                  "refresh_token": "ref_yt",
+                  "api_base_url": "$baseUrl",
+                  "expires_at": ${nowSec + 7200},
+                  "devices_used": 1,
+                  "devices_limit": 3,
+                  "yt_expires_at": $ytExpSec
+                }
+            """.trimIndent().encodeToByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.createContext("/api/recsys/refresh") { ex ->
+            refreshCalls.incrementAndGet()
+            val resp = """
+                {
+                  "access_token": "tok_v1_refreshed",
+                  "expires_at": ${nowSec + 7200},
+                  "yt_expires_at": $ytExpSec
+                }
+            """.trimIndent().encodeToByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.createContext("/api/yt/health") { ex ->
+            val auth = ex.requestHeaders.getFirst("Authorization")
+            val dev = ex.requestHeaders.getFirst("X-Device-Id")
+            val call = healthCalls.incrementAndGet()
+            when {
+                auth == "Bearer manual-secret" -> {
+                    manualHits.incrementAndGet()
+                    val ok = """{"ok":true,"total_slots":2}""".encodeToByteArray()
+                    ex.responseHeaders.add("Content-Type", "application/json")
+                    ex.sendResponseHeaders(200, ok.size.toLong())
+                    ex.responseBody.use { it.write(ok) }
+                }
+                forceGatewayExpired.get() -> {
+                    val err = """{"ok":false,"error":"yt_access_expired"}""".encodeToByteArray()
+                    ex.responseHeaders.add("Content-Type", "application/json")
+                    ex.sendResponseHeaders(403, err.size.toLong())
+                    ex.responseBody.use { it.write(err) }
+                }
+                call == 1 && auth == "Bearer tok_v1_initial" -> {
+                    val err = """{"ok":false,"error":"access_token_expired"}""".encodeToByteArray()
+                    ex.responseHeaders.add("Content-Type", "application/json")
+                    ex.sendResponseHeaders(401, err.size.toLong())
+                    ex.responseBody.use { it.write(err) }
+                }
+                auth == "Bearer tok_v1_refreshed" && dev == "dev-yt-1" -> {
+                    val ok = """{"ok":true,"total_slots":5}""".encodeToByteArray()
+                    ex.responseHeaders.add("Content-Type", "application/json")
+                    ex.sendResponseHeaders(200, ok.size.toLong())
+                    ex.responseBody.use { it.write(ok) }
+                }
+                else -> {
+                    ex.sendResponseHeaders(401, -1)
+                }
+            }
+        }
+        server.start()
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val configMap = HashMap<String, String>()
+        val accessEvents = mutableListOf<Pair<Boolean, Boolean>>()
+        var proxySettings = io.github.audiz.network.ProxySettings()
+        val ytHttpClient = io.ktor.client.HttpClient()
+        try {
+            val client = RecSysWaveClient(
+                loadConfig = { configMap[it] },
+                saveConfig = { k, v -> configMap[k] = v },
+                nowMs = { nowSec * 1_000L },
+                generateDeviceId = { "dev-yt-1" },
+            )
+            val coordinator = RemoteWaveCoordinator(
+                scope = scope,
+                client = client,
+                personalPackStore = PersonalPackStore(
+                    getMusicStoragePath = { "/virtual" },
+                    readBytes = { null },
+                    writeBytes = { _, _ -> true },
+                ),
+                onManagedYouTubeAccessChanged = { active, autoEnable ->
+                    accessEvents.add(active to autoEnable)
+                },
+                nowMs = { nowSec * 1_000L },
+            )
+            val ytClient = io.github.audiz.external.youtube.YouTubeMusicClient(
+                getHttpClient = { ytHttpClient },
+                getProxySettings = { proxySettings },
+                gatewayHttpClient = { ytHttpClient },
+            )
+            ytClient.setManagedGatewayAuthProvider(coordinator.createManagedYouTubeAuthProvider())
+
+            assertFalse(ytClient.isGatewayConfigured)
+
+            val ticket = "yamsync://recsys?t=${RemoteBase64.encodeUrlNoPad("""{"e":"$baseUrl","c":"otc_yt"}""".encodeToByteArray())}"
+            assertIs<RemoteActivationResult.Success>(coordinator.activateWithTicket(ticket))
+            assertTrue(coordinator.uiState.managedYouTubeActive)
+            assertEquals(ytExpSec, coordinator.uiState.managedYouTubeExpiresAtSec)
+            assertEquals(listOf(true to true), accessEvents)
+            coordinator.markManagedYouTubeAutoEnabledApplied()
+            assertTrue(ytClient.isGatewayConfigured)
+
+            // Managed health probe gets 401 on initial token -> refreshes -> succeeds with X-Device-Id
+            assertTrue(ytClient.probeReachable(timeoutMs = 5_000L))
+            assertEquals(1, refreshCalls.get())
+
+            // Manual URL takes precedence when configured
+            proxySettings = io.github.audiz.network.ProxySettings(
+                youtubeGatewayUrl = baseUrl,
+                youtubeGatewayToken = "manual-secret",
+            )
+            assertTrue(ytClient.probeReachable(timeoutMs = 5_000L))
+            assertEquals(1, manualHits.get())
+
+            // Clear manual URL -> back to managed; simulate expiry 403 -> transitions UI to expired
+            proxySettings = io.github.audiz.network.ProxySettings()
+            forceGatewayExpired.set(true)
+            assertFalse(ytClient.probeReachable(timeoutMs = 5_000L))
+            assertFalse(coordinator.uiState.managedYouTubeActive)
+            assertTrue(coordinator.uiState.managedYouTubeExpired)
+            assertFalse(ytClient.isGatewayConfigured)
+            assertEquals(false to false, accessEvents.last())
+        } finally {
+            ytHttpClient.close()
+            scope.cancel()
+            server.stop(0)
+        }
+    }
 }

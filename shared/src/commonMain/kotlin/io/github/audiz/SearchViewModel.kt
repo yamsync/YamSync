@@ -463,6 +463,25 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         refreshLikesListIfOpen()
     }
 
+    private fun onManagedYouTubeAccessChanged(active: Boolean, shouldAutoEnableYouTube: Boolean) {
+        viewModelScope.launch {
+            repository.youTubeMusicClient.onProxyChanged()
+            if (active && shouldAutoEnableYouTube) {
+                waveRuntime.remoteWaveCoordinator.markManagedYouTubeAutoEnabledApplied()
+                if (!settingsManager.isYouTubeEnabled) {
+                    setYouTubeEnabled(true)
+                    return@launch
+                }
+            }
+            youTubeAvailabilityMonitor.invalidate()
+            homeFeedCoordinator.clearYouTubePool()
+            waveManager.onNetworkOrProxyChanged(forceRebuildTail = true)
+            if (active && settingsManager.isYouTubeEnabled) {
+                refreshYouTubeNewReleases(force = true)
+            }
+        }
+    }
+
     fun setSoundCloudEnabled(enabled: Boolean) {
         if (settingsManager.isSoundCloudEnabled == enabled) return
         settingsManager.toggleSoundCloudEnabled(enabled)
@@ -721,6 +740,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getSessionRepulsionRing = { waveManager.sessionRepulsionRing },
         isRecentRepeat = waveLoopProtectionStore::isRecentRepeat,
         getLoopProtectionExcludedEntries = waveLoopProtectionStore::excludedEntries,
+        onManagedYouTubeAccessChanged = ::onManagedYouTubeAccessChanged,
     )
 
     private val homeFeedCoordinator = HomeFeedCoordinator(

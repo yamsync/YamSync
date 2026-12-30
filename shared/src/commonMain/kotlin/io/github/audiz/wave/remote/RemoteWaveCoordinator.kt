@@ -9,6 +9,7 @@ import io.github.audiz.currentTimeMillis
 import io.github.audiz.external.defaultYouTubeCoverUrl
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
+import io.github.audiz.external.youtube.ManagedYouTubeGatewayAuthProvider
 import io.github.audiz.getDeviceName
 import io.github.audiz.getPlatform
 import io.github.audiz.models.FullAlbumInfo
@@ -57,6 +58,7 @@ internal class RemoteWaveCoordinator(
     private val personalPackStore: PersonalPackStore,
     private val assetLoader: MicroAiAssetLoader? = null,
     private val onAssetsUpdated: ((LoadedMicroAiAssets) -> Unit)? = null,
+    private val onManagedYouTubeAccessChanged: ((active: Boolean, shouldAutoEnableYouTube: Boolean) -> Unit)? = null,
     private val nowMs: () -> Long = ::currentTimeMillis,
     private val deviceNameProvider: () -> String = ::getDeviceName,
     private val platformNameProvider: () -> String = { getPlatform().name },
@@ -66,6 +68,9 @@ internal class RemoteWaveCoordinator(
 
     @Volatile
     private var loadedPersonalPack: PersonalPack? = null
+
+    @Volatile
+    private var managedYouTubeRevokedByAbuse: Boolean = false
 
     @Volatile
     var lastServerModelVersion: Int = 0
@@ -109,6 +114,79 @@ internal class RemoteWaveCoordinator(
         if (cached != null) return cached
         return loadedPersonalPack?.decodeTrackVectorById(norm)
     }
+
+    fun markManagedYouTubeAutoEnabledApplied() {
+        client.markManagedYouTubeAutoEnabledApplied()
+    }
+
+    fun syncManagedYouTubeOnStartup() {
+        val creds = client.snapshotCredentials()
+        if (!creds.isConnected || creds.authInvalidated) return
+        val nowSec = nowMs() / 1_000L
+        if (creds.isManagedYouTubeActive(nowSec)) {
+            if (!creds.ytAutoEnabledApplied) {
+                onManagedYouTubeAccessChanged?.invoke(true, true)
+            }
+            return
+        }
+        if (creds.ytExpiresAtSec == null) {
+            scope.launch(DispatcherIO) {
+                val refreshed = client.ensureValidAccessToken(forceRefresh = true) ?: return@launch
+                if (refreshed.isBlank()) return@launch
+                val updated = client.snapshotCredentials()
+                val active = updated.isManagedYouTubeActive(nowMs() / 1_000L)
+                if (active) {
+                    managedYouTubeRevokedByAbuse = false
+                    refreshUiState()
+                    onManagedYouTubeAccessChanged?.invoke(true, !updated.ytAutoEnabledApplied)
+                }
+            }
+        }
+    }
+
+    fun createManagedYouTubeAuthProvider(): ManagedYouTubeGatewayAuthProvider =
+        object : ManagedYouTubeGatewayAuthProvider {
+            override fun isAvailable(): Boolean =
+                client.snapshotCredentials().isManagedYouTubeActive(nowMs() / 1_000L)
+
+            override fun apiBaseUrl(): String =
+                client.snapshotCredentials().apiBaseUrl
+
+            override fun deviceId(): String =
+                client.snapshotCredentials().deviceId
+
+            override suspend fun getAccessToken(forceRefresh: Boolean): String? {
+                val prevYt = client.snapshotCredentials().ytExpiresAtSec
+                val token = client.ensureValidAccessToken(forceRefresh = forceRefresh)
+                val nextCreds = client.snapshotCredentials()
+                if (nextCreds.ytExpiresAtSec != prevYt) {
+                    if (nextCreds.isManagedYouTubeActive(nowMs() / 1_000L)) {
+                        managedYouTubeRevokedByAbuse = false
+                    }
+                    refreshUiState()
+                }
+                return token
+            }
+
+            override fun onAccessRejected(statusCode: Int, errorCode: String?) {
+                if (statusCode != 403) return
+                if (errorCode != "yt_access_expired" &&
+                    errorCode != "yt_access_denied" &&
+                    errorCode != "yt_abuse_revoked"
+                ) {
+                    return
+                }
+                if (errorCode == "yt_abuse_revoked") {
+                    managedYouTubeRevokedByAbuse = true
+                }
+                val changed = client.markManagedYouTubeRejected(errorCode)
+                if (changed || errorCode == "yt_abuse_revoked") {
+                    AppLogger.w(TAG, "Доступ к YouTube Gateway завершён ($errorCode)")
+                    refreshUiState()
+                    onManagedYouTubeAccessChanged?.invoke(false, false)
+                }
+            }
+        }
 
     fun preloadPersonalPack() {
         scope.launch(DispatcherIO) {
@@ -233,9 +311,13 @@ internal class RemoteWaveCoordinator(
         )
         when (result) {
             is RemoteActivationResult.Success -> {
+                managedYouTubeRevokedByAbuse = false
+                val creds = client.snapshotCredentials()
+                val ytActive = creds.isManagedYouTubeActive(nowMs() / 1_000L)
                 uiState = buildUiState(
                     statusMessage = "Подключено (устройств: ${result.devicesUsed}/${result.devicesLimit})",
                 )
+                onManagedYouTubeAccessChanged?.invoke(ytActive, ytActive && !creds.ytAutoEnabledApplied)
             }
             is RemoteActivationResult.Failure -> {
                 uiState = buildUiState(errorMessage = result.userMessage)
@@ -267,9 +349,11 @@ internal class RemoteWaveCoordinator(
     }
 
     fun disconnect() {
+        managedYouTubeRevokedByAbuse = false
         client.disconnect()
         resetSessionEvents()
         uiState = buildUiState(statusMessage = "Сервер рекомендаций отключён")
+        onManagedYouTubeAccessChanged?.invoke(false, false)
     }
 
     suspend fun requestNextBatch(
@@ -331,6 +415,22 @@ internal class RemoteWaveCoordinator(
                 }
                 if (resp.updateAvailable) {
                     onUpdateAvailable?.invoke()
+                }
+                val ytDelta = client.syncManagedYouTubeExpiry(resp.ytExpiresAt)
+                if (ytDelta.changed) {
+                    if (ytDelta.isActiveNow) {
+                        managedYouTubeRevokedByAbuse = false
+                    }
+                    refreshUiState()
+                    if (ytDelta.needsTokenRefresh) {
+                        scope.launch(DispatcherIO) {
+                            client.ensureValidAccessToken(forceRefresh = true)
+                            refreshUiState()
+                            onManagedYouTubeAccessChanged?.invoke(ytDelta.isActiveNow, ytDelta.shouldAutoEnableYouTube)
+                        }
+                    } else {
+                        onManagedYouTubeAccessChanged?.invoke(ytDelta.isActiveNow, ytDelta.shouldAutoEnableYouTube)
+                    }
                 }
                 tracks to resp
             }
@@ -531,6 +631,9 @@ internal class RemoteWaveCoordinator(
         errorMessage: String? = null,
     ): RemoteWaveConnectionUiState {
         val creds = client.snapshotCredentials()
+        val nowSec = nowMs() / 1_000L
+        val ytActive = creds.isManagedYouTubeActive(nowSec)
+        val ytExpired = creds.isManagedYouTubeExpired(nowSec)
         return RemoteWaveConnectionUiState(
             isConnected = creds.isConnected,
             isEnabled = creds.enabled,
@@ -543,6 +646,10 @@ internal class RemoteWaveCoordinator(
             personalPackTracks = loadedPersonalPack?.trackCount ?: 0,
             lastPackSyncAtMs = creds.lastPersonalPackAtMs,
             feedbackOptIn = creds.feedbackOptIn,
+            managedYouTubeActive = ytActive,
+            managedYouTubeExpiresAtSec = creds.ytExpiresAtSec,
+            managedYouTubeExpired = ytExpired,
+            managedYouTubeRevokedByAbuse = creds.isConnected && !creds.authInvalidated && !ytActive && managedYouTubeRevokedByAbuse,
             statusMessage = statusMessage,
             errorMessage = errorMessage,
         )

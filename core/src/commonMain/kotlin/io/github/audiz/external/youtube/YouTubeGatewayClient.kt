@@ -57,6 +57,39 @@ internal class YouTubeGatewayClient(
     @kotlin.concurrent.Volatile
     private var ownedClient: HttpClient? = null
 
+    @kotlin.concurrent.Volatile
+    private var managedAuthProvider: ManagedYouTubeGatewayAuthProvider? = null
+
+    private sealed interface GatewayEndpointAuth {
+        val baseUrl: String
+
+        data class Manual(
+            override val baseUrl: String,
+            val token: String,
+        ) : GatewayEndpointAuth
+
+        data class Managed(
+            val provider: ManagedYouTubeGatewayAuthProvider,
+            override val baseUrl: String,
+            val deviceId: String,
+        ) : GatewayEndpointAuth
+    }
+
+    private data class GatewayTextResponse(
+        val status: HttpStatusCode,
+        val body: String,
+        val baseUrl: String,
+    )
+
+    private data class GatewayBytesResponse(
+        val status: HttpStatusCode,
+        val bytes: ByteArray,
+    )
+
+    fun setManagedAuthProvider(provider: ManagedYouTubeGatewayAuthProvider?) {
+        managedAuthProvider = provider
+    }
+
     private fun httpClient(): HttpClient {
         customHttpClient?.let { return it() }
         return ownedClient ?: createPlatformHttpClient(proxy = null) {
@@ -76,40 +109,138 @@ internal class YouTubeGatewayClient(
         prev?.close()
     }
 
-    fun isConfigured(): Boolean = getProxySettings().hasYouTubeGateway
+    private fun resolveEndpointAuth(): GatewayEndpointAuth? {
+        val settings = getProxySettings().normalized()
+        val manualBase = settings.normalizedGatewayUrl()
+        if (manualBase.isNotEmpty()) {
+            return GatewayEndpointAuth.Manual(
+                baseUrl = manualBase,
+                token = settings.youtubeGatewayToken,
+            )
+        }
+        val provider = managedAuthProvider ?: return null
+        if (!provider.isAvailable()) return null
+        val managedBase = provider.apiBaseUrl().trim().trimEnd('/')
+        val deviceId = provider.deviceId().trim()
+        if (managedBase.isEmpty() || deviceId.isEmpty()) return null
+        return GatewayEndpointAuth.Managed(
+            provider = provider,
+            baseUrl = managedBase,
+            deviceId = deviceId,
+        )
+    }
+
+    fun isConfigured(): Boolean = resolveEndpointAuth() != null
 
     fun isGatewayUrl(url: String): Boolean {
-        val base = getProxySettings().normalizedGatewayUrl()
-        if (base.isEmpty()) return false
-        return url.startsWith("$base/api/yt/")
+        val manualBase = getProxySettings().normalizedGatewayUrl()
+        if (manualBase.isNotEmpty() && url.startsWith("$manualBase/api/yt/")) return true
+        val managedBase = managedAuthProvider?.apiBaseUrl()?.trim()?.trimEnd('/').orEmpty()
+        return managedBase.isNotEmpty() && url.startsWith("$managedBase/api/yt/")
     }
 
-    private fun requireGatewayConfig(): Pair<String, String> {
-        val settings = getProxySettings().normalized()
-        val base = settings.normalizedGatewayUrl()
-        if (base.isEmpty()) {
-            throw IllegalStateException("URL YouTube Gateway не настроен")
-        }
-        return base to settings.youtubeGatewayToken
-    }
+    private fun requireEndpointAuth(): GatewayEndpointAuth =
+        resolveEndpointAuth() ?: throw IllegalStateException("URL YouTube Gateway не настроен")
 
-    private fun HttpRequestBuilder.applyGatewayAuth(token: String) {
+    private fun HttpRequestBuilder.applyManualAuth(token: String) {
         if (token.isNotBlank()) {
             header(HttpHeaders.Authorization, "Bearer $token")
         }
     }
 
+    private fun HttpRequestBuilder.applyManagedAuth(token: String, deviceId: String) {
+        header(HttpHeaders.Authorization, "Bearer $token")
+        header(HEADER_DEVICE_ID, deviceId)
+    }
+
+    private fun extractErrorCode(body: String): String? = runCatching {
+        json.parseToJsonElement(body).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    private suspend fun executeGatewayText(
+        auth: GatewayEndpointAuth,
+        urlBuilder: (baseUrl: String) -> String,
+        configure: HttpRequestBuilder.() -> Unit = {},
+    ): GatewayTextResponse {
+        val url = urlBuilder(auth.baseUrl)
+        when (auth) {
+            is GatewayEndpointAuth.Manual -> {
+                val resp = httpClient().get(url) {
+                    applyManualAuth(auth.token)
+                    configure()
+                }
+                return GatewayTextResponse(resp.status, resp.bodyAsText(), auth.baseUrl)
+            }
+            is GatewayEndpointAuth.Managed -> {
+                var attempt = 0
+                while (attempt < 2) {
+                    val token = auth.provider.getAccessToken(forceRefresh = attempt > 0)
+                        ?: return GatewayTextResponse(HttpStatusCode.Unauthorized, "", auth.baseUrl)
+                    val resp = httpClient().get(url) {
+                        applyManagedAuth(token, auth.deviceId)
+                        configure()
+                    }
+                    if (resp.status == HttpStatusCode.Unauthorized && attempt == 0) {
+                        attempt++
+                        continue
+                    }
+                    val body = resp.bodyAsText()
+                    if (resp.status == HttpStatusCode.Forbidden) {
+                        auth.provider.onAccessRejected(resp.status.value, extractErrorCode(body))
+                    }
+                    return GatewayTextResponse(resp.status, body, auth.baseUrl)
+                }
+                return GatewayTextResponse(HttpStatusCode.Unauthorized, "", auth.baseUrl)
+            }
+        }
+    }
+
+    private suspend fun executeGatewayBytes(
+        auth: GatewayEndpointAuth,
+        urlBuilder: (baseUrl: String) -> String,
+        configure: HttpRequestBuilder.() -> Unit = {},
+    ): GatewayBytesResponse {
+        val url = urlBuilder(auth.baseUrl)
+        when (auth) {
+            is GatewayEndpointAuth.Manual -> {
+                val resp = httpClient().get(url) {
+                    applyManualAuth(auth.token)
+                    configure()
+                }
+                return GatewayBytesResponse(resp.status, resp.bodyAsBytes())
+            }
+            is GatewayEndpointAuth.Managed -> {
+                var attempt = 0
+                while (attempt < 2) {
+                    val token = auth.provider.getAccessToken(forceRefresh = attempt > 0)
+                        ?: return GatewayBytesResponse(HttpStatusCode.Unauthorized, ByteArray(0))
+                    val resp = httpClient().get(url) {
+                        applyManagedAuth(token, auth.deviceId)
+                        configure()
+                    }
+                    if (resp.status == HttpStatusCode.Unauthorized && attempt == 0) {
+                        attempt++
+                        continue
+                    }
+                    val bytes = resp.bodyAsBytes()
+                    if (resp.status == HttpStatusCode.Forbidden) {
+                        val bodyText = runCatching { bytes.decodeToString() }.getOrDefault("")
+                        auth.provider.onAccessRejected(resp.status.value, extractErrorCode(bodyText))
+                    }
+                    return GatewayBytesResponse(resp.status, bytes)
+                }
+                return GatewayBytesResponse(HttpStatusCode.Unauthorized, ByteArray(0))
+            }
+        }
+    }
+
     suspend fun probeHealth(timeoutMs: Long = 3_000L): Boolean {
-        val settings = getProxySettings().normalized()
-        val base = settings.normalizedGatewayUrl()
-        if (base.isEmpty()) return false
+        val auth = resolveEndpointAuth() ?: return false
         return try {
             val ok = withTimeoutOrNull(timeoutMs) {
-                val resp = httpClient().get("$base/api/yt/health") {
-                    applyGatewayAuth(settings.youtubeGatewayToken)
-                }
+                val resp = executeGatewayText(auth, { base -> "$base/api/yt/health" })
                 if (!resp.status.isSuccess()) return@withTimeoutOrNull false
-                val obj = runCatching { json.parseToJsonElement(resp.bodyAsText()).jsonObject }.getOrNull()
+                val obj = runCatching { json.parseToJsonElement(resp.body).jsonObject }.getOrNull()
                 obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true ||
                     (obj?.get("total_slots")?.jsonPrimitive?.intOrNull ?: 0) > 0
             }
@@ -124,19 +255,16 @@ internal class YouTubeGatewayClient(
 
     suspend fun getTrackStreamMeta(videoId: String): TrackStreamMeta {
         val cleanId = videoId.removePrefix("yt:").substringBefore(":").trim()
-        val (base, token) = requireGatewayConfig()
-        val resp = httpClient().get("$base/api/yt/meta/${cleanId.encodeURLPathPart()}") {
-            applyGatewayAuth(token)
-        }
-        val body = resp.bodyAsText()
+        val auth = requireEndpointAuth()
+        val resp = executeGatewayText(auth, { base -> "$base/api/yt/meta/${cleanId.encodeURLPathPart()}" })
         if (!resp.status.isSuccess()) {
-            throw IllegalStateException(formatGatewayError("meta/$cleanId", resp.status.value, body))
+            throw IllegalStateException(formatGatewayError("meta/$cleanId", resp.status.value, resp.body))
         }
-        val dto = json.decodeFromString<GatewayMetaDto>(body)
+        val dto = json.decodeFromString<GatewayMetaDto>(resp.body)
         if (dto.totalSize <= 0L) {
             throw IllegalStateException("YouTube Gateway вернул нулевой размер потока для $cleanId")
         }
-        val streamUrl = "$base/api/yt/stream/${cleanId.encodeURLPathPart()}"
+        val streamUrl = "${resp.baseUrl}/api/yt/stream/${cleanId.encodeURLPathPart()}"
         return TrackStreamMeta(
             directUrl = streamUrl,
             aesKey = ByteArray(0),
@@ -148,16 +276,15 @@ internal class YouTubeGatewayClient(
     }
 
     suspend fun fetchStreamRange(streamUrl: String, startByte: Long, endByte: Long): ByteArray {
-        val (_, token) = requireGatewayConfig()
+        val auth = resolveEndpointAuth() ?: return ByteArray(0)
         val maxAttempts = 2
         for (attempt in 1..maxAttempts) {
             try {
-                val resp = httpClient().get(streamUrl) {
-                    applyGatewayAuth(token)
+                val resp = executeGatewayBytes(auth, { streamUrl }) {
                     header(HttpHeaders.Range, "bytes=$startByte-$endByte")
                 }
                 if (resp.status.isSuccess()) {
-                    val bytes = resp.bodyAsBytes()
+                    val bytes = resp.bytes
                     if (resp.status == HttpStatusCode.OK && startByte > 0L) {
                         val from = startByte.toInt().coerceAtMost(bytes.size)
                         val to = (endByte + 1L).toInt().coerceIn(from, bytes.size)
@@ -173,6 +300,8 @@ internal class YouTubeGatewayClient(
                     )
                     if (resp.status == HttpStatusCode.Gone ||
                         resp.status == HttpStatusCode.Unauthorized ||
+                        resp.status == HttpStatusCode.Forbidden ||
+                        resp.status == HttpStatusCode.TooManyRequests ||
                         resp.status == HttpStatusCode.Conflict
                     ) {
                         return ByteArray(0)
@@ -273,32 +402,27 @@ internal class YouTubeGatewayClient(
     suspend fun getRadioTracks(videoId: String, limit: Int): List<FullTrackInfo> {
         val cleanId = videoId.removePrefix("yt:").substringBefore(":").trim()
         if (cleanId.isEmpty()) return emptyList()
-        val (base, token) = requireGatewayConfig()
-        val resp = httpClient().get("$base/api/yt/radio") {
-            applyGatewayAuth(token)
+        val auth = requireEndpointAuth()
+        val resp = executeGatewayText(auth, { base -> "$base/api/yt/radio" }) {
             parameter("videoId", cleanId)
             parameter("limit", limit)
         }
-        val body = resp.bodyAsText()
         if (!resp.status.isSuccess()) {
-            throw IllegalStateException(formatGatewayError("radio", resp.status.value, body))
+            throw IllegalStateException(formatGatewayError("radio", resp.status.value, resp.body))
         }
-        val dto = json.decodeFromString<GatewayRadioDto>(body)
+        val dto = json.decodeFromString<GatewayRadioDto>(resp.body)
         return dto.tracks.take(limit).map { it.toFullTrackInfo() }
     }
 
     suspend fun getArtistTracks(artistId: String): Pair<List<String>, List<FullTrackInfo>> {
         val browseId = extractYouTubeArtistId(artistId) ?: artistId.removePrefix("yt:").trim()
         if (browseId.isBlank()) return emptyList<String>() to emptyList()
-        val (base, token) = requireGatewayConfig()
-        val resp = httpClient().get("$base/api/yt/artist/${browseId.encodeURLPathPart()}/tracks") {
-            applyGatewayAuth(token)
-        }
-        val body = resp.bodyAsText()
+        val auth = requireEndpointAuth()
+        val resp = executeGatewayText(auth, { base -> "$base/api/yt/artist/${browseId.encodeURLPathPart()}/tracks" })
         if (!resp.status.isSuccess()) {
-            throw IllegalStateException(formatGatewayError("artist/tracks", resp.status.value, body))
+            throw IllegalStateException(formatGatewayError("artist/tracks", resp.status.value, resp.body))
         }
-        val dto = json.decodeFromString<GatewayArtistTracksDto>(body)
+        val dto = json.decodeFromString<GatewayArtistTracksDto>(resp.body)
         val fullTracks = dto.tracks.map { it.toFullTrackInfo() }
         return fullTracks.map { it.id } to fullTracks
     }
@@ -312,17 +436,15 @@ internal class YouTubeGatewayClient(
         if (cleanId.isBlank()) {
             return YouTubeArtistReleasesResult(artistBrowseId = cleanId, artistName = artistName)
         }
-        val (base, token) = requireGatewayConfig()
-        val resp = httpClient().get("$base/api/yt/artist/${cleanId.encodeURLPathPart()}/releases") {
-            applyGatewayAuth(token)
+        val auth = requireEndpointAuth()
+        val resp = executeGatewayText(auth, { base -> "$base/api/yt/artist/${cleanId.encodeURLPathPart()}/releases" }) {
             parameter("minYear", minYear)
             if (artistName.isNotBlank()) parameter("artistName", artistName)
         }
-        val body = resp.bodyAsText()
         if (!resp.status.isSuccess()) {
-            throw IllegalStateException(formatGatewayError("artist/releases", resp.status.value, body))
+            throw IllegalStateException(formatGatewayError("artist/releases", resp.status.value, resp.body))
         }
-        val dto = json.decodeFromString<GatewayArtistReleasesDto>(body)
+        val dto = json.decodeFromString<GatewayArtistReleasesDto>(resp.body)
         val releases = dto.releases.map { rel ->
             val stableNegativeId = -(abs(rel.browseId.hashCode().toLong()).coerceAtLeast(1L))
             NewReleaseAlbum(
@@ -347,26 +469,20 @@ internal class YouTubeGatewayClient(
     suspend fun getBrowseTracks(browseUuidOrId: String): Pair<List<String>, List<FullTrackInfo>> {
         val browseId = extractYouTubeBrowseId(browseUuidOrId) ?: browseUuidOrId.removePrefix("yt:").trim()
         if (browseId.isBlank()) return emptyList<String>() to emptyList()
-        val (base, token) = requireGatewayConfig()
-        val resp = httpClient().get("$base/api/yt/browse/${browseId.encodeURLPathPart()}") {
-            applyGatewayAuth(token)
-        }
-        val body = resp.bodyAsText()
+        val auth = requireEndpointAuth()
+        val resp = executeGatewayText(auth, { base -> "$base/api/yt/browse/${browseId.encodeURLPathPart()}" })
         if (!resp.status.isSuccess()) {
-            throw IllegalStateException(formatGatewayError("browse/$browseId", resp.status.value, body))
+            throw IllegalStateException(formatGatewayError("browse/$browseId", resp.status.value, resp.body))
         }
-        val dto = json.decodeFromString<GatewayBrowseDto>(body)
+        val dto = json.decodeFromString<GatewayBrowseDto>(resp.body)
         val fullTracks = dto.tracks.map { it.toFullTrackInfo() }
         return fullTracks.map { it.id } to fullTracks
     }
 
     suspend fun fetchImageBytes(originalUrl: String): ByteArray? {
-        val settings = getProxySettings().normalized()
-        val base = settings.normalizedGatewayUrl()
-        if (base.isEmpty()) return null
+        val auth = resolveEndpointAuth() ?: return null
         return try {
-            val resp = httpClient().get("$base/api/yt/image") {
-                applyGatewayAuth(settings.youtubeGatewayToken)
+            val resp = executeGatewayBytes(auth, { base -> "$base/api/yt/image" }) {
                 parameter("url", originalUrl)
                 timeout {
                     requestTimeoutMillis = 22_000
@@ -375,7 +491,7 @@ internal class YouTubeGatewayClient(
                 }
             }
             if (!resp.status.isSuccess()) return null
-            resp.bodyAsBytes().takeIf { it.isNotEmpty() }
+            resp.bytes.takeIf { it.isNotEmpty() }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -385,24 +501,20 @@ internal class YouTubeGatewayClient(
     }
 
     private suspend fun executeSearch(query: String, mode: String, limit: Int): GatewaySearchDto {
-        val (base, token) = requireGatewayConfig()
-        val resp = httpClient().get("$base/api/yt/search") {
-            applyGatewayAuth(token)
+        val auth = requireEndpointAuth()
+        val resp = executeGatewayText(auth, { base -> "$base/api/yt/search" }) {
             parameter("q", query)
             parameter("mode", mode)
             parameter("limit", limit)
         }
-        val body = resp.bodyAsText()
         if (!resp.status.isSuccess()) {
-            throw IllegalStateException(formatGatewayError("search", resp.status.value, body))
+            throw IllegalStateException(formatGatewayError("search", resp.status.value, resp.body))
         }
-        return json.decodeFromString(body)
+        return json.decodeFromString(resp.body)
     }
 
     private fun formatGatewayError(endpoint: String, statusCode: Int, body: String): String {
-        val serverErr = runCatching {
-            json.parseToJsonElement(body).jsonObject["error"]?.jsonPrimitive?.contentOrNull
-        }.getOrNull()?.takeIf { it.isNotBlank() }
+        val serverErr = extractErrorCode(body)
         return if (serverErr != null) {
             "YouTube Gateway ($endpoint) HTTP $statusCode: $serverErr"
         } else {
@@ -534,6 +646,7 @@ internal class YouTubeGatewayClient(
 
     companion object {
         private const val TAG = "YouTubeGatewayClient"
+        private const val HEADER_DEVICE_ID = "X-Device-Id"
         private const val DOWNLOAD_CHUNK_BYTES = 256L * 1024L
     }
 }

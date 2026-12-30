@@ -53,6 +53,13 @@ internal data class DownloadedRemoteAssets(
     val catalogSha256: String,
 )
 
+internal data class ManagedYouTubeSyncDelta(
+    val changed: Boolean,
+    val isActiveNow: Boolean,
+    val needsTokenRefresh: Boolean,
+    val shouldAutoEnableYouTube: Boolean,
+)
+
 internal class RecSysWaveClient(
     private val httpClientProvider: () -> HttpClient = ::defaultRecSysHttpClient,
     private val loadConfig: (String) -> String? = ::loadAppConfig,
@@ -144,6 +151,69 @@ internal class RecSysWaveClient(
         updated
     }
 
+    fun markManagedYouTubeAutoEnabledApplied(): RemoteWaveCredentials = synchronized(credLock) {
+        if (credentials.ytAutoEnabledApplied) return@synchronized credentials
+        val updated = credentials.copy(ytAutoEnabledApplied = true)
+        persistCredentialsLocked(updated)
+        updated
+    }
+
+    fun syncManagedYouTubeExpiry(serverYtExpiresAt: Long?): ManagedYouTubeSyncDelta = synchronized(credLock) {
+        val nowSec = nowMs() / 1_000L
+        val prev = credentials.ytExpiresAtSec
+        val wasNaturallyExpired = prev != null && prev > 0L && prev <= nowSec
+        val resolvedNext = if (serverYtExpiresAt == null && wasNaturallyExpired) prev else serverYtExpiresAt
+        val wasActive = credentials.isManagedYouTubeActive(nowSec)
+        val changed = prev != resolvedNext
+        val updated = if (changed) {
+            val nextActive = credentials.copy(ytExpiresAtSec = resolvedNext).isManagedYouTubeActive(nowSec)
+            val next = credentials.copy(
+                ytExpiresAtSec = resolvedNext,
+                ytAutoEnabledApplied = if (nextActive) credentials.ytAutoEnabledApplied else false,
+            )
+            persistCredentialsLocked(next)
+            next
+        } else {
+            credentials
+        }
+        val isActiveNow = updated.isManagedYouTubeActive(nowSec)
+        ManagedYouTubeSyncDelta(
+            changed = changed || (wasActive != isActiveNow),
+            isActiveNow = isActiveNow,
+            needsTokenRefresh = changed,
+            shouldAutoEnableYouTube = isActiveNow && !updated.ytAutoEnabledApplied,
+        )
+    }
+
+    fun markManagedYouTubeRejected(errorCode: String?): Boolean = synchronized(credLock) {
+        val nowSec = nowMs() / 1_000L
+        val prev = credentials.ytExpiresAtSec
+        when (errorCode) {
+            "yt_access_expired" -> {
+                val clamped = if (prev != null && prev > 0L) minOf(prev, nowSec) else nowSec
+                if (prev == clamped && !credentials.ytAutoEnabledApplied) return@synchronized false
+                persistCredentialsLocked(
+                    credentials.copy(
+                        ytExpiresAtSec = clamped,
+                        ytAutoEnabledApplied = false,
+                    )
+                )
+                true
+            }
+            "yt_access_denied", "yt_abuse_revoked" -> {
+                if (prev == null && !credentials.ytAutoEnabledApplied) return@synchronized false
+                persistCredentialsLocked(
+                    credentials.copy(
+                        ytExpiresAtSec = null,
+                        ytAutoEnabledApplied = false,
+                    )
+                )
+                true
+            }
+            else -> false
+        }
+    }
+
     fun disconnect(): RemoteWaveCredentials = synchronized(credLock) {
         val preservedDeviceId = credentials.deviceId
         val cleared = RemoteWaveCredentials(
@@ -222,6 +292,8 @@ internal class RecSysWaveClient(
                         devicesLimit = parsed.devicesLimit,
                         enabled = true,
                         authInvalidated = false,
+                        ytExpiresAtSec = parsed.ytExpiresAt,
+                        ytAutoEnabledApplied = false,
                     )
                 )
                 consecutiveFailures = 0
@@ -566,12 +638,23 @@ internal class RecSysWaveClient(
                     }
                     val nextUrl = extractRedirectBaseUrl(resp, fresh.apiBaseUrl)
                     synchronized(credLock) {
+                        val refreshNowSec = nowMs() / 1_000L
+                        val prevYt = credentials.ytExpiresAtSec
+                        val wasExpired = prevYt != null && prevYt > 0L && prevYt <= refreshNowSec
+                        val resolvedYt = if (parsed.ytExpiresAt == null && wasExpired) prevYt else parsed.ytExpiresAt
+                        val nextActive = credentials.copy(
+                            apiBaseUrl = nextUrl,
+                            authInvalidated = false,
+                            ytExpiresAtSec = resolvedYt,
+                        ).isManagedYouTubeActive(refreshNowSec)
                         persistCredentialsLocked(
                             credentials.copy(
                                 apiBaseUrl = nextUrl,
                                 accessToken = parsed.accessToken,
                                 expiresAtSec = parsed.expiresAt,
                                 authInvalidated = false,
+                                ytExpiresAtSec = resolvedYt,
+                                ytAutoEnabledApplied = if (nextActive) credentials.ytAutoEnabledApplied else false,
                             )
                         )
                     }

@@ -693,9 +693,19 @@ private fun RemoteWaveServerSettingsCard(
                 val subtitle = when {
                     remote.authNeedsReconnect ->
                         "Сессия истекла или устройство отвязано — вставьте новый одноразовый код из Telegram-бота."
-                    remote.isConnected ->
-                        "Подключено · устройств: ${remote.devicesUsed}/${remote.devicesLimit}" +
-                            if (remote.personalPackTracks > 0) " · кэш: ${remote.personalPackTracks} тр." else ""
+                    remote.isConnected -> buildString {
+                        append("Подключено · устройств: ${remote.devicesUsed}/${remote.devicesLimit}")
+                        if (remote.personalPackTracks > 0) append(" · кэш: ${remote.personalPackTracks} тр.")
+                        val ytExp = remote.managedYouTubeExpiresAtSec
+                        when {
+                            remote.managedYouTubeActive && ytExp != null && ytExp > 0L ->
+                                append(" · YouTube до ${io.github.audiz.wave.remote.formatUnixDateDdMmYyyy(ytExp)}")
+                            remote.managedYouTubeActive ->
+                                append(" · YouTube активен")
+                            remote.managedYouTubeExpired ->
+                                append(" · YouTube истёк")
+                        }
+                    }
                     else ->
                         "Подключение по одноразовому коду из Telegram-бота. При недоступности автоматически работает локальный подбор."
                 }

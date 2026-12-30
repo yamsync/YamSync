@@ -403,6 +403,7 @@ private enum class SettingsSection(
             val tags = buildList {
                 add(if (enabledSources.isEmpty()) "Отключены" else enabledSources.joinToString(", "))
                 if (state.proxySettings.hasYouTubeGateway) add("Шлюз")
+                else if (state.remoteWaveState.managedYouTubeActive) add("Шлюз (аккаунт)")
                 else if (state.proxySettings.ytDlpEnabled) add("yt-dlp")
                 if (state.proxySettings.isConfigured) add("Прокси")
             }

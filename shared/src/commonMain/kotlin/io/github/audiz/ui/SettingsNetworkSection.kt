@@ -2,12 +2,16 @@
 
 package io.github.audiz.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Visibility
@@ -21,6 +25,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -33,6 +38,7 @@ import io.github.audiz.network.ProxySettings
 import io.github.audiz.network.ProxyTestResult
 import io.github.audiz.network.ProxyType
 import io.github.audiz.network.parseProxyInput
+import io.github.audiz.wave.remote.formatUnixDateDdMmYyyy
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -90,6 +96,11 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
     val draft = buildDraft()
     val draftNorm = draft.normalized()
     val savedNorm = saved.normalized()
+    val remote = state.remoteWaveState
+    val isManagedGatewayActive = remote.managedYouTubeActive && !savedNorm.hasYouTubeGateway
+    val isManagedGatewayExpired = remote.managedYouTubeExpired && !savedNorm.hasYouTubeGateway
+    val isManagedGatewayRevoked = remote.managedYouTubeRevokedByAbuse && !savedNorm.hasYouTubeGateway
+    var showManualGateway by remember(savedNorm.hasYouTubeGateway) { mutableStateOf(savedNorm.hasYouTubeGateway) }
     val hasYouTubeChanges = draftNorm.youtubeGatewayUrl != savedNorm.youtubeGatewayUrl ||
         draftNorm.youtubeGatewayToken != savedNorm.youtubeGatewayToken ||
         draftNorm.ytDlpEnabled != savedNorm.ytDlpEnabled ||
@@ -99,12 +110,119 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
 
     ExternalSourceToggleRow(
         title = "YouTube Music",
-        subtitle = "Поиск, Наша Волна, новые релизы и свежие треки. Воспроизведение работает через YouTube Gateway (proxy-pool)${if (supportsYtDlp) " или локальный yt-dlp." else "."}",
+        subtitle = if (isManagedGatewayActive) {
+            "Поиск, Наша Волна, новые релизы и свежие треки. Доступ к шлюзу активен через подключённый аккаунт."
+        } else {
+            "Поиск, Наша Волна, новые релизы и свежие треки. Воспроизведение работает через YouTube Gateway (proxy-pool)${if (supportsYtDlp) " или локальный yt-dlp." else "."}"
+        },
         checked = state.isYouTubeEnabled,
         onCheckedChange = actions.onToggleYouTube,
     )
 
     if (state.isYouTubeEnabled) {
+        if (isManagedGatewayActive) {
+            Spacer(Modifier.height(8.dp))
+            val expSec = remote.managedYouTubeExpiresAtSec
+            val titleText = if (expSec != null && expSec > 0L) {
+                "Тестовый доступ к YouTube до ${formatUnixDateDdMmYyyy(expSec)}"
+            } else {
+                "Доступ к YouTube активен через аккаунт"
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = titleText,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Подключение настроено автоматически. При желании ниже можно указать собственный шлюз.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            TextButton(
+                onClick = { showManualGateway = !showManualGateway },
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+            ) {
+                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (showManualGateway) "Скрыть ручную настройку шлюза" else "Настроить свой шлюз вручную",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else if (isManagedGatewayExpired || isManagedGatewayRevoked) {
+            Spacer(Modifier.height(8.dp))
+            val noticeTitle = if (isManagedGatewayRevoked) {
+                "Доступ к YouTube приостановлен"
+            } else {
+                "Тестовый доступ к YouTube истёк"
+            }
+            val noticeBody = if (isManagedGatewayRevoked) {
+                "Сработала автоматическая защита шлюза. Рекомендации ИИ+ продолжают работать."
+            } else {
+                "Рекомендации ИИ+ продолжают работать. Для YouTube можно продлить доступ через бота или указать свой шлюз."
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = noticeTitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = noticeBody,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!isManagedGatewayActive || showManualGateway || draft.hasYouTubeGateway) {
         Spacer(Modifier.height(10.dp))
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val stacked = maxWidth < 400.dp
@@ -241,6 +359,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                 result = result,
                 serviceName = "YouTube Gateway",
             )
+        }
         }
 
         if (supportsYtDlp) {

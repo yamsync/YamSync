@@ -5,6 +5,7 @@ import io.github.audiz.external.censor.applyTrackOverride
 import io.github.audiz.external.isYouTubeArtistId
 import io.github.audiz.external.isYouTubeBrowseId
 import io.github.audiz.external.soundcloud.SoundCloudClient
+import io.github.audiz.external.youtube.ManagedYouTubeGatewayAuthProvider
 import io.github.audiz.external.youtube.YouTubeMusicClient
 import io.github.audiz.models.*
 import io.github.audiz.network.ExternalHttpClientHolder
@@ -45,6 +46,10 @@ class MusicRepository(
 
     fun updateExternalSources(youtubeEnabled: Boolean, soundCloudEnabled: Boolean) {
         mediaStreamClient.updateExternalSources(youtubeEnabled, soundCloudEnabled)
+    }
+
+    fun setManagedYouTubeGatewayAuthProvider(provider: ManagedYouTubeGatewayAuthProvider?) {
+        youTubeMusicClient.setManagedGatewayAuthProvider(provider)
     }
 
     fun updateTrackOverrideProvider(provider: TrackOverrideProvider?) {

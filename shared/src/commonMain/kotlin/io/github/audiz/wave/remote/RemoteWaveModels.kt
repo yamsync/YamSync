@@ -21,9 +21,23 @@ data class RemoteWaveCredentials(
     val abTestEnabled: Boolean = false,
     val feedbackOptIn: Boolean = false,
     val authInvalidated: Boolean = false,
+    val ytExpiresAtSec: Long? = null,
+    val ytAutoEnabledApplied: Boolean = false,
 ) {
     val isConnected: Boolean
         get() = apiBaseUrl.isNotBlank() && refreshToken.isNotBlank() && deviceId.isNotBlank()
+
+    fun isManagedYouTubeActive(nowSec: Long): Boolean {
+        if (!isConnected || authInvalidated) return false
+        val exp = ytExpiresAtSec ?: return false
+        return exp == 0L || exp > nowSec
+    }
+
+    fun isManagedYouTubeExpired(nowSec: Long): Boolean {
+        if (!isConnected || authInvalidated) return false
+        val exp = ytExpiresAtSec ?: return false
+        return exp > 0L && exp <= nowSec
+    }
 }
 
 data class RemoteWaveConnectionUiState(
@@ -38,9 +52,29 @@ data class RemoteWaveConnectionUiState(
     val personalPackTracks: Int = 0,
     val lastPackSyncAtMs: Long = 0L,
     val feedbackOptIn: Boolean = false,
+    val managedYouTubeActive: Boolean = false,
+    val managedYouTubeExpiresAtSec: Long? = null,
+    val managedYouTubeExpired: Boolean = false,
+    val managedYouTubeRevokedByAbuse: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
+
+internal fun formatUnixDateDdMmYyyy(epochSec: Long): String {
+    val z = (epochSec / 86_400L) + 719_468L
+    val era = (if (z >= 0L) z else z - 146_096L) / 146_097L
+    val doe = z - era * 146_097L
+    val yoe = (doe - doe / 1_460L + doe / 36_524L - doe / 146_096L) / 365L
+    var y = yoe + era * 400L
+    val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+    val mp = (5L * doy + 2L) / 153L
+    val d = doy - (153L * mp + 2L) / 5L + 1L
+    val m = mp + if (mp < 10L) 3L else -9L
+    if (m <= 2L) y += 1L
+    val dd = d.toString().padStart(2, '0')
+    val mm = m.toString().padStart(2, '0')
+    return "$dd.$mm.$y"
+}
 
 @Serializable
 internal data class RemoteApiError(
@@ -68,6 +102,7 @@ internal data class RemoteActivateResponse(
     @SerialName("expires_at") val expiresAt: Long,
     @SerialName("devices_used") val devicesUsed: Int = 1,
     @SerialName("devices_limit") val devicesLimit: Int = 3,
+    @SerialName("yt_expires_at") val ytExpiresAt: Long? = null,
 )
 
 @Serializable
@@ -80,6 +115,7 @@ internal data class RemoteRefreshRequest(
 internal data class RemoteRefreshResponse(
     @SerialName("access_token") val accessToken: String,
     @SerialName("expires_at") val expiresAt: Long,
+    @SerialName("yt_expires_at") val ytExpiresAt: Long? = null,
 )
 
 @Serializable
@@ -182,6 +218,7 @@ internal data class RemoteNextResponse(
     @SerialName("cold_start") val coldStart: Boolean = false,
     val tracks: List<RemoteTrackDto> = emptyList(),
     @SerialName("batch_nonce") val batchNonce: ULong? = null,
+    @SerialName("yt_expires_at") val ytExpiresAt: Long? = null,
 )
 
 @Serializable

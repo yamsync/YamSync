@@ -74,6 +74,7 @@ internal class WaveRuntimeGraph(
     private val getSessionRepulsionRing: () -> SessionRepulsionRing,
     private val isRecentRepeat: (FullTrackInfo) -> Boolean,
     private val getLoopProtectionExcludedEntries: () -> List<PlaybackHistoryEntry>,
+    private val onManagedYouTubeAccessChanged: (active: Boolean, shouldAutoEnableYouTube: Boolean) -> Unit = { _, _ -> },
 ) {
     @Volatile
     var artistVectorMap: ArtistVectorMap? = null
@@ -138,6 +139,7 @@ internal class WaveRuntimeGraph(
             }
             refreshDailyTasteScenes()
         },
+        onManagedYouTubeAccessChanged = onManagedYouTubeAccessChanged,
     )
 
     val remoteConnectionState: RemoteWaveConnectionUiState
@@ -274,7 +276,9 @@ internal class WaveRuntimeGraph(
     ) {
         tasteModelStore.preload()
         deadTrackIdsStore.preload()
+        repository.setManagedYouTubeGatewayAuthProvider(remoteWaveCoordinator.createManagedYouTubeAuthProvider())
         remoteWaveCoordinator.preloadPersonalPack()
+        remoteWaveCoordinator.syncManagedYouTubeOnStartup()
         val optIn = isWaveTelemetryOptIn()
         if (remoteWaveCoordinator.uiState.feedbackOptIn != optIn) {
             remoteWaveCoordinator.toggleFeedbackOptIn(optIn)
