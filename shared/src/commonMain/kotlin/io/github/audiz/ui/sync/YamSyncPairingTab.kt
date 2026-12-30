@@ -15,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -24,6 +26,9 @@ import io.github.audiz.isPlatformQrScannerSupported
 import io.github.audiz.launchPlatformQrScanner
 import io.github.audiz.sync.YamSyncConnectionState
 import io.github.audiz.sync.YamSyncManager
+import io.github.audiz.sync.YamSyncPairInfo
+import io.github.audiz.ui.focusOnlyOnTap
+import io.github.audiz.ui.readTrimmedText
 import kotlinx.coroutines.delay
 
 @Composable
@@ -225,7 +230,11 @@ private fun StartHostingBlock(onStart: () -> Unit) {
 @Composable
 private fun JoinBlock(onConnect: (String) -> Unit) {
     val clipboardManager = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var inputUri by remember { mutableStateOf("") }
+    var showManualInput by remember { mutableStateOf(false) }
+    var clipboardError by remember { mutableStateOf<String?>(null) }
 
     if (isPlatformQrScannerSupported) {
         Button(
@@ -240,44 +249,107 @@ private fun JoinBlock(onConnect: (String) -> Unit) {
         ) {
             Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Сканировать QR-код", fontWeight = FontWeight.SemiBold)
+            Text("Сканировать QR-код", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Spacer(modifier = Modifier.height(14.dp))
-        Text(
-            text = "или вставьте ссылку",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
     }
 
-    OutlinedTextField(
-        value = inputUri,
-        onValueChange = { inputUri = it },
-        placeholder = { Text("yamsync://pair…", maxLines = 1) },
-        singleLine = true,
-        shape = RoundedCornerShape(12.dp),
-        trailingIcon = {
-            IconButton(
-                onClick = {
-                    clipboardManager.getText()?.text?.takeIf { it.isNotBlank() }?.let { inputUri = it.trim() }
-                },
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-            ) {
-                Icon(Icons.Default.ContentPaste, contentDescription = "Вставить из буфера")
+    Button(
+        onClick = {
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            val clip = clipboardManager.readTrimmedText()
+            when {
+                clip.isEmpty() -> clipboardError = "Буфер обмена пуст — сначала скопируйте ссылку на втором устройстве"
+                YamSyncPairInfo.parse(clip) == null -> clipboardError = "В буфере не найдена ссылка YamSync"
+                else -> {
+                    clipboardError = null
+                    onConnect(clip)
+                }
             }
         },
-        modifier = Modifier.fillMaxWidth()
-    )
-    Spacer(modifier = Modifier.height(10.dp))
-    Button(
-        onClick = { onConnect(inputUri) },
-        enabled = inputUri.isNotBlank(),
-        modifier = Modifier.fillMaxWidth().height(44.dp).pointerHoverIcon(PointerIcon.Hand),
-        shape = RoundedCornerShape(22.dp)
+        modifier = Modifier.fillMaxWidth().height(46.dp).pointerHoverIcon(PointerIcon.Hand),
+        shape = RoundedCornerShape(23.dp)
     ) {
-        Text("Подключиться", fontWeight = FontWeight.SemiBold)
+        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Вставить ссылку и подключиться", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+
+    if (!clipboardError.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = clipboardError.orEmpty(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            textAlign = TextAlign.Center
+        )
+    }
+
+    Spacer(modifier = Modifier.height(6.dp))
+    TextButton(
+        onClick = {
+            showManualInput = !showManualInput
+            if (!showManualInput) {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+            }
+        },
+        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+    ) {
+        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = if (showManualInput) "Скрыть ручной ввод" else "Ввести ссылку вручную",
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+
+    if (showManualInput) {
+        Spacer(modifier = Modifier.height(6.dp))
+        OutlinedTextField(
+            value = inputUri,
+            onValueChange = {
+                inputUri = it
+                clipboardError = null
+            },
+            placeholder = { Text("yamsync://pair…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            trailingIcon = {
+                IconButton(
+                    onClick = {
+                        val clip = clipboardManager.readTrimmedText()
+                        if (clip.isEmpty()) {
+                            clipboardError = "Буфер обмена пуст"
+                        } else {
+                            inputUri = clip
+                            clipboardError = null
+                        }
+                    },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                ) {
+                    Icon(Icons.Default.ContentPaste, contentDescription = "Вставить из буфера")
+                }
+            },
+            modifier = Modifier.fillMaxWidth().focusOnlyOnTap()
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        FilledTonalButton(
+            onClick = {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                onConnect(inputUri.trim())
+            },
+            enabled = inputUri.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().height(44.dp).pointerHoverIcon(PointerIcon.Hand),
+            shape = RoundedCornerShape(22.dp)
+        ) {
+            Text("Подключиться", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
     Spacer(modifier = Modifier.height(12.dp))
     Text(
         text = "На втором устройстве откройте «Устройства» → «Показать QR». Ссылку можно скопировать там же кнопкой рядом с адресом.",

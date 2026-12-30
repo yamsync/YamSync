@@ -22,7 +22,10 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -32,6 +35,8 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SystemUpdateAlt
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import io.github.audiz.isPlatformPickerSupported
 import io.github.audiz.launchDirectoryPicker
 import androidx.compose.material3.*
@@ -45,11 +50,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.audiz.YandexCookieService
@@ -61,56 +70,69 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun DownloadFolderSettings(state: SettingsState, actions: SettingsActions) {
+    val clipboardManager = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
     Text(
         text = "Папка загрузки",
         style = MaterialTheme.typography.labelLarge
     )
-    Spacer(modifier = Modifier.height(4.dp))
+    Spacer(modifier = Modifier.height(6.dp))
 
     var pathInput by remember(state.musicStoragePath) {
         mutableStateOf(state.musicStoragePath)
     }
+    var showManualInput by remember { mutableStateOf(!isPlatformPickerSupported) }
     var pathSaved by remember { mutableStateOf(false) }
 
-    OutlinedTextField(
-        value = pathInput,
-        onValueChange = { pathInput = it; pathSaved = false },
-        label = { Text("Путь") },
-        singleLine = true,
-        trailingIcon = if (isPlatformPickerSupported) {
-            {
-                IconButton(
-                    onClick = {
-                        launchDirectoryPicker { picked ->
-                            if (!picked.isNullOrBlank()) {
-                                pathInput = picked
-                                actions.onSaveMusicPath(picked)
-                                pathSaved = true
-                            }
-                        }
-                    },
-                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                ) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = "Выбрать папку")
-                }
+    if (isPlatformPickerSupported) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FolderOpen,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = state.musicStoragePath.ifBlank { "Папка не выбрана" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
             }
-        } else null,
-        modifier = Modifier.fillMaxWidth()
-    )
-    Spacer(modifier = Modifier.height(4.dp))
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (isPlatformPickerSupported) {
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
                     launchDirectoryPicker { picked ->
                         if (!picked.isNullOrBlank()) {
                             pathInput = picked
                             actions.onSaveMusicPath(picked)
                             pathSaved = true
+                            showManualInput = false
                         }
                     }
                 },
@@ -118,20 +140,21 @@ internal fun DownloadFolderSettings(state: SettingsState, actions: SettingsActio
             ) {
                 Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Обзор...", maxLines = 1, softWrap = false)
+                Text("Выбрать папку", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
-        }
-        Button(
-            onClick = {
-                actions.onSaveMusicPath(pathInput)
-                pathSaved = true
-            },
-            enabled = pathInput.isNotBlank() && pathInput != state.musicStoragePath,
-            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-        ) {
-            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Сохранить путь", maxLines = 1, softWrap = false)
+            TextButton(
+                onClick = { showManualInput = !showManualInput },
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+            ) {
+                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (showManualInput) "Скрыть ввод" else "Ввести путь вручную",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         if (pathSaved) {
             Text(
@@ -139,8 +162,50 @@ internal fun DownloadFolderSettings(state: SettingsState, actions: SettingsActio
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                modifier = Modifier.align(Alignment.CenterVertically)
             )
+        }
+    }
+
+    if (showManualInput) {
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = pathInput,
+            onValueChange = { pathInput = it; pathSaved = false },
+            label = { Text("Путь", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            singleLine = true,
+            trailingIcon = {
+                IconButton(
+                    onClick = {
+                        val clip = clipboardManager.readTrimmedText()
+                        if (clip.isNotEmpty()) {
+                            pathInput = clip
+                            pathSaved = false
+                        }
+                    },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                ) {
+                    Icon(Icons.Filled.ContentPaste, contentDescription = "Вставить из буфера")
+                }
+            },
+            modifier = Modifier.fillMaxWidth().focusOnlyOnTap()
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Button(
+            onClick = {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                actions.onSaveMusicPath(pathInput.trim())
+                pathSaved = true
+                if (isPlatformPickerSupported) showManualInput = false
+            },
+            enabled = pathInput.isNotBlank() && pathInput.trim() != state.musicStoragePath,
+            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+        ) {
+            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Сохранить путь", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -148,6 +213,19 @@ internal fun DownloadFolderSettings(state: SettingsState, actions: SettingsActio
 @Composable
 internal fun YandexAccountSettings(state: SettingsState, actions: SettingsActions) {
     val uriHandler = LocalUriHandler.current
+    val clipboardManager = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    val hasToken = state.currentAccessToken.isNotBlank()
+    val maskedToken = remember(state.currentAccessToken) {
+        YandexCookieService.maskAccessToken(state.currentAccessToken)
+    }
+
+    var showManualInput by remember { mutableStateOf(false) }
+    var tokenInput by remember { mutableStateOf("") }
+    var showRawToken by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
 
     Text(
         text = "Авторизация в Яндекс Музыке (OAuth)",
@@ -155,70 +233,214 @@ internal fun YandexAccountSettings(state: SettingsState, actions: SettingsAction
     )
     Spacer(modifier = Modifier.height(4.dp))
     Text(
-        text = "1. Нажмите кнопку, чтобы открыть страницу авторизации в Яндекс в браузере.\n2. После подтверждения доступа скопируйте ссылку из адресной строки (или access_token) и вставьте ниже:",
+        text = if (hasToken) {
+            "Для обновления токена откройте авторизацию в браузере, скопируйте ссылку из адресной строки и нажмите «Вставить новый токен»."
+        } else {
+            "1. Откройте страницу авторизации Яндекса в браузере и подтвердите доступ.\n2. Скопируйте ссылку из адресной строки (или access_token) и нажмите «Вставить из буфера»."
+        },
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
-    Spacer(modifier = Modifier.height(6.dp))
 
-    var tokenInput by remember(state.currentAccessToken) {
-        mutableStateOf(state.currentAccessToken)
-    }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Button(
-            onClick = { uriHandler.openUri(YandexCookieService.OAUTH_AUTH_URL) },
-            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+    if (hasToken) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text("🌐 1. Получить токен в браузере")
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = "Токен сохранён",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = maskedToken,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 
-    Spacer(modifier = Modifier.height(8.dp))
+    Spacer(modifier = Modifier.height(10.dp))
 
-    OutlinedTextField(
-        value = tokenInput,
-        onValueChange = {
-            tokenInput = it
-            actions.onClearAuthStatus()
-        },
-        label = { Text("OAuth access_token или ссылка из адресной строки") },
-        placeholder = { Text("https://music.yandex.ru/#access_token=AQAAAA... или AQAAAA...") },
-        singleLine = false,
-        maxLines = 3,
-        modifier = Modifier.fillMaxWidth()
-    )
-
-    Spacer(modifier = Modifier.height(6.dp))
+    val pasteAndSaveToken: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        localError = null
+        actions.onClearAuthStatus()
+        val clip = clipboardManager.readTrimmedText()
+        if (clip.isEmpty()) {
+            localError = "Буфер обмена пуст — сначала скопируйте ссылку или токен"
+        } else {
+            actions.onSaveToken(clip) { success ->
+                if (success) {
+                    tokenInput = ""
+                    showManualInput = false
+                }
+            }
+        }
+    }
 
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (!hasToken) {
+            FilledTonalButton(
+                onClick = { uriHandler.openUri(YandexCookieService.OAUTH_AUTH_URL) },
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+            ) {
+                Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("1. Получить в браузере", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+            Button(
+                onClick = pasteAndSaveToken,
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+            ) {
+                Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("2. Вставить из буфера", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+        } else {
+            Button(
+                onClick = pasteAndSaveToken,
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+            ) {
+                Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Вставить новый токен", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(
+                onClick = { uriHandler.openUri(YandexCookieService.OAUTH_AUTH_URL) },
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+            ) {
+                Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Получить в браузере", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        TextButton(
+            onClick = {
+                showManualInput = !showManualInput
+                if (!showManualInput) {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                }
+            },
+            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+        ) {
+            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (showManualInput) "Скрыть ввод" else "Ввести вручную",
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    val statusText = localError ?: state.authStatusMessage
+    if (!statusText.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = statusText,
+            color = if (statusText.startsWith("✅")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+
+    if (showManualInput) {
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = tokenInput,
+            onValueChange = {
+                tokenInput = it
+                localError = null
+                actions.onClearAuthStatus()
+            },
+            label = { Text("Токен или ссылка из браузера", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            placeholder = {
+                Text(
+                    "https://music.yandex.ru/#access_token=... или y0_...",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            singleLine = true,
+            visualTransformation = if (showRawToken) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            val clip = clipboardManager.readTrimmedText()
+                            if (clip.isEmpty()) {
+                                localError = "Буфер обмена пуст"
+                            } else {
+                                tokenInput = clip
+                                localError = null
+                                actions.onClearAuthStatus()
+                            }
+                        },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    ) {
+                        Icon(Icons.Filled.ContentPaste, contentDescription = "Вставить из буфера")
+                    }
+                    IconButton(
+                        onClick = { showRawToken = !showRawToken },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    ) {
+                        Icon(
+                            imageVector = if (showRawToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (showRawToken) "Скрыть токен" else "Показать токен"
+                        )
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().focusOnlyOnTap()
+        )
+        Spacer(modifier = Modifier.height(6.dp))
         FilledTonalButton(
             onClick = {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                localError = null
                 actions.onSaveToken(tokenInput) { success ->
                     if (success) {
-                        tokenInput = state.currentAccessToken
+                        tokenInput = ""
+                        showManualInput = false
                     }
                 }
             },
             enabled = tokenInput.isNotBlank(),
             modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
         ) {
-            Text("💾 2. Сохранить токен", maxLines = 1, softWrap = false)
-        }
-
-        if (state.authStatusMessage != null) {
-            Text(
-                text = state.authStatusMessage,
-                color = if (state.authStatusMessage.startsWith("✅")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall
-            )
+            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Сохранить токен", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
     }
 
@@ -434,12 +656,21 @@ private fun RemoteWaveServerSettingsCard(
     onRefreshPack: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
+    val clipboardManager = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var ticketInput by remember { mutableStateOf("") }
+    var showManualInput by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
     val colors = MaterialTheme.colorScheme
 
-    LaunchedEffect(remote.isConnected, remote.statusMessage) {
+    LaunchedEffect(remote.isConnected, remote.statusMessage, remote.errorMessage) {
         if (remote.isConnected && !remote.isActivating) {
             ticketInput = ""
+            showManualInput = false
+            localError = null
+        } else if (!remote.errorMessage.isNullOrBlank()) {
+            localError = null
         }
     }
 
@@ -484,26 +715,51 @@ private fun RemoteWaveServerSettingsCard(
         }
 
         if (!remote.isConnected || remote.authNeedsReconnect) {
-            OutlinedTextField(
-                value = ticketInput,
-                onValueChange = { ticketInput = it },
-                label = { Text("Ссылка yamsync://recsys?t=... или код активации") },
-                singleLine = true,
-                enabled = !remote.isActivating,
-                modifier = Modifier.fillMaxWidth(),
-            )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(
-                    onClick = { onActivate(ticketInput.trim()) },
-                    enabled = !remote.isActivating && ticketInput.trim().isNotEmpty(),
+                    onClick = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        val clip = clipboardManager.readTrimmedText()
+                        if (clip.isEmpty()) {
+                            localError = "Буфер обмена пуст — сначала скопируйте ссылку или код из Telegram-бота"
+                        } else {
+                            localError = null
+                            onActivate(clip)
+                        }
+                    },
+                    enabled = !remote.isActivating,
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 ) {
+                    Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (remote.isActivating) "Подключение..." else "Подключить",
+                        text = if (remote.isActivating) "Подключение..." else "Вставить код из буфера",
                         maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        showManualInput = !showManualInput
+                        if (!showManualInput) {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        }
+                    },
+                    enabled = !remote.isActivating,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (showManualInput) "Скрыть ввод" else "Ввести вручную",
+                        maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -513,8 +769,56 @@ private fun RemoteWaveServerSettingsCard(
                         enabled = !remote.isActivating,
                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                     ) {
-                        Text("Отключить", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Отключить", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
+                }
+            }
+
+            if (showManualInput) {
+                OutlinedTextField(
+                    value = ticketInput,
+                    onValueChange = {
+                        ticketInput = it
+                        localError = null
+                    },
+                    label = { Text("Ссылка yamsync://recsys?t=... или код активации", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    singleLine = true,
+                    enabled = !remote.isActivating,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                val clip = clipboardManager.readTrimmedText()
+                                if (clip.isEmpty()) {
+                                    localError = "Буфер обмена пуст"
+                                } else {
+                                    ticketInput = clip
+                                    localError = null
+                                }
+                            },
+                            enabled = !remote.isActivating,
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Icon(Icons.Filled.ContentPaste, contentDescription = "Вставить из буфера")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().focusOnlyOnTap(),
+                )
+                FilledTonalButton(
+                    onClick = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        localError = null
+                        onActivate(ticketInput.trim())
+                    },
+                    enabled = !remote.isActivating && ticketInput.trim().isNotEmpty(),
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Text(
+                        text = if (remote.isActivating) "Подключение..." else "Подключить",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         } else {
@@ -571,7 +875,7 @@ private fun RemoteWaveServerSettingsCard(
             }
         }
 
-        remote.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+        (localError ?: remote.errorMessage)?.takeIf { it.isNotBlank() }?.let { err ->
             Text(
                 text = err,
                 style = MaterialTheme.typography.bodySmall,

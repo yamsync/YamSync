@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Save
@@ -17,6 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -33,6 +37,9 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions) {
+    val clipboardManager = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val saved = state.proxySettings
     var enabled by remember(saved) { mutableStateOf(saved.enabled) }
     var type by remember(saved) { mutableStateOf(saved.type) }
@@ -48,6 +55,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
     var showPassword by remember { mutableStateOf(false) }
     var showGatewayToken by remember { mutableStateOf(false) }
     var detectedYtDlp by remember { mutableStateOf<String?>(null) }
+    var proxyPasteError by remember { mutableStateOf<String?>(null) }
 
     val supportsYtDlp = PlatformYtDlpAudioSource.isSupportedOnPlatform
     LaunchedEffect(supportsYtDlp, ytDlpEnabled, ytDlpPath) {
@@ -100,15 +108,37 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
         Spacer(Modifier.height(10.dp))
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val stacked = maxWidth < 400.dp
-            val tokenTrailing: @Composable () -> Unit = {
+            val gatewayUrlTrailing: @Composable () -> Unit = {
                 IconButton(
-                    onClick = { showGatewayToken = !showGatewayToken },
+                    onClick = {
+                        val clip = clipboardManager.readTrimmedText()
+                        if (clip.isNotEmpty()) gatewayUrl = clip
+                    },
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 ) {
-                    Icon(
-                        imageVector = if (showGatewayToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                        contentDescription = if (showGatewayToken) "Скрыть токен" else "Показать токен",
-                    )
+                    Icon(Icons.Filled.ContentPaste, contentDescription = "Вставить адрес шлюза")
+                }
+            }
+            val tokenTrailing: @Composable () -> Unit = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            val clip = clipboardManager.readTrimmedText()
+                            if (clip.isNotEmpty()) gatewayToken = clip
+                        },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(Icons.Filled.ContentPaste, contentDescription = "Вставить токен")
+                    }
+                    IconButton(
+                        onClick = { showGatewayToken = !showGatewayToken },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(
+                            imageVector = if (showGatewayToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (showGatewayToken) "Скрыть токен" else "Показать токен",
+                        )
+                    }
                 }
             }
             if (stacked) {
@@ -119,7 +149,8 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                         label = { Text("YouTube Gateway (proxy-pool)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         placeholder = { Text("http://127.0.0.1:20810", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        trailingIcon = gatewayUrlTrailing,
+                        modifier = Modifier.fillMaxWidth().focusOnlyOnTap(),
                     )
                     OutlinedTextField(
                         value = gatewayToken,
@@ -128,7 +159,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                         singleLine = true,
                         visualTransformation = if (showGatewayToken) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = tokenTrailing,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusOnlyOnTap(),
                     )
                 }
             } else {
@@ -142,7 +173,8 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                         label = { Text("YouTube Gateway (proxy-pool)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         placeholder = { Text("http://127.0.0.1:20810", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
-                        modifier = Modifier.weight(0.6f),
+                        trailingIcon = gatewayUrlTrailing,
+                        modifier = Modifier.weight(0.58f).focusOnlyOnTap(),
                     )
                     OutlinedTextField(
                         value = gatewayToken,
@@ -151,7 +183,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                         singleLine = true,
                         visualTransformation = if (showGatewayToken) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = tokenTrailing,
-                        modifier = Modifier.weight(0.4f),
+                        modifier = Modifier.weight(0.42f).focusOnlyOnTap(),
                     )
                 }
             }
@@ -227,7 +259,7 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                     label = { Text("Путь к yt-dlp (пусто = поиск в PATH)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     placeholder = { Text("yt-dlp", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusOnlyOnTap(),
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -355,10 +387,48 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
             )
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                val clip = clipboardManager.readTrimmedText()
+                if (clip.isEmpty()) {
+                    proxyPasteError = "Буфер обмена пуст"
+                } else {
+                    val parsed = parseProxyInput(clip)
+                    if (parsed != null && parsed.host.isNotBlank()) {
+                        parsed.type?.let { type = it }
+                        host = parsed.host
+                        parsed.port?.let { portText = it.toString() }
+                        parsed.username?.let { username = it }
+                        parsed.password?.let { password = it }
+                        proxyPasteError = null
+                    } else {
+                        proxyPasteError = "Не удалось распознать адрес прокси (например socks5://host:1080)"
+                    }
+                }
+            },
+            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+        ) {
+            Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Вставить прокси из буфера", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        }
+        if (!proxyPasteError.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = proxyPasteError.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val stacked = maxWidth < 380.dp
             val onHostChange: (String) -> Unit = { input ->
+                proxyPasteError = null
                 val hasSchemeOrAtOrPort = input.contains("://") || input.contains('@') ||
                     (input.contains(':') && !input.startsWith('['))
                 val parsed = if (hasSchemeOrAtOrPort) parseProxyInput(input) else null
@@ -378,20 +448,20 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                     OutlinedTextField(
                         value = host,
                         onValueChange = onHostChange,
-                        label = { Text("Хост (или URL прокси)") },
+                        label = { Text("Хост (или URL прокси)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         placeholder = { Text("127.0.0.1 или socks5://host:1080", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         isError = !isHostValid,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusOnlyOnTap(),
                     )
                     OutlinedTextField(
                         value = portText,
                         onValueChange = { value -> portText = value.filter { it.isDigit() }.take(5) },
-                        label = { Text("Порт") },
+                        label = { Text("Порт", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         isError = !isPortValid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusOnlyOnTap(),
                     )
                 }
             } else {
@@ -402,20 +472,20 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                     OutlinedTextField(
                         value = host,
                         onValueChange = onHostChange,
-                        label = { Text("Хост (или URL прокси)") },
+                        label = { Text("Хост (или URL прокси)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         placeholder = { Text("127.0.0.1 или socks5://host:1080", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         isError = !isHostValid,
-                        modifier = Modifier.weight(0.72f),
+                        modifier = Modifier.weight(0.72f).focusOnlyOnTap(),
                     )
                     OutlinedTextField(
                         value = portText,
                         onValueChange = { value -> portText = value.filter { it.isDigit() }.take(5) },
-                        label = { Text("Порт") },
+                        label = { Text("Порт", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         isError = !isPortValid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(0.28f),
+                        modifier = Modifier.weight(0.28f).focusOnlyOnTap(),
                     )
                 }
             }
@@ -441,18 +511,18 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
-                        label = { Text("Логин (необязательно)") },
+                        label = { Text("Логин (необязательно)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusOnlyOnTap(),
                     )
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("Пароль (необязательно)") },
+                        label = { Text("Пароль (необязательно)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = passwordTrailing,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusOnlyOnTap(),
                     )
                 }
             } else {
@@ -463,18 +533,18 @@ internal fun ProxyNetworkSettings(state: SettingsState, actions: SettingsActions
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
-                        label = { Text("Логин (необязательно)") },
+                        label = { Text("Логин (необязательно)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).focusOnlyOnTap(),
                     )
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("Пароль (необязательно)") },
+                        label = { Text("Пароль (необязательно)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = passwordTrailing,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).focusOnlyOnTap(),
                     )
                 }
             }

@@ -218,6 +218,9 @@ fun SettingsDialog(
             selectedAddon = null
         }
     }
+    LaunchedEffect(currentSection, currentAddon) {
+        if (visible) clearFocus()
+    }
     BackHandler(enabled = visible, onBack = ::goBack)
 
     AnimatedVisibility(
@@ -423,7 +426,14 @@ private enum class SettingsSection(
         Support -> "GitHub и донаты"
         About -> state.latestUpdate?.let { "Версия ${state.appVersion} · Доступна ${it.version}" }
             ?: "Версия ${state.appVersion}"
-        Account, Diagnostics -> null
+        Account -> when {
+            state.currentAccessToken.isBlank() -> "Не подключён"
+            state.plusStatus == PlusStatus.ACTIVE -> "Подключён · Яндекс Плюс"
+            state.plusStatus == PlusStatus.INACTIVE -> "Подключён · без Плюса"
+            state.plusStatus == PlusStatus.SIGN_IN_REQUIRED -> "Нужен повторный вход"
+            else -> "Подключён"
+        }
+        Diagnostics -> null
     }
 }
 

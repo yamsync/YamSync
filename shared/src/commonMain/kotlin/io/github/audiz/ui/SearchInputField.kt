@@ -134,25 +134,14 @@ fun SearchInputField(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "Поиск музыки",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant.copy(alpha = if (frostedBackdrop) 0.85f else 0.7f)
-                    )
-                }
-
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .focusOnlyOnTap()
+                    .onPreviewKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown || !suggestionsExpanded) {
                             false
                         } else when (event.key) {
@@ -175,22 +164,39 @@ fun SearchInputField(
                             else -> false
                         }
                     },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    interactionSource = interactionSource,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            if (suggestionsExpanded && selectedSuggestion >= 0) {
-                                suggestions.getOrNull(selectedSuggestion)?.let(selectSuggestion)
-                            } else handleSearch()
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    color = MaterialTheme.colorScheme.onSurface
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                interactionSource = interactionSource,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        if (suggestionsExpanded && selectedSuggestion >= 0) {
+                            suggestions.getOrNull(selectedSuggestion)?.let(selectSuggestion)
+                        } else handleSearch()
+                    }
+                ),
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = "Поиск музыки",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant.copy(alpha = if (frostedBackdrop) 0.85f else 0.7f)
+                            )
                         }
-                    )
-                )
-            }
+                        innerTextField()
+                    }
+                }
+            )
 
             if (query.isEmpty()) {
                 Box(

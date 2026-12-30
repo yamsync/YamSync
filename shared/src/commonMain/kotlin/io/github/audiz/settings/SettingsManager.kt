@@ -227,9 +227,14 @@ class SettingsManager(
     }
 
     fun saveNewToken(tokenOrUrl: String, onComplete: ((Boolean) -> Unit)? = null) {
-        val cleanToken = YandexCookieService.extractAccessToken(tokenOrUrl)
-        if (cleanToken.isBlank()) {
+        if (tokenOrUrl.isBlank()) {
             authStatusMessage = "❌ Вставьте токен или ссылку"
+            onComplete?.invoke(false)
+            return
+        }
+        val cleanToken = YandexCookieService.extractValidatedAccessToken(tokenOrUrl)
+        if (cleanToken == null) {
+            authStatusMessage = "❌ Некорректный формат токена — скопируйте ссылку после авторизации или сам токен"
             onComplete?.invoke(false)
             return
         }

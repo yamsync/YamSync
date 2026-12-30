@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -25,12 +27,14 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -43,6 +47,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,7 +88,12 @@ internal fun TrackOverrideBadge(trackId: String?, modifier: Modifier = Modifier)
 internal fun TrackOverrideSettings(state: SettingsState, actions: SettingsActions) {
     val overrideState = state.trackOverrideState
     val settings = overrideState.settings
+    val clipboardManager = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var customUrlsDraft by remember(settings.customUrlsText) { mutableStateOf(settings.customUrlsText) }
+    var showCustomEditor by remember(settings.customUrlsText) { mutableStateOf(settings.customUrlsText.isNotBlank()) }
+    var pasteError by remember { mutableStateOf<String?>(null) }
     val hasCustomChanges = customUrlsDraft.trim() != settings.customUrlsText
 
     Column(
@@ -204,41 +216,50 @@ internal fun TrackOverrideSettings(state: SettingsState, actions: SettingsAction
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(
-                value = customUrlsDraft,
-                onValueChange = { customUrlsDraft = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Свой URL или список (необязательно)") },
-                placeholder = {
-                    Text(
-                        "https://example.com/list_v2.json\n123456=https://example.com/track.mp3",
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                minLines = 2,
-                maxLines = 5,
-                supportingText = {
-                    Text("По одному HTTPS-адресу list_v2.json на строку (или правило trackId=https://... ).")
-                },
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val pasteCustomUrl: () -> Unit = {
+                val clip = clipboardManager.readTrimmedText()
+                if (clip.isEmpty()) {
+                    pasteError = "Буфер обмена пуст"
+                } else {
+                    pasteError = null
+                    customUrlsDraft = if (customUrlsDraft.isBlank()) clip else "${customUrlsDraft.trimEnd()}\n$clip"
+                    showCustomEditor = true
+                }
+            }
 
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (hasCustomChanges) {
-                    Button(
-                        onClick = { actions.onSaveTrackOverrideCustomUrls(customUrlsDraft) },
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                    ) {
-                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Сохранить список", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                OutlinedButton(
+                    onClick = pasteCustomUrl,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Вставить свой URL", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton(
+                    onClick = {
+                        showCustomEditor = !showCustomEditor
+                        if (!showCustomEditor) {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        }
+                    },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (showCustomEditor) "Скрыть список URL" else "Свой URL вручную",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 OutlinedButton(
                     onClick = actions.onRefreshTrackOverride,
@@ -251,8 +272,65 @@ internal fun TrackOverrideSettings(state: SettingsState, actions: SettingsAction
                     Text(
                         if (overrideState.isLoading) "Обновление…" else "Обновить список",
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+
+            if (!pasteError.isNullOrBlank()) {
+                Text(
+                    text = pasteError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            if (showCustomEditor) {
+                OutlinedTextField(
+                    value = customUrlsDraft,
+                    onValueChange = {
+                        customUrlsDraft = it
+                        pasteError = null
+                    },
+                    modifier = Modifier.fillMaxWidth().focusOnlyOnTap(),
+                    label = { Text("Свой URL или список (необязательно)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    placeholder = {
+                        Text(
+                            "https://example.com/list_v2.json\n123456=https://example.com/track.mp3",
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    minLines = 2,
+                    maxLines = 5,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = pasteCustomUrl,
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Icon(Icons.Filled.ContentPaste, contentDescription = "Вставить из буфера")
+                        }
+                    },
+                    supportingText = {
+                        Text("По одному HTTPS-адресу list_v2.json на строку (или правило trackId=https://... ).")
+                    },
+                )
+
+                if (hasCustomChanges) {
+                    Button(
+                        onClick = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            actions.onSaveTrackOverrideCustomUrls(customUrlsDraft)
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Сохранить список", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }

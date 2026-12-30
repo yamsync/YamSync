@@ -14,14 +14,14 @@ class YandexCookieService {
         const val MUSIC_CLIENT_HEADER = "YandexMusicAndroid/24023621"
         const val AUTH_FINISH_URL = "https://passport.yandex.ru/auth/finish/"
 
-        /**
-         * Извлечь access_token из сырой строки (токена, "OAuth ...", или полного URL редиректа)
-         * e.g. https://music.yandex.ru/#access_token=AQAAAA...&token_type=bearer&expires_in=...
-         */
         fun extractAccessToken(input: String): String {
-            val trimmed = input.trim()
+            val trimmed = input.trim().trim('"', '\'', '`').trim()
             if (trimmed.contains("access_token=")) {
-                return trimmed.substringAfter("access_token=").substringBefore("&").substringBefore("#").trim()
+                return trimmed.substringAfter("access_token=")
+                    .substringBefore("&")
+                    .substringBefore("#")
+                    .takeWhile { !it.isWhitespace() }
+                    .trim()
             }
             if (trimmed.startsWith("OAuth ", ignoreCase = true)) {
                 return trimmed.substring(6).trim()
@@ -30,6 +30,27 @@ class YandexCookieService {
                 return trimmed.substring(11).trim()
             }
             return trimmed
+        }
+
+        fun extractValidatedAccessToken(input: String): String? {
+            val trimmed = input.trim().trim('"', '\'', '`').trim()
+            if (trimmed.isEmpty()) return null
+            val hasExplicitPrefix = trimmed.contains("access_token=") ||
+                trimmed.startsWith("OAuth ", ignoreCase = true) ||
+                trimmed.startsWith("Session_id=", ignoreCase = true)
+            if (!hasExplicitPrefix && trimmed.contains("://")) return null
+            val token = extractAccessToken(trimmed)
+            if (token.length !in 16..512) return null
+            if (token.contains("://")) return null
+            if (token.any { it !in '!'..'~' }) return null
+            return token
+        }
+
+        fun maskAccessToken(token: String): String {
+            val clean = extractAccessToken(token)
+            if (clean.isEmpty()) return ""
+            if (clean.length <= 10) return "••••"
+            return "${clean.take(6)}••••••${clean.takeLast(4)}"
         }
     }
 

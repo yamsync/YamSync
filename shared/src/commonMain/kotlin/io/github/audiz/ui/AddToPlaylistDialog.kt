@@ -316,7 +316,7 @@ fun AddToPlaylistDialog(
                                 onValueChange = { newLocalTitle = it },
                                 placeholder = { Text("Название плейлиста") },
                                 singleLine = true,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).focusOnlyOnTap(),
                                 shape = RoundedCornerShape(10.dp)
                             )
                             IconButton(
@@ -507,7 +507,7 @@ fun AddToPlaylistDialog(
                                 placeholder = { Text("Название плейлиста") },
                                 singleLine = true,
                                 enabled = !isActionInProgress,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).focusOnlyOnTap(),
                                 shape = RoundedCornerShape(10.dp)
                             )
                             if (isActionInProgress) {

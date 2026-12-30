@@ -25,6 +25,7 @@ import io.github.audiz.launchDirectoryPicker
 import io.github.audiz.models.CustomMediaSource
 import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.PlaylistInfo
+import io.github.audiz.ui.focusOnlyOnTap
 
 @Composable
 internal fun AddSourceDialog(
@@ -161,7 +162,7 @@ internal fun AddSourceDialog(
                             Icon(Icons.Filled.ContentPaste, contentDescription = "Вставить из буфера")
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusOnlyOnTap()
                 )
 
                 OutlinedTextField(
@@ -170,7 +171,7 @@ internal fun AddSourceDialog(
                     label = { Text("Название источника (необязательно)") },
                     placeholder = { Text("Моя папка, Любимый альбом...") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusOnlyOnTap()
                 )
 
                 val error = sourceError ?: statusMessage
@@ -231,7 +232,7 @@ internal fun CreatePlaylistDialog(
                     label = { Text("Название") },
                     placeholder = { Text("Например: В дорогу, Любимый рок...") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusOnlyOnTap()
                 )
                 OutlinedTextField(
                     value = desc,
@@ -239,7 +240,7 @@ internal fun CreatePlaylistDialog(
                     label = { Text("Описание (необязательно)") },
                     singleLine = false,
                     maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusOnlyOnTap()
                 )
             }
         },
@@ -280,7 +281,7 @@ internal fun RenameLocalPlaylistDialog(
                 onValueChange = { title = it },
                 label = { Text("Новое название") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().focusOnlyOnTap()
             )
         },
         confirmButton = {
@@ -435,7 +436,7 @@ internal fun RenameYandexPlaylistDialog(
                     label = { Text("Новое название") },
                     singleLine = true,
                     enabled = !isRenaming,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusOnlyOnTap()
                 )
                 if (isRenaming) {
                     Row(
