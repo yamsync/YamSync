@@ -7,7 +7,9 @@ import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.wave.microai.AggregatedArtistTaste
 import io.github.audiz.wave.microai.AggregatedTasteModel
+import io.github.audiz.wave.microai.ExploreHookQuotaSelector
 import io.github.audiz.wave.microai.SessionRepulsionRing
+import io.github.audiz.wave.microai.WaveHookSource
 import io.github.audiz.wave.remote.RemotePlaybackEvent
 import kotlin.random.Random
 import kotlin.test.Test
@@ -780,5 +782,159 @@ class WaveHelpersTest {
                 "Back-to-back same artist at #${i - 1}/#$i: ${spaced.map { it.first }}",
             )
         }
+    }
+
+    @Test
+    fun diversifierScalesLockedAnchorCapAndAvoidsTwoRecentArtistsAtSlotZero() {
+        assertEquals(2, WaveQueueDiversifier.lockedAnchorMaxInBatch(5))
+        assertEquals(3, WaveQueueDiversifier.lockedAnchorMaxInBatch(7))
+        assertEquals(5, WaveQueueDiversifier.lockedAnchorMaxInBatch(12))
+
+        fun cand(id: String, artist: String, score: Float) = RankedWaveCandidate(
+            track = track(id, artist),
+            primaryArtist = artist,
+            originSeed = null,
+            isFamiliar = false,
+            baseScore = score,
+            vecScore = score,
+            artistW = 0f,
+            genreW = 0f,
+            moodW = 0f,
+            graphPos = 0f,
+            graphCool = 0f,
+            modeW = 0f,
+            freshW = 0f,
+            cooldownW = 0f,
+            vecW = score,
+            vecPos = 0f,
+            vecRep = 0f,
+            vecMeta = 0f,
+            jitter = 0f,
+        )
+
+        val candidates = listOf(
+            cand("g1", "gregorian", 2.8f),
+            cand("g2", "gregorian", 2.7f),
+            cand("g3", "gregorian", 2.6f),
+            cand("g4", "gregorian", 2.5f),
+            cand("g5", "gregorian", 2.4f),
+            cand("e1", "enigma", 2.3f),
+            cand("sb1", "sarah brightman", 1.9f),
+            cand("en1", "enya", 1.7f),
+            cand("sg1", "secret garden", 1.5f),
+        )
+        val picks = WaveQueueDiversifier.selectDiversified(
+            candidates = candidates,
+            useVectorScore = true,
+            limit = 7,
+            mode = OurWaveMode.PERSONAL,
+            focusedArtist = null,
+            maxPerArtistInBatch = 2,
+            hardMaxPerArtist = 2,
+            minArtistSpacing = 6,
+            recentArtistNames = listOf("Gregorian", "Enigma"),
+            startsAfterFamiliar = false,
+            interleaveClusters = false,
+            canExplore = false,
+            safeEpsilon = 0f,
+            random = Random(7),
+            primaryAnchorArtistNorm = "gregorian",
+        )
+        assertEquals(7, picks.size)
+        assertTrue(picks.first().candidate.primaryArtist !in setOf("gregorian", "enigma"))
+        assertTrue(picks.count { it.candidate.primaryArtist == "gregorian" } <= 3)
+    }
+
+    @Test
+    fun trimWeakLockedCandidatesDropsLowTailWhileProtectingMultiArtistFloor() {
+        fun cand(id: String, artist: String, score: Float, familiar: Boolean = false) = RankedWaveCandidate(
+            track = track(id, artist),
+            primaryArtist = artist,
+            originSeed = null,
+            isFamiliar = familiar,
+            baseScore = score,
+            vecScore = score,
+            artistW = 0f,
+            genreW = 0f,
+            moodW = 0f,
+            graphPos = 0f,
+            graphCool = 0f,
+            modeW = 0f,
+            freshW = 0f,
+            cooldownW = 0f,
+            vecW = score,
+            vecPos = 0f,
+            vecRep = 0f,
+            vecMeta = 0f,
+            jitter = 0f,
+        )
+
+        val richPool = listOf(
+            cand("g1", "gregorian", 1.5f),
+            cand("g2", "gregorian", 1.2f),
+            cand("g3", "gregorian", 0.9f),
+            cand("e1", "enigma", 0.6f),
+            cand("en1", "enya", -0.4f),
+            cand("weak1", "random a", -1.6f),
+            cand("weak2", "random b", -2.1f),
+        )
+        val (trimmed, effLimit) = OurWaveRanker.trimWeakLockedCandidates(
+            scored = richPool,
+            phase = WaveMoodPhase.LOCKED,
+            mode = OurWaveMode.PERSONAL,
+            limit = 7,
+            focusedArtist = null,
+            primaryAnchorArtistNorm = "gregorian",
+            maxPerArtistInBatch = 2,
+        )
+        assertEquals(5, trimmed.size)
+        assertEquals(5, effLimit)
+        assertTrue(trimmed.none { it.track.id.startsWith("weak") })
+
+        val singleArtistEligible = listOf(
+            cand("g1", "gregorian", 1.5f),
+            cand("g2", "gregorian", 1.2f),
+            cand("g3", "gregorian", 0.9f),
+            cand("g4", "gregorian", 0.7f),
+            cand("g5", "gregorian", 0.5f),
+            cand("weak1", "random a", -1.6f),
+            cand("weak2", "random b", -2.1f),
+        )
+        val (fallbackPool, fallbackLimit) = OurWaveRanker.trimWeakLockedCandidates(
+            scored = singleArtistEligible,
+            phase = WaveMoodPhase.LOCKED,
+            mode = OurWaveMode.PERSONAL,
+            limit = 7,
+            focusedArtist = null,
+            primaryAnchorArtistNorm = "gregorian",
+            maxPerArtistInBatch = 2,
+        )
+        assertEquals(singleArtistEligible.size, fallbackPool.size)
+        assertEquals(7, fallbackLimit)
+    }
+
+    @Test
+    fun hookQuotaSelectorRotatesPopularFlagshipAboveTailAcrossSeeds() {
+        val secondSlotSources = (0 until 24).map { seed ->
+            val hooks = ExploreHookQuotaSelector.selectHooks(
+                likes = listOf(track("l1", "Roxette")),
+                softLikes = listOf(track("s1", "Enigma")),
+                playlistTracks = listOf(track("p1", "Nightwish")),
+                popularFlagshipTracks = listOf(track("f1", "Garbage")),
+                limit = 4,
+                familyResolver = {
+                    when (it.artists.first().name) {
+                        "Roxette" -> 2
+                        "Enigma" -> 7
+                        "Nightwish" -> 5
+                        else -> 4
+                    }
+                },
+                random = Random(seed),
+            )
+            assertEquals(WaveHookSource.LIKE, hooks.first().source)
+            hooks[1].source
+        }.toSet()
+        assertTrue(WaveHookSource.POPULAR_FLAGSHIP in secondSlotSources)
     }
 }

@@ -443,6 +443,23 @@ internal class VectorCatalogPoolCollector(
             ymResult.second?.let { lastError = it }
         }
 
+        // Enrich Yandex-backed targets from local YM/library sources only (never mixing external video tracks).
+        if (hasYandexAccessToken && localCatalog != null) {
+            val ymEnrichTargets = targets.filter { target ->
+                target.isDirectAnchor || (tracksBySlot[target.slot]?.size ?: 0) < TARGET_YM_POOL_PER_ARTIST
+            }
+            if (ymEnrichTargets.isNotEmpty()) {
+                cacheHits += mergeLocalCatalogTracks(
+                    targets = ymEnrichTargets,
+                    localCatalog = localCatalog,
+                    mode = mode,
+                    hasYandexAccessToken = true,
+                    allowYouTube = false,
+                    tracksBySlot = tracksBySlot,
+                )
+            }
+        }
+
         val missingAfterYm = needYouTubeCheck.filter { (tracksBySlot[it.slot]?.size ?: 0) < MIN_USABLE_TRACKS_PER_ARTIST }
         if (missingAfterYm.isNotEmpty() && localCatalog != null) {
             cacheHits += mergeLocalCatalogTracks(
@@ -494,7 +511,8 @@ internal class VectorCatalogPoolCollector(
                 async(DispatcherIO) {
                     semaphore.withPermit {
                         try {
-                            target to gateway.fetchYandexArtistTrackIds(target.ymArtistId).take(YANDEX_IDS_PER_ARTIST)
+                            val idLimit = if (target.isDirectAnchor) YANDEX_IDS_PER_ANCHOR_ARTIST else YANDEX_IDS_PER_ARTIST
+                            target to gateway.fetchYandexArtistTrackIds(target.ymArtistId).take(idLimit)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
@@ -551,9 +569,10 @@ internal class VectorCatalogPoolCollector(
             }
             for ((target, ids) in idLists) {
                 if (ids.isEmpty()) continue
+                val cacheLimit = if (target.isDirectAnchor) ANCHOR_TOP_TRACKS_CACHE_PER_ARTIST else TOP_TRACKS_CACHE_PER_ARTIST
                 val tracks = grouped[target.ymArtistId].orEmpty()
                     .distinctBy { normalizeCanonicalTrackId(it.id) }
-                    .take(TOP_TRACKS_CACHE_PER_ARTIST)
+                    .take(cacheLimit)
                 if (tracks.size >= MIN_USABLE_TRACKS_PER_ARTIST) {
                     putCachedYandex(target.ymArtistId, tracks, now)
                     tracksBySlot[target.slot] = tracks
@@ -577,19 +596,20 @@ internal class VectorCatalogPoolCollector(
     ): Int {
         var hits = 0
         for (target in targets) {
+            val maxForTarget = if (target.isDirectAnchor) ANCHOR_TOP_TRACKS_CACHE_PER_ARTIST else TOP_TRACKS_CACHE_PER_ARTIST
             val localTracks = localCatalog.tracksForArtistSlot(
                 artistSlot = target.slot,
                 mode = mode,
                 preferYandex = hasYandexAccessToken,
                 allowYandex = hasYandexAccessToken,
                 allowYouTube = allowYouTube,
-                maxTracks = TOP_TRACKS_CACHE_PER_ARTIST,
+                maxTracks = maxForTarget,
             )
             if (localTracks.isNotEmpty()) {
                 val existing = tracksBySlot[target.slot].orEmpty()
                 tracksBySlot[target.slot] = (existing + localTracks)
                     .distinctBy { normalizeCanonicalTrackId(it.id) }
-                    .take(TOP_TRACKS_CACHE_PER_ARTIST)
+                    .take(maxForTarget)
                 hits++
             }
         }
@@ -738,7 +758,10 @@ internal class VectorCatalogPoolCollector(
     companion object {
         private const val TAG = "VectorCatalogPool"
         private const val TOP_TRACKS_CACHE_PER_ARTIST = 14
+        private const val ANCHOR_TOP_TRACKS_CACHE_PER_ARTIST = 28
         private const val YANDEX_IDS_PER_ARTIST = 16
+        private const val YANDEX_IDS_PER_ANCHOR_ARTIST = 30
+        private const val TARGET_YM_POOL_PER_ARTIST = 10
         private const val YANDEX_DETAILS_BATCH_SIZE = 50
         private const val YANDEX_FETCH_CONCURRENCY = 3
         private const val YOUTUBE_SEARCH_LIMIT = 12

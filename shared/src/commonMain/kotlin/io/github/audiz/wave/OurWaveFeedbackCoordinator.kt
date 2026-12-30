@@ -883,7 +883,8 @@ internal class OurWaveFeedbackCoordinator(
                 isActiveAnchorArtist = artistKey.isNotEmpty() && snapBefore.positiveAnchors.any { anc ->
                     normalizeTrackTastePart(anc.artists.firstOrNull()?.name.orEmpty()) == artistKey
                 },
-                updateFeatureWeights = effectiveSourceName != WaveEngineSource.OUR_SERVER.name,
+                // Keep calibrated feature weights fixed online; personal taste vector and artist deltas still adapt.
+                updateFeatureWeights = false,
             ),
             repulsionRing = sessionRepulsionRing,
         )

@@ -122,8 +122,12 @@ internal object WaveQueueDiversifier {
     private const val EXPLORATION_TOP_K = 5
     private const val FAMILIAR_MIN_SPACING = 5
     private const val EXPLORING_FAMILIAR_MIN_SPACING = 3
-    private const val LOCKED_ANCHOR_MAX_IN_BATCH = 5
     private const val LOCKED_ANCHOR_MIN_SPACING = 2
+    private const val FLAGSHIP_HOOK_TRACE_KEY = "popular_flagship"
+    private const val FLAGSHIP_EXPLORING_PARITY_BOOST = 0.85f
+
+    internal fun lockedAnchorMaxInBatch(limit: Int): Int =
+        maxOf(2, (limit * 3) / 7)
 
     fun selectDiversified(
         candidates: List<RankedWaveCandidate>,
@@ -143,7 +147,9 @@ internal object WaveQueueDiversifier {
         primaryAnchorArtistNorm: String? = null,
     ): List<DiversifiedWavePick> {
         val pool = candidates.toMutableList()
-        val pickedList = ArrayList<DiversifiedWavePick>(minOf(limit, pool.size))
+        val effectiveBatchSize = minOf(limit, pool.size)
+        val lockedAnchorCap = lockedAnchorMaxInBatch(effectiveBatchSize)
+        val pickedList = ArrayList<DiversifiedWavePick>(effectiveBatchSize)
         val recentWindow = ArrayDeque<String>()
         for (name in recentArtistNames.takeLast(minArtistSpacing)) {
             val norm = normalizeTrackTastePart(name)
@@ -153,6 +159,7 @@ internal object WaveQueueDiversifier {
         val originCountsInBatch = HashMap<String, Int>()
         var lastOriginSeed: String? = null
         var lastSelectedArtist: String? = null
+        var pickedFlagshipHook = false
         val immediatePrevPlayedArtist = recentArtistNames.lastOrNull()?.let(::normalizeTrackTastePart).orEmpty()
         val effectiveFamiliarSpacing = if (interleaveClusters && mode == OurWaveMode.PERSONAL) {
             EXPLORING_FAMILIAR_MIN_SPACING
@@ -181,8 +188,8 @@ internal object WaveQueueDiversifier {
                 val isFocused = focusedArtist != null && artist == focusedArtist
                 val isPrimaryAnchor = primaryAnchorArtistNorm != null && artist == primaryAnchorArtistNorm
                 val batchCount = if (artist.isEmpty()) 0 else artistCountsInBatch[artist] ?: 0
-                val effectiveHardMax = if (isPrimaryAnchor) LOCKED_ANCHOR_MAX_IN_BATCH else hardMaxPerArtist
-                val effectiveMaxInBatch = if (isPrimaryAnchor) LOCKED_ANCHOR_MAX_IN_BATCH else maxPerArtistInBatch
+                val effectiveHardMax = if (isPrimaryAnchor) lockedAnchorCap else hardMaxPerArtist
+                val effectiveMaxInBatch = if (isPrimaryAnchor) lockedAnchorCap else maxPerArtistInBatch
                 if (!isFocused && effectiveHardMax != null && artist.isNotEmpty() && batchCount >= effectiveHardMax) {
                     continue
                 }
@@ -197,7 +204,15 @@ internal object WaveQueueDiversifier {
                 val familiarSpacingOk = isFocused || !(cand.isFamiliar || cand.isHook) ||
                     mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY ||
                     tracksSinceLastFamiliar >= effectiveFamiliarSpacing
-                val satisfiesStrict = isFocused || ((artist.isEmpty() || (batchCount < effectiveMaxInBatch && recentOccurrences == 0)) && familiarSpacingOk)
+                val isImmediateBoundaryRepeat = !isFocused &&
+                    pickedList.isEmpty() &&
+                    artist.isNotEmpty() &&
+                    artist == immediatePrevPlayedArtist
+                val satisfiesStrict = isFocused || (
+                    !isImmediateBoundaryRepeat &&
+                        (artist.isEmpty() || (batchCount < effectiveMaxInBatch && recentOccurrences == 0)) &&
+                        familiarSpacingOk
+                    )
                 val clusterBonus = if (interleaveClusters && cand.originSeed != null) {
                     val originCount = originCountsInBatch[cand.originSeed] ?: 0
                     val coverageBoost = when (originCount) {
@@ -213,7 +228,16 @@ internal object WaveQueueDiversifier {
                 val hookBonus = if (interleaveClusters && mode == OurWaveMode.PERSONAL && (cand.isFamiliar || cand.isHook) && familiarSpacingOk) {
                     val originParity = if (cand.originSeed == null) 1.4f else 0f
                     val leadHook = if (pickedList.isEmpty()) 0.55f else 0f
-                    originParity + leadHook
+                    val flagshipParity = if (
+                        pickedList.size >= 2 &&
+                        !pickedFlagshipHook &&
+                        cand.hookSource == FLAGSHIP_HOOK_TRACE_KEY
+                    ) {
+                        FLAGSHIP_EXPLORING_PARITY_BOOST
+                    } else {
+                        0f
+                    }
+                    originParity + leadHook + flagshipParity
                 } else {
                     0f
                 }
@@ -229,15 +253,12 @@ internal object WaveQueueDiversifier {
                 }
 
                 val familiarPenalty = if (!familiarSpacingOk) 5.0f else 0f
-                val fallbackScore = effectiveBase - recentOccurrences * 8.0f - batchCount * 6.0f - familiarPenalty
+                val boundaryPenalty = if (isImmediateBoundaryRepeat) 10.0f else 0f
+                val fallbackScore = effectiveBase - recentOccurrences * 8.0f - batchCount * 6.0f - familiarPenalty - boundaryPenalty
                 val isAdjacentSameArtist = !isFocused &&
                     hardMaxPerArtist != null &&
                     artist.isNotEmpty() &&
                     artist == lastSelectedArtist
-                val isImmediateBoundaryRepeat = !isFocused &&
-                    pickedList.isEmpty() &&
-                    artist.isNotEmpty() &&
-                    artist == immediatePrevPlayedArtist
                 if (!satisfiesStrict &&
                     !isAdjacentSameArtist &&
                     !isImmediateBoundaryRepeat &&
@@ -309,6 +330,9 @@ internal object WaveQueueDiversifier {
                     explored = explored,
                 )
             )
+            if (picked.hookSource == FLAGSHIP_HOOK_TRACE_KEY) {
+                pickedFlagshipHook = true
+            }
             lastOriginSeed = picked.originSeed
             if (picked.originSeed != null) {
                 originCountsInBatch[picked.originSeed] = (originCountsInBatch[picked.originSeed] ?: 0) + 1

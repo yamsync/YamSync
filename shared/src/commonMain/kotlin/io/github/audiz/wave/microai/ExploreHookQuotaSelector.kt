@@ -132,18 +132,24 @@ internal object ExploreHookQuotaSelector {
             return found
         }
 
-        // Round-robin across the 4 tiers, preferring distinct macro-families first, then relaxing family uniqueness.
+        // Keep a proven liked track first, then rotate the remaining 3 tiers randomly so popular_flagship
+        // reaches front slots as often as soft_like and playlist tracks.
+        val nonLikeTiers = TIER_ORDER.filter { it != WaveHookSource.LIKE }.shuffled(random)
+        val tierOrder = ArrayList<WaveHookSource>(TIER_ORDER.size).apply {
+            add(WaveHookSource.LIKE)
+            addAll(nonLikeTiers)
+        }
         var cursor = 0
         for (requireDistinctFamily in listOf(true, false)) {
             while (picked.size < limit) {
                 var addedInRound = false
-                for (offset in TIER_ORDER.indices) {
+                for (offset in tierOrder.indices) {
                     if (picked.size >= limit) break
-                    val tier = TIER_ORDER[(cursor + offset) % TIER_ORDER.size]
+                    val tier = tierOrder[(cursor + offset) % tierOrder.size]
                     val next = pollEligible(tier, requireDistinctFamily)
                     if (next != null) {
                         picked.add(next)
-                        cursor = (cursor + offset + 1) % TIER_ORDER.size
+                        cursor = (cursor + offset + 1) % tierOrder.size
                         addedInRound = true
                         break
                     }

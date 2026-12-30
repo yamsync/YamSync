@@ -452,6 +452,15 @@ internal object OurWaveRanker {
             null
         }
         val canExplore = safeEpsilon > 0f && focusedArtist == null
+        val (selectionCandidates, effectiveLimit) = trimWeakLockedCandidates(
+            scored = scored,
+            phase = sessionMood.phase,
+            mode = mode,
+            limit = limit,
+            focusedArtist = focusedArtist,
+            primaryAnchorArtistNorm = primaryAnchorArtistNorm,
+            maxPerArtistInBatch = limits.maxPerArtistInBatch,
+        )
         val picks = if (
             sessionMood.phase == WaveMoodPhase.SHIFTING &&
             shiftHookIds.isNotEmpty() &&
@@ -474,9 +483,9 @@ internal object OurWaveRanker {
             )
         } else {
             WaveQueueDiversifier.selectDiversified(
-                candidates = scored,
+                candidates = selectionCandidates,
                 useVectorScore = true,
-                limit = limit,
+                limit = effectiveLimit,
                 mode = mode,
                 focusedArtist = focusedArtist,
                 maxPerArtistInBatch = limits.maxPerArtistInBatch,
@@ -536,6 +545,64 @@ internal object OurWaveRanker {
         WaveHookSource.NEIGHBOR.traceKey -> "anchor_neighbor"
         else -> null
     }
+
+    internal fun trimWeakLockedCandidates(
+        scored: List<RankedWaveCandidate>,
+        phase: WaveMoodPhase,
+        mode: OurWaveMode,
+        limit: Int,
+        focusedArtist: String?,
+        primaryAnchorArtistNorm: String?,
+        maxPerArtistInBatch: Int,
+    ): Pair<List<RankedWaveCandidate>, Int> {
+        if (phase != WaveMoodPhase.LOCKED ||
+            mode == OurWaveMode.DISCOVER ||
+            mode == OurWaveMode.OFFLINE ||
+            mode == OurWaveMode.LIBRARY ||
+            focusedArtist != null ||
+            scored.isEmpty() ||
+            limit <= 0
+        ) {
+            return scored to limit
+        }
+        val minKeep = minOf(MIN_LOCKED_LOCAL_BATCH, limit, scored.size)
+        val eligible = scored.filter { cand ->
+            cand.isFamiliar ||
+                (primaryAnchorArtistNorm != null && cand.primaryArtist == primaryAnchorArtistNorm) ||
+                cand.baseScore >= LOCKED_TAIL_MIN_SCORE
+        }
+        if (eligible.size < minKeep || eligible.size == scored.size) return scored to limit
+        val anchorCap = WaveQueueDiversifier.lockedAnchorMaxInBatch(limit)
+        val counts = HashMap<String, Int>(eligible.size * 2)
+        var selectable = 0
+        var nonAnchorSelectable = 0
+        for (cand in eligible) {
+            val artist = cand.primaryArtist
+            val isAnchor = primaryAnchorArtistNorm != null && artist == primaryAnchorArtistNorm
+            val cap = if (isAnchor) anchorCap else maxPerArtistInBatch
+            if (artist.isEmpty()) {
+                selectable++
+                nonAnchorSelectable++
+                continue
+            }
+            val used = counts[artist] ?: 0
+            if (used < cap) {
+                counts[artist] = used + 1
+                selectable++
+                if (!isAnchor) nonAnchorSelectable++
+            }
+        }
+        // Require at least two artists and enough non-anchor separators so spacing cannot stall on a single anchor.
+        val hasEnoughSeparators = counts.size >= 2 && nonAnchorSelectable >= (minKeep / 2)
+        return if (selectable >= minKeep && hasEnoughSeparators) {
+            eligible to minOf(limit, selectable)
+        } else {
+            scored to limit
+        }
+    }
+
+    private const val LOCKED_TAIL_MIN_SCORE = -1.20f
+    private const val MIN_LOCKED_LOCAL_BATCH = 5
 
     private fun resolveBatchArtistLimits(
         mode: OurWaveMode,
