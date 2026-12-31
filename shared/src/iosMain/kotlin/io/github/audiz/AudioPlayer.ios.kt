@@ -47,9 +47,11 @@ actual class AudioPlayer actual constructor() {
     private var fadingAvPlayer: AVPlayer? = null
     private var crossfadeJob: Job? = null
     private val playerScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val resourceLoaderQueue = dispatch_queue_create("io.github.audiz.resourceloader", null)
     private var tempFilePath: String? = null
     private var currentResourceLoaderDelegate: AudioResourceLoaderDelegate? = null
     private var fadingResourceLoaderDelegate: AudioResourceLoaderDelegate? = null
+    private var isAudioSessionActive: Boolean = false
     private var onCompletionListener: (() -> Unit)? = null
     private var onInterruptionListener: ((shouldPause: Boolean, canResume: Boolean) -> Unit)? = null
     private var onErrorListener: ((String) -> Unit)? = null
@@ -81,6 +83,7 @@ actual class AudioPlayer actual constructor() {
                 val typeValue = (userInfo[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.unsignedLongValue
                 if (typeValue == AVAudioSessionInterruptionTypeBegan) {
                     AppLogger.d("AudioPlayer", "Прерывание аудиосессии началось")
+                    isAudioSessionActive = false
                     pause()
                     onInterruptionListener?.invoke(true, true)
                 } else if (typeValue == AVAudioSessionInterruptionTypeEnded) {
@@ -129,14 +132,19 @@ actual class AudioPlayer actual constructor() {
                 output.portType != AVAudioSessionPortBuiltInReceiver
         }
 
-    private fun activateAudioSession(): Boolean = memScoped {
-        val error = alloc<ObjCObjectVar<NSError?>>()
-        error.value = null
-        val activated = AVAudioSession.sharedInstance().setActive(true, error = error.ptr)
-        if (!activated) {
-            AppLogger.e("AudioPlayer", "Ошибка активации AVAudioSession: ${error.value?.localizedDescription}")
+    private fun activateAudioSession(force: Boolean = false): Boolean {
+        if (isAudioSessionActive && !force) return true
+        val activated = memScoped {
+            val error = alloc<ObjCObjectVar<NSError?>>()
+            error.value = null
+            val ok = AVAudioSession.sharedInstance().setActive(true, error = error.ptr)
+            if (!ok) {
+                AppLogger.e("AudioPlayer", "Ошибка активации AVAudioSession: ${error.value?.localizedDescription}")
+            }
+            ok
         }
-        activated
+        isAudioSessionActive = activated
+        return activated
     }
 
     private var timeObserverPlayer: AVPlayer? = null
@@ -145,6 +153,7 @@ actual class AudioPlayer actual constructor() {
     private var nearEndThresholdMs: Long = 8500L
     private var expectedDurationMs: Long = 0L
     private var hasTriggeredNearEnd: Boolean = false
+    private var hasNotifiedPlaybackStarted: Boolean = false
 
     actual fun setOnNearEndListener(listener: (() -> Unit)?) {
         onNearEndListener = listener
@@ -178,9 +187,10 @@ actual class AudioPlayer actual constructor() {
         return rawItemMs
     }
 
-    private fun attachTimeObserver(player: AVPlayer) {
+    private fun attachTimeObserver(player: AVPlayer, notifyPlaybackStartedDeferred: Boolean = false) {
         detachTimeObserver()
         hasTriggeredNearEnd = false
+        hasNotifiedPlaybackStarted = !notifyPlaybackStartedDeferred
         val interval = CMTimeMakeWithSeconds(0.25, 1000)
         timeObserverPlayer = player
         timeObserverToken = player.addPeriodicTimeObserverForInterval(
@@ -188,8 +198,17 @@ actual class AudioPlayer actual constructor() {
             queue = platform.darwin.dispatch_get_main_queue()
         ) { time ->
             try {
+                if (avPlayer !== player) return@addPeriodicTimeObserverForInterval
                 val currentSec = CMTimeGetSeconds(time)
-                if (currentSec.isNaN() || currentSec.isInfinite() || currentSec < 0.0) return@addPeriodicTimeObserverForInterval
+                val isCurrentSecValid = !currentSec.isNaN() && !currentSec.isInfinite() && currentSec >= 0.0
+                if (!hasNotifiedPlaybackStarted &&
+                    (player.timeControlStatus == AVPlayerTimeControlStatusPlaying ||
+                        (player.rate > 0f && isCurrentSecValid && currentSec > 0.01))
+                ) {
+                    hasNotifiedPlaybackStarted = true
+                    onPlaybackStartedListener?.invoke()
+                }
+                if (!isCurrentSecValid) return@addPeriodicTimeObserverForInterval
                 val currentMs = (currentSec * 1000.0).toLong()
 
                 val currentItem = player.currentItem
@@ -246,6 +265,7 @@ actual class AudioPlayer actual constructor() {
 
     private fun discardPlayer(player: AVPlayer) {
         try { player.pause() } catch (_: Throwable) {}
+        try { player.currentItem?.asset?.cancelLoading() } catch (_: Throwable) {}
         try { player.replaceCurrentItemWithPlayerItem(null) } catch (_: Throwable) {}
     }
 
@@ -254,15 +274,16 @@ actual class AudioPlayer actual constructor() {
         crossfadeMs: Long,
         newDelegate: AudioResourceLoaderDelegate? = null,
         initialExpectedDurationMs: Long = 0L,
+        notifyPlaybackStartedDeferred: Boolean = false,
     ) {
         crossfadeJob?.cancel()
         // Быстрое переключение треков: если предыдущий кроссфейд ещё не завершился, прежний «затухающий»
         // плеер немедленно глушим. Иначе он остаётся без ссылки и продолжает звучать поверх новых треков.
+        fadingResourceLoaderDelegate?.cancelAll()
+        fadingResourceLoaderDelegate = null
         val staleFading = fadingAvPlayer
         fadingAvPlayer = null
         if (staleFading != null && staleFading !== newPlayer) discardPlayer(staleFading)
-        fadingResourceLoaderDelegate?.cancelAll()
-        fadingResourceLoaderDelegate = null
 
         val outgoing = avPlayer
         val outgoingDelegate = currentResourceLoaderDelegate
@@ -275,7 +296,7 @@ actual class AudioPlayer actual constructor() {
             fadingResourceLoaderDelegate = outgoingDelegate
             avPlayer = newPlayer
             currentResourceLoaderDelegate = newDelegate
-            attachTimeObserver(newPlayer)
+            attachTimeObserver(newPlayer, notifyPlaybackStartedDeferred = notifyPlaybackStartedDeferred)
             // Уходящий плеер продолжает звучать с текущей громкостью, пока новый плеер подготавливает и буферизует поток
             try { newPlayer.volume = 0f } catch (_: Throwable) {}
 
@@ -307,20 +328,20 @@ actual class AudioPlayer actual constructor() {
                     try { newPlayer.volume = inGain } catch (_: Throwable) {}
                 }
 
-                fadingAvPlayer?.let { discardPlayer(it) }
-                fadingAvPlayer = null
                 fadingResourceLoaderDelegate?.cancelAll()
                 fadingResourceLoaderDelegate = null
+                fadingAvPlayer?.let { discardPlayer(it) }
+                fadingAvPlayer = null
                 newPlayer.volume = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
             }
         } else {
-            if (outgoing != null && outgoing !== newPlayer) discardPlayer(outgoing)
             if (outgoingDelegate !== newDelegate) outgoingDelegate?.cancelAll()
+            if (outgoing != null && outgoing !== newPlayer) discardPlayer(outgoing)
             fadingAvPlayer = null
             fadingResourceLoaderDelegate = null
             avPlayer = newPlayer
             currentResourceLoaderDelegate = newDelegate
-            attachTimeObserver(newPlayer)
+            attachTimeObserver(newPlayer, notifyPlaybackStartedDeferred = notifyPlaybackStartedDeferred)
             newPlayer.volume = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
         }
     }
@@ -370,8 +391,7 @@ actual class AudioPlayer actual constructor() {
                 if (delegate != null) {
                     newDelegate = delegate
                     val asset = AVURLAsset(uRL = nsUrl, options = null)
-                    val queue = dispatch_queue_create("io.github.audiz.resourceloader", null)
-                    asset.resourceLoader.setDelegate(delegate, queue)
+                    asset.resourceLoader.setDelegate(delegate, resourceLoaderQueue)
                     AppLogger.d("AudioPlayer", "Запуск воспроизведения через каноничный AVAssetResourceLoaderDelegate для трека $trackId ($quality)")
                     AVPlayerItem(asset = asset)
                 } else {
@@ -391,8 +411,8 @@ actual class AudioPlayer actual constructor() {
                 newPlayer.volume = (volumeToGain(currentVolume) * activeTrackGain).coerceIn(0f, 1f)
             }
             newPlayer.play()
-            startIosCrossfade(newPlayer, crossfadeMs, newDelegate)
-            onPlaybackStartedListener?.invoke()
+            // onPlaybackStartedListener вызовется из timeObserver после фактического старта воспроизведения.
+            startIosCrossfade(newPlayer, crossfadeMs, newDelegate, notifyPlaybackStartedDeferred = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -482,7 +502,7 @@ actual class AudioPlayer actual constructor() {
 
     actual fun resume(): Boolean {
         val player = avPlayer ?: return false
-        if (!activateAudioSession()) return false
+        if (!activateAudioSession(force = true)) return false
         player.play()
         fadingAvPlayer?.play()
         return true
@@ -491,20 +511,25 @@ actual class AudioPlayer actual constructor() {
     actual fun stop() {
         crossfadeJob?.cancel()
         crossfadeJob = null
-        try {
-            fadingAvPlayer?.pause()
-        } catch (_: Throwable) {}
-        fadingAvPlayer = null
-
         detachItemObserver()
         detachTimeObserver()
         expectedDurationMs = 0L
-        avPlayer?.pause()
-        avPlayer = null
-        fadingResourceLoaderDelegate?.cancelAll()
+        hasNotifiedPlaybackStarted = false
+
+        val fadingDelegate = fadingResourceLoaderDelegate
         fadingResourceLoaderDelegate = null
-        currentResourceLoaderDelegate?.cancelAll()
+        fadingDelegate?.cancelAll()
+        val fading = fadingAvPlayer
+        fadingAvPlayer = null
+        fading?.let { discardPlayer(it) }
+
+        val activeDelegate = currentResourceLoaderDelegate
         currentResourceLoaderDelegate = null
+        activeDelegate?.cancelAll()
+        val active = avPlayer
+        avPlayer = null
+        active?.let { discardPlayer(it) }
+
         IosSpectrumFeed.reset()
         AudioVisualizer.reset()
         tempFilePath?.let {
@@ -579,6 +604,7 @@ actual class AudioPlayer actual constructor() {
 
     actual fun release() {
         stop()
+        isAudioSessionActive = false
         playerScope.cancel()
         interruptionObserver?.let {
             NSNotificationCenter.defaultCenter.removeObserver(it)

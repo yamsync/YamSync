@@ -19,6 +19,8 @@ import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
 import platform.AVFoundation.*
 import platform.Foundation.*
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_queue_create
 import platform.posix.memcpy
 
 private const val STORAGE_PATH_KEY = "music_storage_path"
@@ -629,7 +631,9 @@ actual fun getLogFilePath(): String {
     return "$docs/yamusic.log"
 }
 
-private val iosLogFileLock = Any()
+private val iosLogFileLock = NSLock()
+private val iosLogWriteQueue = dispatch_queue_create("io.github.audiz.logfile", null)
+private val iosLogFilePath: String by lazy { getLogFilePath() }
 
 private fun rotateIosLogFilesIfNeeded(
     fileManager: NSFileManager,
@@ -662,7 +666,8 @@ internal actual fun appendTextFileWithRotation(
     maxBackups: Int,
 ): Boolean {
     return try {
-        synchronized(iosLogFileLock) {
+        iosLogFileLock.lock()
+        try {
             val fileManager = NSFileManager.defaultManager
             val parentDir = path.substringBeforeLast('/', "")
             if (parentDir.isNotEmpty() && !fileManager.fileExistsAtPath(parentDir)) {
@@ -674,24 +679,30 @@ internal actual fun appendTextFileWithRotation(
             if (!fileManager.fileExistsAtPath(path)) {
                 fileManager.createFileAtPath(path, contents = null, attributes = null)
             }
-            val fileHandle = NSFileHandle.fileHandleForWritingAtPath(path) ?: return@synchronized false
-            fileHandle.seekToEndOfFile()
-            val nsStr = "$line\n" as NSString
-            val data = nsStr.dataUsingEncoding(NSUTF8StringEncoding)
-            if (data != null) {
-                fileHandle.writeData(data)
+            val fileHandle = NSFileHandle.fileHandleForWritingAtPath(path) ?: return false
+            try {
+                fileHandle.seekToEndOfFile()
+                val nsStr = "$line\n" as NSString
+                val data = nsStr.dataUsingEncoding(NSUTF8StringEncoding)
+                if (data != null) {
+                    fileHandle.writeData(data)
+                }
+            } finally {
+                fileHandle.closeFile()
             }
-            fileHandle.closeFile()
             true
+        } finally {
+            iosLogFileLock.unlock()
         }
     } catch (_: Throwable) {
         false
     }
 }
 
-@OptIn(BetaInteropApi::class)
 actual fun appendLogToFile(line: String) {
-    appendTextFileWithRotation(getLogFilePath(), line, LOG_MAX_FILE_BYTES, LOG_MAX_BACKUPS)
+    dispatch_async(iosLogWriteQueue) {
+        appendTextFileWithRotation(iosLogFilePath, line, LOG_MAX_FILE_BYTES, LOG_MAX_BACKUPS)
+    }
 }
 
 actual fun listFolderContents(folderPath: String, rootPath: String?): FolderListing {

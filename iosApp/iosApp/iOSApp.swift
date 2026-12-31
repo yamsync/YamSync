@@ -652,20 +652,25 @@ class SwiftAudioTapAttacher: NSObject, IosAudioTapAttacher {
             print("SwiftAudioTapAttacher: MTAudioProcessingTap успешно подключен к audioTrack (id: \(audioTrack.trackID))")
         }
 
-        if let track = asset.tracks(withMediaType: .audio).first {
+        // Вызов asset.tracks(withMediaType:) при незагруженном ключе "tracks" синхронно блокирует поток
+        // до получения заголовка потока — проверяем статус, чтобы никогда не вешать UI-поток.
+        if asset.statusOfValue(forKey: "tracks", error: nil) == .loaded,
+           let track = asset.tracks(withMediaType: .audio).first {
             applyTapToTrack(track)
             return
         }
 
-        asset.loadValuesAsynchronously(forKeys: ["tracks"]) { [weak playerItem] in
-            guard let playerItem = playerItem else { return }
+        asset.loadValuesAsynchronously(forKeys: ["tracks"]) { [weak playerItem, weak asset] in
+            guard let playerItem = playerItem, let asset = asset else { return }
             var error: NSError?
             let status = asset.statusOfValue(forKey: "tracks", error: &error)
             if status == .loaded {
-                DispatchQueue.main.async {
-                    if let track = asset.tracks(withMediaType: .audio).first {
-                        applyTapToTrack(track)
-                    }
+                let track = asset.tracks(withMediaType: .audio).first
+                DispatchQueue.main.async { [weak playerItem] in
+                    guard let playerItem = playerItem,
+                          playerItem.status != .failed,
+                          let track = track else { return }
+                    applyTapToTrack(track)
                 }
             } else if let error = error {
                 print("SwiftAudioTapAttacher: Ошибка загрузки tracks: \(error.localizedDescription)")

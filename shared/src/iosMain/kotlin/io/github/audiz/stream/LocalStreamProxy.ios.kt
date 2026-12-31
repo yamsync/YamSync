@@ -1,8 +1,10 @@
 package io.github.audiz.stream
 
+import io.github.audiz.DispatcherIO
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.api.decryptAesCtrChunk
 import io.github.audiz.core.CoreLogger
+import io.github.audiz.currentTimeMillis
 import io.github.audiz.localFileExists
 import io.github.audiz.models.DownloadedTrackAudio
 import io.github.audiz.models.TrackStreamMeta
@@ -35,10 +37,18 @@ actual object LocalStreamProxy {
         val artist: String,
     )
 
+    private data class PreloadedMetaEntry(
+        val meta: TrackStreamMeta,
+        val cachedAtMs: Long,
+    )
+
     private const val MAX_EXPORT_AUDIO_BYTES = 40L * 1024L * 1024L
-    private val proxyScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private const val PRELOADED_META_TTL_MS = 120_000L
+    private const val MAX_PRELOADED_META_ENTRIES = 8
+    private val proxyScope = CoroutineScope(DispatcherIO + SupervisorJob())
     private val activeDownloadJobs = mutableMapOf<String, Job>()
     private val recentMetaByKey = mutableMapOf<String, PendingSaveMeta>()
+    private val preloadedMetaByKey = mutableMapOf<String, PreloadedMetaEntry>()
 
     actual fun start(
         repository: MusicRepository,
@@ -80,6 +90,7 @@ actual object LocalStreamProxy {
             jobsToCancel = activeDownloadJobs.values.toList()
             activeDownloadJobs.clear()
             recentMetaByKey.clear()
+            preloadedMetaByKey.clear()
             CoreLogger.d("LocalStreamProxy", "iOS LocalStreamProxy остановлен")
         } finally {
             stateLock.unlock()
@@ -94,6 +105,20 @@ actual object LocalStreamProxy {
         return try {
             val meta = repo.getTrackStreamMeta(trackId, quality)
             val cleanTrackId = trackId.removePrefix("local:")
+            val cacheKey = "$cleanTrackId:$quality"
+            val now = currentTimeMillis()
+            stateLock.lock()
+            try {
+                if (isStarted) {
+                    preloadedMetaByKey.entries.removeAll { now - it.value.cachedAtMs > PRELOADED_META_TTL_MS }
+                    if (preloadedMetaByKey.size >= MAX_PRELOADED_META_ENTRIES) {
+                        preloadedMetaByKey.minByOrNull { it.value.cachedAtMs }?.key?.let { preloadedMetaByKey.remove(it) }
+                    }
+                    preloadedMetaByKey[cacheKey] = PreloadedMetaEntry(meta, now)
+                }
+            } finally {
+                stateLock.unlock()
+            }
             onStreamMetaResolvedCallback?.invoke(cleanTrackId, meta)
             val rawExt = meta.codec.substringBefore("-")
             val ext = if (rawExt.equals("aac", ignoreCase = true)) "m4a" else rawExt
@@ -101,6 +126,19 @@ actual object LocalStreamProxy {
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             ""
+        }
+    }
+
+    private fun consumePreloadedMeta(trackId: String, quality: String): TrackStreamMeta? {
+        val cleanTrackId = trackId.removePrefix("local:")
+        val cacheKey = "$cleanTrackId:$quality"
+        val now = currentTimeMillis()
+        stateLock.lock()
+        return try {
+            val entry = preloadedMetaByKey.remove(cacheKey) ?: return null
+            if (now - entry.cachedAtMs <= PRELOADED_META_TTL_MS) entry.meta else null
+        } finally {
+            stateLock.unlock()
         }
     }
 
@@ -135,7 +173,7 @@ actual object LocalStreamProxy {
         val totalSize = meta.totalSizeBytes
         if (totalSize <= 0L || totalSize > MAX_EXPORT_AUDIO_BYTES) return null
 
-        return withContext(Dispatchers.Default) {
+        return withContext(DispatcherIO) {
             try {
                 val result = ByteArray(totalSize.toInt())
                 val chunkSize = 256 * 1024L
@@ -174,6 +212,7 @@ actual object LocalStreamProxy {
         stateLock.lock()
         try {
             recentMetaByKey.keys.filter { it.startsWith(prefix) }.forEach { recentMetaByKey.remove(it) }
+            preloadedMetaByKey.keys.filter { it.startsWith(prefix) }.forEach { preloadedMetaByKey.remove(it) }
         } finally {
             stateLock.unlock()
         }
@@ -183,6 +222,7 @@ actual object LocalStreamProxy {
         stateLock.lock()
         try {
             recentMetaByKey.clear()
+            preloadedMetaByKey.clear()
         } finally {
             stateLock.unlock()
         }
@@ -207,6 +247,7 @@ actual object LocalStreamProxy {
         artist: String
     ): AudioResourceLoaderDelegate? {
         val repo = repository ?: return null
+        val preloaded = consumePreloadedMeta(trackId, quality)
         return AudioResourceLoaderDelegate(
             repository = repo,
             trackId = trackId,
@@ -226,7 +267,8 @@ actual object LocalStreamProxy {
                 if (isRecordToDiskFunc?.invoke() == true && isRecordOnlyListenedFunc?.invoke() != true) {
                     triggerBackgroundSave(meta, trackId, quality, title, artist)
                 }
-            }
+            },
+            preloadedMeta = preloaded,
         )
     }
 

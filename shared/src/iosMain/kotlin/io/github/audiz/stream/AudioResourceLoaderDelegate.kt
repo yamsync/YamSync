@@ -1,24 +1,22 @@
 package io.github.audiz.stream
 
+import io.github.audiz.DispatcherIO
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.api.decryptAesCtrChunk
 import io.github.audiz.core.CoreLogger
 import io.github.audiz.models.TrackStreamMeta
+import kotlin.concurrent.Volatile
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import platform.AVFoundation.*
 import platform.Foundation.*
 import platform.darwin.NSObject
 
-/**
- * 🎵 Делегат загрузки медиа-ресурсов AVFoundation для iOS.
- *
- * Перехватывает Range-запросы от AVPlayer для кастомной схемы yamusic-stream://
- * и передает аудиоданные в плеер.
- */
 @OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 class AudioResourceLoaderDelegate(
     private val repository: MusicRepository,
@@ -26,27 +24,46 @@ class AudioResourceLoaderDelegate(
     private val quality: String,
     private val onStreamReadFailed: () -> Unit,
     private val onStreamInitFailed: ((String?) -> Unit)? = null,
-    private val onMetaLoaded: ((TrackStreamMeta) -> Unit)? = null
+    private val onMetaLoaded: ((TrackStreamMeta) -> Unit)? = null,
+    private val preloadedMeta: TrackStreamMeta? = null,
 ) : NSObject(), AVAssetResourceLoaderDelegateProtocol {
 
-    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val scope = CoroutineScope(DispatcherIO + SupervisorJob())
+    private val jobsLock = NSLock()
     private val activeJobs = mutableMapOf<AVAssetResourceLoadingRequest, Job>()
-    private var cachedMeta: TrackStreamMeta? = null
+    private val metaMutex = Mutex()
+    @Volatile private var cachedMeta: TrackStreamMeta? = null
+    @Volatile private var metaFetchFailed: Boolean = false
+    @Volatile private var cancelled: Boolean = false
 
     private suspend fun getOrFetchMeta(): TrackStreamMeta? {
         cachedMeta?.let { return it }
-        return try {
-            val meta = repository.getTrackStreamMeta(trackId, quality)
-            cachedMeta = meta
-            if (meta != null) {
-                onMetaLoaded?.invoke(meta)
+        if (cancelled || metaFetchFailed) return null
+        // Объединяем параллельные запросы AVFoundation (contentInfo + dataRequest) в один запрос метаданных.
+        return metaMutex.withLock {
+            cachedMeta?.let { return@withLock it }
+            if (cancelled || metaFetchFailed) return@withLock null
+            preloadedMeta?.let { preloaded ->
+                cachedMeta = preloaded
+                onMetaLoaded?.invoke(preloaded)
+                return@withLock preloaded
             }
-            meta
-        } catch (e: Throwable) {
-            if (e is CancellationException) throw e
-            CoreLogger.e("ResourceLoader", "Ошибка получения метаданных трека $trackId: ${e.message}")
-            onStreamInitFailed?.invoke(e.message)
-            null
+            try {
+                val meta = repository.getTrackStreamMeta(trackId, quality)
+                cachedMeta = meta
+                if (meta != null && !cancelled) {
+                    onMetaLoaded?.invoke(meta)
+                }
+                meta
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!cancelled) {
+                    metaFetchFailed = true
+                    CoreLogger.e("ResourceLoader", "Ошибка получения метаданных трека $trackId: ${e.message}")
+                    onStreamInitFailed?.invoke(e.message)
+                }
+                null
+            }
         }
     }
 
@@ -65,20 +82,25 @@ class AudioResourceLoaderDelegate(
         resourceLoader: AVAssetResourceLoader,
         shouldWaitForLoadingOfRequestedResource: AVAssetResourceLoadingRequest
     ): Boolean {
+        if (cancelled) return false
         val contentInfo = shouldWaitForLoadingOfRequestedResource.contentInformationRequest
         val dataRequest = shouldWaitForLoadingOfRequestedResource.dataRequest
 
         CoreLogger.d("ResourceLoader", "Запрос ресурса: contentInfo=${contentInfo != null}, dataRequest=${dataRequest != null} (offset=${dataRequest?.requestedOffset}, len=${dataRequest?.requestedLength})")
 
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val meta = getOrFetchMeta() ?: run {
-                    if (isActive) onStreamReadFailed()
-                    shouldWaitForLoadingOfRequestedResource.finishLoadingWithError(
-                        NSError.errorWithDomain("io.github.audiz.stream", -1, null)
-                    )
+                    if (isActive && !cancelled) {
+                        onStreamReadFailed()
+                        shouldWaitForLoadingOfRequestedResource.finishLoadingWithError(
+                            NSError.errorWithDomain("io.github.audiz.stream", -1, null)
+                        )
+                    }
                     return@launch
                 }
+
+                if (!isActive || cancelled) return@launch
 
                 contentInfo?.let { info ->
                     info.contentType = getUTI(meta.codec)
@@ -93,7 +115,9 @@ class AudioResourceLoaderDelegate(
                     val reqLength = dataRequest.requestedLength
 
                     if (dataRequest.currentOffset >= totalSize) {
-                        shouldWaitForLoadingOfRequestedResource.finishLoading()
+                        if (isActive && !cancelled) {
+                            shouldWaitForLoadingOfRequestedResource.finishLoading()
+                        }
                         return@launch
                     }
 
@@ -106,7 +130,7 @@ class AudioResourceLoaderDelegate(
                     var pos = dataRequest.currentOffset
                     val chunkSize = 256 * 1024L
 
-                    while (pos <= targetEnd && isActive) {
+                    while (pos <= targetEnd && isActive && !cancelled) {
                         val chunkEnd = minOf(pos + chunkSize - 1L, targetEnd)
                         val enc = try {
                             repository.fetchEncryptedRange(meta.directUrl, pos, chunkEnd).also {
@@ -115,9 +139,10 @@ class AudioResourceLoaderDelegate(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            if (isActive) onStreamReadFailed()
+                            if (isActive && !cancelled) onStreamReadFailed()
                             throw e
                         }
+                        if (!isActive || cancelled) return@launch
                         val dec = decryptAesCtrChunk(enc, meta.aesKey, pos)
 
                         dec.usePinned { pinned ->
@@ -128,26 +153,50 @@ class AudioResourceLoaderDelegate(
                         pos = chunkEnd + 1L
                     }
 
-                    if (isActive) {
+                    if (isActive && !cancelled) {
                         shouldWaitForLoadingOfRequestedResource.finishLoading()
                     }
-                } else {
+                } else if (isActive && !cancelled) {
                     shouldWaitForLoadingOfRequestedResource.finishLoading()
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                CoreLogger.e("ResourceLoader", "Ошибка обработки loadingRequest: ${e.message}")
-                shouldWaitForLoadingOfRequestedResource.finishLoadingWithError(
-                    NSError.errorWithDomain("io.github.audiz.stream", -2, null)
-                )
+                if (!cancelled) {
+                    CoreLogger.e("ResourceLoader", "Ошибка обработки loadingRequest: ${e.message}")
+                    runCatching {
+                        shouldWaitForLoadingOfRequestedResource.finishLoadingWithError(
+                            NSError.errorWithDomain("io.github.audiz.stream", -2, null)
+                        )
+                    }
+                }
             } finally {
-                activeJobs.remove(shouldWaitForLoadingOfRequestedResource)
+                jobsLock.lock()
+                try {
+                    activeJobs.remove(shouldWaitForLoadingOfRequestedResource)
+                } finally {
+                    jobsLock.unlock()
+                }
             }
         }
 
-        activeJobs[shouldWaitForLoadingOfRequestedResource] = job
-        return true
+        jobsLock.lock()
+        val shouldStart = try {
+            if (cancelled) {
+                false
+            } else {
+                activeJobs[shouldWaitForLoadingOfRequestedResource] = job
+                true
+            }
+        } finally {
+            jobsLock.unlock()
+        }
+        if (shouldStart) {
+            job.start()
+            return true
+        }
+        job.cancel()
+        return false
     }
 
     @kotlinx.cinterop.ObjCSignatureOverride
@@ -156,13 +205,26 @@ class AudioResourceLoaderDelegate(
         didCancelLoadingRequest: AVAssetResourceLoadingRequest
     ) {
         CoreLogger.d("ResourceLoader", "Отмена запроса AVFoundation: offset=${didCancelLoadingRequest.dataRequest?.requestedOffset}")
-        val job = activeJobs.remove(didCancelLoadingRequest)
+        jobsLock.lock()
+        val job = try {
+            activeJobs.remove(didCancelLoadingRequest)
+        } finally {
+            jobsLock.unlock()
+        }
         job?.cancel()
     }
 
     fun cancelAll() {
-        activeJobs.values.forEach { it.cancel() }
-        activeJobs.clear()
+        cancelled = true
+        val jobsToCancel: List<Job>
+        jobsLock.lock()
+        try {
+            jobsToCancel = activeJobs.values.toList()
+            activeJobs.clear()
+        } finally {
+            jobsLock.unlock()
+        }
+        jobsToCancel.forEach { it.cancel() }
         scope.cancel()
     }
 }
