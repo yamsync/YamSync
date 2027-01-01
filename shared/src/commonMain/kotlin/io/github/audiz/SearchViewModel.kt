@@ -839,6 +839,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun toggleWaveTelemetryOptIn(enabled: Boolean) =
         waveRuntime.toggleWaveTelemetryOptIn(enabled, settingsManager::toggleWaveTelemetryOptIn)
     fun disconnectRemoteWave() = waveRuntime.disconnectRemoteWave(waveManager)
+    fun autoConnectRemoteWave() = waveRuntime.autoConnectRemoteWave(waveManager)
     fun refreshRemoteWavePersonalPack(force: Boolean = true) = waveRuntime.refreshRemotePersonalPack(force = force)
 
     val dailyTasteScenes: List<TasteSceneWave> get() = waveRuntime.homeScenesCoordinator.dailyTasteScenes
@@ -1286,7 +1287,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             },
         )
         if (!settingsManager.isOnboardingCompleted &&
-            (settingsManager.currentAccessToken.isNotBlank() || waveRuntime.remoteConnectionState.isConnected)
+            (settingsManager.currentAccessToken.isNotBlank() ||
+                (waveRuntime.remoteConnectionState.isConnected && !waveRuntime.remoteConnectionState.isAutoProvisioned))
         ) {
             settingsManager.markOnboardingCompleted()
         }

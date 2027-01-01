@@ -167,6 +167,7 @@ data class SettingsActions(
     val onPlayTasteTrackList: (tracks: List<io.github.audiz.models.FullTrackInfo>, startTrack: io.github.audiz.models.FullTrackInfo?) -> Unit = { _, _ -> },
     val onToggleTasteTrackLike: (io.github.audiz.models.FullTrackInfo) -> Unit = {},
     val onActivateRemoteWaveTicket: (String) -> Unit = {},
+    val onAutoConnectRemoteWave: () -> Unit = {},
     val onToggleRemoteWaveEnabled: (Boolean) -> Unit = {},
     val onToggleRemoteWaveAbTestEnabled: (Boolean) -> Unit = {},
     val onToggleWaveTelemetryOptIn: (Boolean) -> Unit = {},

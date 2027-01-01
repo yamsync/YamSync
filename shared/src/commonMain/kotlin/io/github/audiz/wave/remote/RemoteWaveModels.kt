@@ -19,10 +19,12 @@ data class RemoteWaveCredentials(
     val lastFeedbackAtMs: Long = 0L,
     val enabled: Boolean = true,
     val abTestEnabled: Boolean = false,
-    val feedbackOptIn: Boolean = false,
+    val feedbackOptIn: Boolean = true,
     val authInvalidated: Boolean = false,
     val ytExpiresAtSec: Long? = null,
     val ytAutoEnabledApplied: Boolean = false,
+    val isAutoProvisioned: Boolean = false,
+    val autoConnectOptOut: Boolean = false,
 ) {
     val isConnected: Boolean
         get() = apiBaseUrl.isNotBlank() && refreshToken.isNotBlank() && deviceId.isNotBlank()
@@ -51,7 +53,9 @@ data class RemoteWaveConnectionUiState(
     val devicesLimit: Int = 3,
     val personalPackTracks: Int = 0,
     val lastPackSyncAtMs: Long = 0L,
-    val feedbackOptIn: Boolean = false,
+    val feedbackOptIn: Boolean = true,
+    val isAutoProvisioned: Boolean = false,
+    val canAutoConnect: Boolean = false,
     val managedYouTubeActive: Boolean = false,
     val managedYouTubeExpiresAtSec: Long? = null,
     val managedYouTubeExpired: Boolean = false,
@@ -89,6 +93,13 @@ internal data class RemoteApiError(
 @Serializable
 internal data class RemoteActivateRequest(
     @SerialName("one_time_code") val oneTimeCode: String,
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("device_name") val deviceName: String,
+    val platform: String,
+)
+
+@Serializable
+internal data class RemoteAutoRegisterRequest(
     @SerialName("device_id") val deviceId: String,
     @SerialName("device_name") val deviceName: String,
     val platform: String,

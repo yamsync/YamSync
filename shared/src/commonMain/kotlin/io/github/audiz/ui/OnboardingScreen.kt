@@ -345,9 +345,10 @@ private fun OnboardingConnectStep(
 
     val remote = state.remoteWaveState
     val isRemoteConnected = remote.isConnected && !remote.authNeedsReconnect
+    val isManualRemoteConnected = isRemoteConnected && !remote.isAutoProvisioned
 
-    LaunchedEffect(isRemoteConnected) {
-        if (isRemoteConnected) {
+    LaunchedEffect(isManualRemoteConnected) {
+        if (isManualRemoteConnected) {
             codeInput = ""
             showCodeManual = false
             codeLocalError = null
@@ -513,11 +514,15 @@ private fun OnboardingConnectStep(
         }
     }
 
-    // 2. Optional card: Smart Wave (ИИ+) & managed YouTube via Telegram bot
+    // 2. Smart Wave (ИИ+) & optional managed YouTube code via Telegram bot
     OnboardingOptionCard(
         icon = Icons.Filled.Waves,
-        title = "Умная волна «ИИ+» (необязательно)",
-        subtitle = "Персональные рекомендации и тестовый доступ к YouTube. Подключается бесплатно через Telegram-бота @YamSync_bot.",
+        title = if (isRemoteConnected) "Умная волна «ИИ+»" else "Умная волна «ИИ+» (необязательно)",
+        subtitle = if (isRemoteConnected && remote.isAutoProvisioned) {
+            "Персональные рекомендации уже активны. Если у вас есть пригласительный код для YouTube — введите его ниже."
+        } else {
+            "Персональные рекомендации и тестовый доступ к YouTube. Подключается автоматически или через @YamSync_bot."
+        },
         connected = isRemoteConnected,
     ) {
         if (isRemoteConnected) {
@@ -533,7 +538,11 @@ private fun OnboardingConnectStep(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "ИИ+ подключён · устройств: ${remote.devicesUsed}/${remote.devicesLimit}",
+                        text = if (remote.isAutoProvisioned) {
+                            "ИИ+ подключён автоматически"
+                        } else {
+                            "ИИ+ подключён · устройств: ${remote.devicesUsed}/${remote.devicesLimit}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                         color = colors.primary,
@@ -553,7 +562,8 @@ private fun OnboardingConnectStep(
                     )
                 }
             }
-        } else {
+        }
+        if (!isManualRemoteConnected) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -920,6 +930,11 @@ private fun OnboardingReadyStep(
         OnboardingTipRow(
             icon = Icons.Filled.Download,
             text = "Любые треки можно сохранить на устройство для прослушивания офлайн.",
+        )
+        Text(
+            text = "Анонимная статистика подбора включена по умолчанию для улучшения рекомендаций (без названий треков, артистов и личных данных) — её можно отключить в «Настройки → Настройки волны».",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
         )
     }
 

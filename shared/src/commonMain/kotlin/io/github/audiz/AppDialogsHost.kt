@@ -227,6 +227,7 @@ internal fun AppDialogsHost(
             },
             onToggleTasteTrackLike = searchViewModel::toggleLikeTrack,
             onActivateRemoteWaveTicket = { ticket -> searchViewModel.activateRemoteWaveTicket(ticket) },
+            onAutoConnectRemoteWave = searchViewModel::autoConnectRemoteWave,
             onToggleRemoteWaveEnabled = searchViewModel::toggleRemoteWaveEnabled,
             onToggleRemoteWaveAbTestEnabled = searchViewModel::toggleRemoteWaveAbTestEnabled,
             onToggleWaveTelemetryOptIn = searchViewModel::toggleWaveTelemetryOptIn,

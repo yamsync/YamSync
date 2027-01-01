@@ -352,7 +352,7 @@ class SettingsManager(
         private set
 
     var isWaveTelemetryOptIn by mutableStateOf(
-        loadAppConfig(AppConfigKeys.WAVE_TELEMETRY_OPT_IN) == "true"
+        loadAppConfig(AppConfigKeys.WAVE_TELEMETRY_OPT_IN)?.toBooleanStrictOrNull() ?: true
     )
         private set
 

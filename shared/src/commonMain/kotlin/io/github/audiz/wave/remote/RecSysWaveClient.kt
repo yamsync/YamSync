@@ -1,13 +1,17 @@
 package io.github.audiz.wave.remote
 
 import io.github.audiz.AppConfigKeys
+import io.github.audiz.core.BuildInfo
 import io.github.audiz.currentTimeMillis
-import io.github.audiz.generateRandomSessionToken
 import io.github.audiz.loadAppConfig
 import io.github.audiz.saveAppConfig
 import io.github.audiz.sync.RecSysActivationTicket
 import io.github.audiz.synchronized
 import io.github.audiz.util.AppLogger
+import io.github.audiz.wave.microai.Sha256
+import io.github.audiz.wave.microai.generateRandomHex128
+import io.github.audiz.wave.telemetry.WaveTelemetryChallengeResponse
+import io.github.audiz.wave.telemetry.WaveTelemetryUploader
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
@@ -65,14 +69,17 @@ internal class RecSysWaveClient(
     private val loadConfig: (String) -> String? = ::loadAppConfig,
     private val saveConfig: (String, String) -> Unit = ::saveAppConfig,
     private val nowMs: () -> Long = ::currentTimeMillis,
-    private val generateDeviceId: () -> String = ::generateRandomSessionToken,
+    private val generateDeviceId: () -> String = ::generateRandomHex128,
+    private val defaultApiBaseUrlProvider: () -> String = { BuildInfo.TELEMETRY_BASE_URL },
 ) {
     private val credLock = Any()
     private val refreshMutex = Mutex()
+    private val autoRegisterMutex = Mutex()
 
     private var credentials: RemoteWaveCredentials = loadInitialCredentials()
     private var consecutiveFailures: Int = 0
     private var circuitOpenUntilMs: Long = 0L
+    private var lastAutoRegisterAttemptMs: Long = 0L
 
     private val client: HttpClient by lazy { httpClientProvider() }
 
@@ -214,6 +221,9 @@ internal class RecSysWaveClient(
         }
     }
 
+    fun hasDefaultEndpoint(): Boolean =
+        isAllowedEndpointUrl(defaultApiBaseUrlProvider().trim().trimEnd('/'))
+
     fun disconnect(): RemoteWaveCredentials = synchronized(credLock) {
         val preservedDeviceId = credentials.deviceId
         val cleared = RemoteWaveCredentials(
@@ -221,6 +231,8 @@ internal class RecSysWaveClient(
             enabled = true,
             abTestEnabled = credentials.abTestEnabled,
             feedbackOptIn = credentials.feedbackOptIn,
+            isAutoProvisioned = false,
+            autoConnectOptOut = true,
         )
         persistCredentialsLocked(cleared)
         consecutiveFailures = 0
@@ -294,6 +306,8 @@ internal class RecSysWaveClient(
                         authInvalidated = false,
                         ytExpiresAtSec = parsed.ytExpiresAt,
                         ytAutoEnabledApplied = false,
+                        isAutoProvisioned = false,
+                        autoConnectOptOut = false,
                     )
                 )
                 consecutiveFailures = 0
@@ -327,6 +341,190 @@ internal class RecSysWaveClient(
             devicesLimit = errBody?.devicesLimit,
         )
     }
+
+    suspend fun autoRegisterIfNeeded(
+        deviceName: String,
+        platform: String,
+        force: Boolean = false,
+    ): RemoteActivationResult? {
+        val baseUrl = defaultApiBaseUrlProvider().trim().trimEnd('/')
+        if (!isAllowedEndpointUrl(baseUrl)) return null
+
+        val shouldProceed = synchronized(credLock) {
+            val c = credentials
+            if (c.isConnected && !c.authInvalidated) return@synchronized false
+            if (!force && c.authInvalidated && !c.isAutoProvisioned) return@synchronized false
+            if (!force && c.autoConnectOptOut) return@synchronized false
+            if (!force && lastAutoRegisterAttemptMs > 0L && nowMs() - lastAutoRegisterAttemptMs < AUTO_REGISTER_RETRY_COOLDOWN_MS) {
+                return@synchronized false
+            }
+            true
+        }
+        if (!shouldProceed) return null
+
+        return autoRegisterMutex.withLock {
+            val recheck = synchronized(credLock) {
+                val c = credentials
+                if (c.isConnected && !c.authInvalidated) return@synchronized false
+                if (!force && c.authInvalidated && !c.isAutoProvisioned) return@synchronized false
+                if (!force && c.autoConnectOptOut) return@synchronized false
+                if (!force && lastAutoRegisterAttemptMs > 0L && nowMs() - lastAutoRegisterAttemptMs < AUTO_REGISTER_RETRY_COOLDOWN_MS) {
+                    return@synchronized false
+                }
+                lastAutoRegisterAttemptMs = nowMs()
+                true
+            }
+            if (!recheck) return@withLock null
+
+            val deviceId = synchronized(credLock) {
+                credentials.deviceId.ifBlank {
+                    val created = generateDeviceId()
+                    persistCredentialsLocked(credentials.copy(deviceId = created))
+                    created
+                }
+            }
+
+            val challengeResp = try {
+                client.get("$baseUrl${WaveTelemetryUploader.CHALLENGE_PATH}") {
+                    timeout {
+                        requestTimeoutMillis = ACTIVATE_TIMEOUT_MS
+                        connectTimeoutMillis = CONNECT_TIMEOUT_MS
+                        socketTimeoutMillis = ACTIVATE_TIMEOUT_MS
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return@withLock RemoteActivationResult.Failure(
+                    "Не удалось связаться с сервером рекомендаций. Проверьте подключение к сети.",
+                )
+            }
+
+            if (challengeResp.status == HttpStatusCode.ServiceUnavailable) {
+                return@withLock RemoteActivationResult.Failure(
+                    "Автоматическое подключение временно отключено сервером.",
+                )
+            }
+            if (challengeResp.status != HttpStatusCode.OK) {
+                return@withLock RemoteActivationResult.Failure(
+                    "Не удалось подготовить подключение (код ${challengeResp.status.value}).",
+                )
+            }
+            val challenge = try {
+                json.decodeFromString(WaveTelemetryChallengeResponse.serializer(), challengeResp.bodyAsText())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return@withLock RemoteActivationResult.Failure(
+                    "Сервер вернул некорректный ответ при подготовке подключения.",
+                )
+            }
+
+            val effectiveChallengeUrl = extractRedirectBaseUrl(challengeResp, baseUrl)
+            val bodyBytes = json.encodeToString(
+                RemoteAutoRegisterRequest.serializer(),
+                RemoteAutoRegisterRequest(
+                    deviceId = deviceId,
+                    deviceName = deviceName.trim().ifEmpty { "YamSync" }.take(64),
+                    platform = platform.trim().ifEmpty { "unknown" }.take(32),
+                ),
+            ).encodeToByteArray()
+
+            val powSolution = if (challenge.bits > 0) {
+                WaveTelemetryUploader.solveMicroPow(
+                    token = challenge.token,
+                    bodySha256Hex = Sha256.hex(bodyBytes),
+                    bits = challenge.bits,
+                    maxBudgetMs = AUTO_REGISTER_POW_BUDGET_MS,
+                    nowMs = nowMs,
+                ) ?: return@withLock RemoteActivationResult.Failure(
+                    "Не удалось завершить проверку подключения — попробуйте чуть позже.",
+                )
+            } else {
+                null
+            }
+
+            val response = try {
+                client.post("$effectiveChallengeUrl/api/recsys/auto-register") {
+                    timeout {
+                        requestTimeoutMillis = ACTIVATE_TIMEOUT_MS
+                        connectTimeoutMillis = CONNECT_TIMEOUT_MS
+                        socketTimeoutMillis = ACTIVATE_TIMEOUT_MS
+                    }
+                    if (powSolution != null) {
+                        header(WaveTelemetryUploader.HEADER_POW_TOKEN, powSolution.token)
+                        header(WaveTelemetryUploader.HEADER_POW_NONCE, powSolution.nonce.toString())
+                    }
+                    contentType(ContentType.Application.Json)
+                    setBody(bodyBytes)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return@withLock RemoteActivationResult.Failure(
+                    "Не удалось связаться с сервером рекомендаций. Проверьте подключение к сети.",
+                )
+            }
+
+            if (response.status == HttpStatusCode.OK) {
+                val parsed = try {
+                    json.decodeFromString(RemoteActivateResponse.serializer(), response.bodyAsText())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    return@withLock RemoteActivationResult.Failure(
+                        "Сервер вернул некорректный ответ при подключении.",
+                    )
+                }
+                val finalBaseUrl = extractRedirectBaseUrl(response, parsed.apiBaseUrl.ifBlank { effectiveChallengeUrl })
+                synchronized(credLock) {
+                    // Guard against racing with manual ticket activation that completed while we waited.
+                    if (credentials.isConnected && !credentials.authInvalidated && !credentials.isAutoProvisioned) {
+                        return@withLock null
+                    }
+                    persistCredentialsLocked(
+                        credentials.copy(
+                            apiBaseUrl = finalBaseUrl,
+                            accessToken = parsed.accessToken,
+                            refreshToken = parsed.refreshToken,
+                            expiresAtSec = parsed.expiresAt,
+                            deviceId = deviceId,
+                            devicesUsed = parsed.devicesUsed,
+                            devicesLimit = parsed.devicesLimit,
+                            enabled = true,
+                            authInvalidated = false,
+                            ytExpiresAtSec = parsed.ytExpiresAt,
+                            ytAutoEnabledApplied = false,
+                            isAutoProvisioned = true,
+                            autoConnectOptOut = false,
+                        )
+                    )
+                    consecutiveFailures = 0
+                    circuitOpenUntilMs = 0L
+                }
+                return@withLock RemoteActivationResult.Success(
+                    devicesUsed = parsed.devicesUsed,
+                    devicesLimit = parsed.devicesLimit,
+                )
+            }
+
+            val errBody = parseErrorBody(response)
+            val userMsg = when (errBody?.error) {
+                "auto_register_disabled" -> "Автоматическое подключение временно отключено."
+                "auto_register_capacity_reached" -> "Свободные слоты автоподключения заполнены — получите код в @YamSync_bot."
+                "quota_revoked_or_expired" -> "Доступ для этого устройства ограничен."
+                else -> when (response.status) {
+                    HttpStatusCode.TooManyRequests -> "Слишком много попыток подключения. Попробуйте позже."
+                    else -> "Не удалось подключиться автоматически (код ${response.status.value})."
+                }
+            }
+            RemoteActivationResult.Failure(userMessage = userMsg)
+        }
+    }
+
+    private fun isAllowedEndpointUrl(url: String): Boolean =
+        url.startsWith("https://", ignoreCase = true) ||
+            url.startsWith("http://", ignoreCase = true)
 
     suspend fun fetchNext(
         request: RemoteNextRequest,
@@ -796,6 +994,8 @@ internal class RecSysWaveClient(
         private const val FEEDBACK_TIMEOUT_MS: Long = 4_000L
 
         private const val REFRESH_MARGIN_SEC: Long = 5 * 60L
+        private const val AUTO_REGISTER_RETRY_COOLDOWN_MS: Long = 5 * 60_000L
+        private const val AUTO_REGISTER_POW_BUDGET_MS: Long = 1_500L
         private const val CIRCUIT_FAILURE_THRESHOLD: Int = 3
         private const val CIRCUIT_BASE_COOLDOWN_MS: Long = 60_000L
         private const val CIRCUIT_MAX_COOLDOWN_MS: Long = 5 * 60_000L

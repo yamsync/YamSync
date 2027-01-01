@@ -537,6 +537,7 @@ internal fun WaveConnectionSettings(state: SettingsState, actions: SettingsActio
     RemoteWaveServerSettingsCard(
         remote = state.remoteWaveState,
         onActivate = actions.onActivateRemoteWaveTicket,
+        onAutoConnect = actions.onAutoConnectRemoteWave,
         onToggleEnabled = actions.onToggleRemoteWaveEnabled,
         onToggleAbTestEnabled = actions.onToggleRemoteWaveAbTestEnabled,
         onRefreshPack = actions.onRefreshRemoteWavePack,
@@ -653,6 +654,7 @@ internal fun WaveConnectionSettings(state: SettingsState, actions: SettingsActio
 private fun RemoteWaveServerSettingsCard(
     remote: io.github.audiz.wave.remote.RemoteWaveConnectionUiState,
     onActivate: (String) -> Unit,
+    onAutoConnect: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleAbTestEnabled: (Boolean) -> Unit,
     onRefreshPack: () -> Unit,
@@ -668,8 +670,8 @@ private fun RemoteWaveServerSettingsCard(
     var localError by remember { mutableStateOf<String?>(null) }
     val colors = MaterialTheme.colorScheme
 
-    LaunchedEffect(remote.isConnected, remote.statusMessage, remote.errorMessage) {
-        if (remote.isConnected && !remote.isActivating) {
+    LaunchedEffect(remote.isConnected, remote.isAutoProvisioned, remote.statusMessage, remote.errorMessage) {
+        if (remote.isConnected && !remote.isAutoProvisioned && !remote.isActivating) {
             ticketInput = ""
             showManualInput = false
             localError = null
@@ -697,6 +699,10 @@ private fun RemoteWaveServerSettingsCard(
                 val subtitle = when {
                     remote.authNeedsReconnect ->
                         "Сессия истекла или устройство отвязано — вставьте новый одноразовый код из Telegram-бота."
+                    remote.isConnected && remote.isAutoProvisioned -> buildString {
+                        append("Подключено автоматически · ИИ+ активен")
+                        if (remote.personalPackTracks > 0) append(" · кэш: ${remote.personalPackTracks} тр.")
+                    }
                     remote.isConnected -> buildString {
                         append("Подключено · устройств: ${remote.devicesUsed}/${remote.devicesLimit}")
                         if (remote.personalPackTracks > 0) append(" · кэш: ${remote.personalPackTracks} тр.")
@@ -711,7 +717,7 @@ private fun RemoteWaveServerSettingsCard(
                         }
                     }
                     else ->
-                        "Подключение по одноразовому коду из Telegram-бота. При недоступности автоматически работает локальный подбор."
+                        "Подключается автоматически или по коду из Telegram-бота. При недоступности работает локальный подбор."
                 }
                 Text(
                     text = subtitle,
@@ -728,26 +734,103 @@ private fun RemoteWaveServerSettingsCard(
             }
         }
 
-        if (!remote.isConnected || remote.authNeedsReconnect) {
+        val showCodeControls = !remote.isConnected || remote.authNeedsReconnect || remote.isAutoProvisioned
+        if (remote.isConnected && !remote.authNeedsReconnect) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(
-                    onClick = {
-                        focusManager.clearFocus()
-                        keyboardController?.hide()
-                        val clip = clipboardManager.readTrimmedText()
-                        if (clip.isEmpty()) {
-                            localError = "Буфер обмена пуст — сначала скопируйте ссылку или код из Telegram-бота"
-                        } else {
-                            localError = null
-                            onActivate(clip)
-                        }
-                    },
-                    enabled = !remote.isActivating,
+                if (remote.statusMessage?.startsWith("Подключено") == true) {
+                    Button(
+                        onClick = onStartMyWave,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Запустить Мою Волну", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onRefreshPack,
+                    enabled = !remote.isSyncingPack,
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 ) {
+                    Text(
+                        text = if (remote.isSyncingPack) "Обновление кэша..." else "Обновить персональный кэш",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onDisconnect,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Text("Отключить", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "A/B-тест волны (опционально)",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (remote.abTestEnabled) {
+                            "Включён: волна чередует серверную (ИИ+) и локальную (ИИ) модели для сравнения."
+                        } else {
+                            "Выключен по умолчанию: всегда играет ИИ+ (локальная модель включается лишь при сбое связи)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = remote.abTestEnabled,
+                    onCheckedChange = onToggleAbTestEnabled,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                )
+            }
+        }
+
+        if (showCodeControls) {
+            if (remote.isConnected && !remote.authNeedsReconnect && remote.isAutoProvisioned) {
+                Text(
+                    text = "Есть код из @YamSync_bot (для доступа к YouTube и привязки устройств)?",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!remote.isConnected && remote.canAutoConnect) {
+                    Button(
+                        onClick = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            localError = null
+                            onAutoConnect()
+                        },
+                        enabled = !remote.isActivating,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Text(
+                            text = if (remote.isActivating) "Подключение..." else "Подключить автоматически",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                val pasteButtonContent: @Composable RowScope.() -> Unit = {
                     Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
@@ -755,6 +838,32 @@ private fun RemoteWaveServerSettingsCard(
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val onPasteCode: () -> Unit = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    val clip = clipboardManager.readTrimmedText()
+                    if (clip.isEmpty()) {
+                        localError = "Буфер обмена пуст — сначала скопируйте ссылку или код из Telegram-бота"
+                    } else {
+                        localError = null
+                        onActivate(clip)
+                    }
+                }
+                if (remote.isConnected || remote.canAutoConnect) {
+                    FilledTonalButton(
+                        onClick = onPasteCode,
+                        enabled = !remote.isActivating,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        content = pasteButtonContent,
+                    )
+                } else {
+                    Button(
+                        onClick = onPasteCode,
+                        enabled = !remote.isActivating,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        content = pasteButtonContent,
                     )
                 }
                 OutlinedButton(
@@ -843,68 +952,6 @@ private fun RemoteWaveServerSettingsCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-        } else {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (remote.statusMessage?.startsWith("Подключено") == true) {
-                    Button(
-                        onClick = onStartMyWave,
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                    ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Запустить Мою Волну", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                FilledTonalButton(
-                    onClick = onRefreshPack,
-                    enabled = !remote.isSyncingPack,
-                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                ) {
-                    Text(
-                        text = if (remote.isSyncingPack) "Обновление кэша..." else "Обновить персональный кэш",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                OutlinedButton(
-                    onClick = onDisconnect,
-                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                ) {
-                    Text("Отключить", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "A/B-тест волны (опционально)",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = if (remote.abTestEnabled) {
-                            "Включён: волна чередует серверную (ИИ+) и локальную (ИИ) модели для сравнения."
-                        } else {
-                            "Выключен по умолчанию: всегда играет ИИ+ (локальная модель включается лишь при сбое связи)."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = remote.abTestEnabled,
-                    onCheckedChange = onToggleAbTestEnabled,
-                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                )
             }
         }
 
@@ -1025,9 +1072,9 @@ private fun WaveTelemetryOptInCard(
 
                 Text(
                     text = if (optInEnabled) {
-                        "Локальная очередь хранится ограниченно на устройстве и немедленно удаляется при выключении переключателя."
+                        "Включено по умолчанию (можно отключить в любой момент). Локальная очередь хранится ограниченно на устройстве и немедленно удаляется при выключении переключателя."
                     } else {
-                        "Выключено по умолчанию: данные не собираются и не отправляются."
+                        "Отключено: данные не собираются и не отправляются."
                     },
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                     color = colors.onSurfaceVariant,

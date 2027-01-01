@@ -326,6 +326,38 @@ internal class RemoteWaveCoordinator(
         return result
     }
 
+    suspend fun ensureAutoConnected(force: Boolean = false): RemoteActivationResult? {
+        if (force) {
+            uiState = uiState.copy(isActivating = true, errorMessage = null, statusMessage = null)
+        }
+        val result = client.autoRegisterIfNeeded(
+            deviceName = deviceNameProvider(),
+            platform = platformNameProvider(),
+            force = force,
+        )
+        when (result) {
+            is RemoteActivationResult.Success -> {
+                managedYouTubeRevokedByAbuse = false
+                AppLogger.i(TAG, "Сервер рекомендаций подключён автоматически")
+                uiState = buildUiState(
+                    statusMessage = if (force) "Подключено автоматически" else uiState.statusMessage,
+                )
+            }
+            is RemoteActivationResult.Failure -> {
+                AppLogger.d(TAG, "Автоподключение сервера рекомендаций отложено: ${result.userMessage}")
+                if (force) {
+                    uiState = buildUiState(errorMessage = result.userMessage)
+                }
+            }
+            null -> {
+                if (force) {
+                    uiState = buildUiState()
+                }
+            }
+        }
+        return result
+    }
+
     fun resetCircuitBreaker() {
         client.resetCircuitBreaker()
     }
@@ -646,6 +678,8 @@ internal class RemoteWaveCoordinator(
             personalPackTracks = loadedPersonalPack?.trackCount ?: 0,
             lastPackSyncAtMs = creds.lastPersonalPackAtMs,
             feedbackOptIn = creds.feedbackOptIn,
+            isAutoProvisioned = creds.isAutoProvisioned,
+            canAutoConnect = client.hasDefaultEndpoint(),
             managedYouTubeActive = ytActive,
             managedYouTubeExpiresAtSec = creds.ytExpiresAtSec,
             managedYouTubeExpired = ytExpired,

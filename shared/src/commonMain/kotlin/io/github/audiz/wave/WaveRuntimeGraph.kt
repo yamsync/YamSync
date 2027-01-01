@@ -434,6 +434,15 @@ internal class WaveRuntimeGraph(
             telemetryQueueStore.preload()
             telemetryUploader.scheduleStartupFlush()
         }
+        scope.launch(DispatcherIO) {
+            val autoRes = remoteWaveCoordinator.ensureAutoConnected(force = false)
+            if (autoRes is RemoteActivationResult.Success) {
+                awaitLikedStoreLoaded()
+                getUserCollectionStore().awaitInitialSyncIfNeeded()
+                refreshRemotePersonalPack(force = false)
+                waveManager.onRemoteWaveModeChanged("сервер рекомендаций подключён")
+            }
+        }
         scope.launch {
             isWavePlaybackActiveFlow
                 .distinctUntilChanged()
@@ -525,6 +534,18 @@ internal class WaveRuntimeGraph(
     fun disconnectRemoteWave(waveManager: WaveManager) {
         remoteWaveCoordinator.disconnect()
         waveManager.onRemoteWaveModeChanged("сервер рекомендаций отключён")
+    }
+
+    fun autoConnectRemoteWave(waveManager: WaveManager) {
+        scope.launch(DispatcherIO) {
+            val res = remoteWaveCoordinator.ensureAutoConnected(force = true)
+            if (res is RemoteActivationResult.Success) {
+                awaitLikedStoreLoaded()
+                getUserCollectionStore().awaitInitialSyncIfNeeded()
+                refreshRemotePersonalPack(force = true)
+                waveManager.onRemoteWaveModeChanged("сервер рекомендаций подключён")
+            }
+        }
     }
 
     fun refreshRemotePersonalPack(force: Boolean = true) {

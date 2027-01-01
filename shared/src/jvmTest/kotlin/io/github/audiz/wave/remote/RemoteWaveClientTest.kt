@@ -834,4 +834,116 @@ class RemoteWaveClientTest {
         assertTrue(remoteTaste.any { it.artist.equals("Enigma", ignoreCase = true) })
         assertTrue(remoteTaste.any { it.artist.equals("Linkin Park", ignoreCase = true) })
     }
+
+    @Test
+    fun `auto register solves pow connects respects disconnect opt-out and upgrades on ticket`() = runBlocking {
+        val autoRegHits = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+
+        server.createContext("/api/recsys/telemetry/challenge") { ex ->
+            val body = """{"ts_hour":500000,"bits":8,"token":"tok_auto_test"}""".toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/api/recsys/auto-register") { ex ->
+            val reqBytes = ex.requestBody.readBytes()
+            val powTok = ex.requestHeaders.getFirst("X-Telemetry-Pow-Token").orEmpty()
+            val powNonce = ex.requestHeaders.getFirst("X-Telemetry-Pow-Nonce").orEmpty()
+            val digestHex = io.github.audiz.wave.microai.Sha256.hex(reqBytes)
+            val powDigest = io.github.audiz.wave.microai.Sha256.digest("$powTok:$digestHex:$powNonce".encodeToByteArray())
+            val validPow = powTok == "tok_auto_test" &&
+                io.github.audiz.wave.telemetry.WaveTelemetryUploader.countLeadingZeroBits(powDigest) >= 8
+            if (!validPow) {
+                val err = """{"error":"invalid_pow"}""".toByteArray()
+                ex.sendResponseHeaders(401, err.size.toLong())
+                ex.responseBody.use { it.write(err) }
+                return@createContext
+            }
+            autoRegHits.incrementAndGet()
+            val resp = """
+                {
+                  "access_token":"v1.auto_tok.sig",
+                  "refresh_token":"ref_auto_1",
+                  "api_base_url":"$baseUrl",
+                  "expires_at":1900000000,
+                  "devices_used":1,
+                  "devices_limit":1
+                }
+            """.trimIndent().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.createContext("/api/recsys/activate") { ex ->
+            val resp = """
+                {
+                  "access_token":"v1.user_tok.sig",
+                  "refresh_token":"ref_user_1",
+                  "api_base_url":"$baseUrl",
+                  "expires_at":1900000000,
+                  "devices_used":1,
+                  "devices_limit":3,
+                  "yt_expires_at":1900500000
+                }
+            """.trimIndent().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.start()
+
+        try {
+            val store = LinkedHashMap<String, String>()
+            var clockMs = 1_800_000_000_000L
+            val client = RecSysWaveClient(
+                loadConfig = { store[it] },
+                saveConfig = { k, v -> store[k] = v },
+                nowMs = { clockMs },
+                generateDeviceId = { "0123456789abcdef0123456789abcdef" },
+                defaultApiBaseUrlProvider = { baseUrl },
+            )
+
+            // 1. Fresh install auto-registers cleanly without YouTube access
+            val first = client.autoRegisterIfNeeded(deviceName = "Pixel", platform = "Android", force = false)
+            assertIs<RemoteActivationResult.Success>(first)
+            val creds1 = client.snapshotCredentials()
+            assertTrue(creds1.isConnected)
+            assertTrue(creds1.isAutoProvisioned)
+            assertFalse(creds1.autoConnectOptOut)
+            assertNull(creds1.ytExpiresAtSec)
+            assertEquals(1, autoRegHits.get())
+
+            // 2. Subsequent background call is a no-op when already connected
+            assertNull(client.autoRegisterIfNeeded(deviceName = "Pixel", platform = "Android", force = false))
+            assertEquals(1, autoRegHits.get())
+
+            // 3. Explicit disconnect opts out of silent background auto-connect
+            client.disconnect()
+            assertTrue(client.snapshotCredentials().autoConnectOptOut)
+            clockMs += 10 * 60_000L
+            assertNull(client.autoRegisterIfNeeded(deviceName = "Pixel", platform = "Android", force = false))
+            assertEquals(1, autoRegHits.get())
+
+            // 4. Explicit manual auto-connect (force = true) clears opt-out and reconnects
+            val forced = client.autoRegisterIfNeeded(deviceName = "Pixel", platform = "Android", force = true)
+            assertIs<RemoteActivationResult.Success>(forced)
+            assertTrue(client.snapshotCredentials().isAutoProvisioned)
+            assertFalse(client.snapshotCredentials().autoConnectOptOut)
+            assertEquals(2, autoRegHits.get())
+
+            // 5. Activating a ticket upgrades auto-provisioned device to full account with YouTube
+            val ticketPayload = RemoteBase64.encodeUrlNoPad("""{"e":"$baseUrl","c":"code_upgrade"}""".encodeToByteArray())
+            val upgraded = client.activateWithTicket("yamsync://recsys?t=$ticketPayload", "Pixel", "Android")
+            assertIs<RemoteActivationResult.Success>(upgraded)
+            val credsUp = client.snapshotCredentials()
+            assertTrue(credsUp.isConnected)
+            assertFalse(credsUp.isAutoProvisioned)
+            assertEquals(1900500000L, credsUp.ytExpiresAtSec)
+            assertEquals(3, credsUp.devicesLimit)
+        } finally {
+            server.stop(0)
+        }
+    }
 }
