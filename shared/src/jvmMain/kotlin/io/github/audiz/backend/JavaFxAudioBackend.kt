@@ -62,11 +62,12 @@ class JavaFxAudioBackend(
         source: PlaybackSource,
         sessionId: Long,
         seekPosMs: Long,
-        crossfadeMs: Long
+        crossfadeMs: Long,
+        startPaused: Boolean,
     ) {
         currentSessionId = sessionId
-        isPlayingState = true
-        isPausedState = false
+        isPlayingState = !startPaused
+        isPausedState = startPaused
         currentPositionMs = seekPosMs
         pauseOffsetMs = seekPosMs
         pauseStartTimeNano = System.nanoTime()
@@ -82,7 +83,8 @@ class JavaFxAudioBackend(
                 val media = javafx.scene.media.Media(uri)
                 val player = javafx.scene.media.MediaPlayer(media)
                 val outgoing = fxPlayer
-                val canCrossfade = outgoing != null &&
+                val canCrossfade = !startPaused &&
+                        outgoing != null &&
                         outgoing.status == javafx.scene.media.MediaPlayer.Status.PLAYING &&
                         crossfadeMs > 0L
 
@@ -101,6 +103,16 @@ class JavaFxAudioBackend(
                 fxPlayer = player
                 setupAudioSpectrum(player, sessionId)
 
+                fun handleFxError(err: String) {
+                    if (sessionId == currentSessionId && fxPlayer == player) {
+                        AppLogger.e("JavaFxAudioBackend", "Ошибка JavaFX: $err. Вызываем fallback...")
+                        fxPlayer = null
+                        try { player.dispose() } catch (_: Exception) {}
+                        isPlayingState = false
+                        callback.onError(sessionId, err, canFallback = true)
+                    }
+                }
+
                 player.setOnReady {
                     if (sessionId == currentSessionId && fxPlayer == player) {
                         val dur = media.duration
@@ -110,15 +122,20 @@ class JavaFxAudioBackend(
                         if (seekPosMs > 0L) {
                             player.seek(javafx.util.Duration.millis(seekPosMs.toDouble()))
                         }
-                        player.play()
-                        isPlayingState = true
-                        isPausedState = false
-                        pauseStartTimeNano = System.nanoTime()
-                        pauseOffsetMs = seekPosMs
-                        callback.onPlaybackStarted(sessionId)
+                        if (!startPaused && !isPausedState) {
+                            player.play()
+                            isPlayingState = true
+                            isPausedState = false
+                            pauseStartTimeNano = System.nanoTime()
+                            pauseOffsetMs = seekPosMs
+                            callback.onPlaybackStarted(sessionId)
 
-                        if (canCrossfade && fadingFxPlayer != null) {
-                            startFxCrossfade(player, crossfadeMs)
+                            if (canCrossfade && fadingFxPlayer != null) {
+                                startFxCrossfade(player, crossfadeMs)
+                            }
+                        } else {
+                            isPlayingState = false
+                            isPausedState = true
                         }
                     } else {
                         player.stop()
@@ -149,18 +166,21 @@ class JavaFxAudioBackend(
                     }
                 }
 
-                player.setOnError {
-                    if (sessionId == currentSessionId && fxPlayer == player) {
-                        val err = player.error?.message ?: "Unknown JavaFX error"
-                        AppLogger.e("JavaFxAudioBackend", "Ошибка JavaFX: $err. Вызываем fallback...")
-                        fxPlayer = null
-                        player.dispose()
-                        isPlayingState = false
-                        callback.onError(sessionId, err, canFallback = true)
-                    }
+                media.setOnError {
+                    val err = media.error?.let { "${it.type}: ${it.message ?: "Unknown JavaFX media error"}" }
+                        ?: "Unknown JavaFX media error"
+                    handleFxError(err)
                 }
 
-                player.play()
+                player.setOnError {
+                    val err = player.error?.let { "${it.type}: ${it.message ?: "Unknown JavaFX error"}" }
+                        ?: "Unknown JavaFX error"
+                    handleFxError(err)
+                }
+
+                if (!startPaused && !isPausedState) {
+                    player.play()
+                }
             } catch (e: Throwable) {
                 if (sessionId == currentSessionId) {
                     val msg = e.message ?: "JavaFX initialization error"

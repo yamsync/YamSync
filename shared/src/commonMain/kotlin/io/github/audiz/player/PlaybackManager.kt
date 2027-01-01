@@ -124,6 +124,7 @@ class PlaybackManager(
     private var restoringUpNext = false
     private var playTrackJob: Job? = null
     private var errorHandlingJob: Job? = null
+    @Volatile private var playbackErrorSequence: Long = 0L
     @Volatile internal var isSeeking: Boolean = false
         private set
     @Volatile internal var hasTriggeredAutoAdvance: Boolean = false
@@ -343,6 +344,7 @@ class PlaybackManager(
         }
 
         audioPlayer.setOnErrorListener { errorMsg ->
+            playbackErrorSequence++
             errorHandlingJob?.cancel()
             errorHandlingJob = scope.launch {
                 handlePlaybackError(errorMsg)
@@ -1158,9 +1160,13 @@ class PlaybackManager(
                     positionMs = 0L
                     durationMs = resolvedDur
                     if (resolvedDur > 0L) authoritativeDurationMs = resolvedDur
+                    val errorSeqBeforePlay = playbackErrorSequence
                     loudnessController.startPlayerWithNormalization(targetTrackId, effectiveCrossfade) {
                         playerStarted = true
                         audioPlayer.playFromFile(existingFilePath, effectiveCrossfade)
+                    }
+                    if (playbackErrorSequence != errorSeqBeforePlay) {
+                        return@launch
                     }
                     if (durationMs <= 0L) {
                         val playerDur = audioPlayer.getDurationMs()
@@ -1291,6 +1297,7 @@ class PlaybackManager(
                 artistName = cleanArtist
                 applyDownloadedAudioInfo(audioData, effectiveTrackId, selectedQuality)
 
+                val errorSeqBeforePlay = playbackErrorSequence
                 saveAndPlayDownloadedAudio(
                     audioData = audioData,
                     forTrackId = effectiveTrackId,
@@ -1303,6 +1310,9 @@ class PlaybackManager(
                     resolveSavedFile = true,
                     onPlayerStarted = { playerStarted = true },
                 )
+                if (playbackErrorSequence != errorSeqBeforePlay) {
+                    return@launch
+                }
 
                 finalizePlaybackStart(
                     startedTrackId = effectiveTrackId,
@@ -1344,6 +1354,7 @@ class PlaybackManager(
         source: TrackPlaySource = TrackPlaySource.PLAY,
     ) {
         wasInterruptedBySystem = false
+        errorRecovery.resetForLqFallback()
         playTrackJob?.cancel()
         errorHandlingJob?.cancel()
         errorHandlingJob = null
@@ -1376,9 +1387,13 @@ class PlaybackManager(
                     authoritativeDurationMs = knownDuration
                     currentPlayingSizeBytes = getFileSize(existingFilePath).takeIf { it > 0 }
                     bitrate = DownloadedAudioWriter.bitrateFromSize(currentPlayingSizeBytes, durationMs) ?: 192
+                    val errorSeqBeforePlay = playbackErrorSequence
                     loudnessController.startPlayerWithNormalization(targetTrackId, 0L) {
                         playerStarted = true
                         audioPlayer.playFromFile(existingFilePath)
+                    }
+                    if (playbackErrorSequence != errorSeqBeforePlay) {
+                        return@launch
                     }
                     if (coverUri.isNullOrBlank() || !repository.isImageUrlAllowed(coverUri!!)) {
                         coverUri = "local:$existingFilePath"
@@ -1423,6 +1438,7 @@ class PlaybackManager(
                 artistName = cleanArtist
                 applyDownloadedAudioInfo(audioData, targetTrackId, quality = "1")
 
+                val errorSeqBeforePlay = playbackErrorSequence
                 saveAndPlayDownloadedAudio(
                     audioData = audioData,
                     forTrackId = targetTrackId,
@@ -1435,6 +1451,9 @@ class PlaybackManager(
                     resolveSavedFile = true,
                     onPlayerStarted = { playerStarted = true },
                 )
+                if (playbackErrorSequence != errorSeqBeforePlay) {
+                    return@launch
+                }
 
                 finalizePlaybackStart(
                     startedTrackId = targetTrackId,
@@ -1482,10 +1501,12 @@ class PlaybackManager(
             !currentId.startsWith("local:") &&
             currentPlayingFilePath == null &&
             !errorRecovery.isFallbackDownloading &&
+            !errorRecovery.hasAttemptedDirectDownload &&
             !skipRedundantYouTubeDownload
         ) {
             println("PlaybackManager: 🔄 Потоковое воспроизведение не удалось. Переключаемся на прямое скачивание для трека $currentTitle ($currentId)...")
             errorRecovery.isFallbackDownloading = true
+            errorRecovery.hasAttemptedDirectDownload = true
             try {
                 val selectedQuality = getSelectedQuality()
                 val audioData = repository.downloadTrackAudio(currentId, quality = selectedQuality)
@@ -1499,6 +1520,7 @@ class PlaybackManager(
                 val cleanArtist = currentArtist.trim()
                 applyDownloadedAudioInfo(audioData, currentId, selectedQuality)
 
+                val errorSeqBeforePlay = playbackErrorSequence
                 saveAndPlayDownloadedAudio(
                     audioData = audioData,
                     forTrackId = currentId,
@@ -1511,6 +1533,9 @@ class PlaybackManager(
                     resolveSavedFile = false,
                     onPlayerStarted = {},
                 )
+                if (playbackErrorSequence != errorSeqBeforePlay) {
+                    return
+                }
 
                 finalizePlaybackStart(
                     startedTrackId = currentId,
@@ -1895,9 +1920,14 @@ class PlaybackManager(
             artist = cleanArtist,
         )
         println("⚡ [Стриминг] Запуск потока через LocalStreamProxy: $streamUrl")
+        // Не вызываем finalizePlaybackStart, если playFromUrl синхронно вернул ошибку и запустил восстановление.
+        val errorSeqBeforePlay = playbackErrorSequence
         loudnessController.startPlayerWithNormalization(streamTrackId, crossfadeMs) {
             onPlayerStarted()
             audioPlayer.playFromUrl(streamUrl, crossfadeMs)
+        }
+        if (playbackErrorSequence != errorSeqBeforePlay) {
+            return
         }
         finalizePlaybackStart(
             startedTrackId = streamTrackId,

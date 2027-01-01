@@ -2,23 +2,49 @@ package io.github.audiz
 
 import io.github.audiz.backend.*
 import io.github.audiz.dsp.AudioVisualizer
-import io.github.audiz.dsp.EqualizerEngine
 import io.github.audiz.dsp.TrackAudioFeatures
+import io.github.audiz.util.AppLogger
 import io.github.audiz.util.AudioHeaderParser
 import java.io.File
 import java.util.Collections
-import io.github.audiz.util.AppLogger
 
-/**
- * 🎵 Кросс-платформенная JVM-реализация аудиоплеера для Windows, Linux и macOS.
- *
- * Архитектура модульных бэкендов:
- * 1. JavaFxAudioBackend — основной движок для MP3, AAC/M4A, WAV на Win / Linux / Mac.
- * 2. FfmpegAudioPumpBackend — потоковое декодирование любого формата через FFmpeg в JavaSound с радио-кроссфейдом.
- * 3. JLayerAudioBackend — декодирование MP3 и прямое воспроизведение JavaSound без сторонних зависимостей.
- * 4. SystemProcessAudioBackend — воспроизведение через внешние плееры (ffplay / mpv) при отсутствии кодеков.
- */
-actual class AudioPlayer actual constructor() {
+internal data class DesktopBackends(
+    val javaFx: AudioBackend,
+    val ffmpegPump: AudioBackend,
+    val jlayer: AudioBackend,
+    val systemProcess: AudioBackend,
+)
+
+actual class AudioPlayer internal constructor(
+    backendFactory: (AudioBackendCallback) -> DesktopBackends,
+    private val hasFfmpegProvider: () -> Boolean,
+    private val hasSystemPlayerProvider: () -> Boolean,
+    private val isJavaFxAvailableProvider: () -> Boolean,
+) {
+    actual constructor() : this(
+        backendFactory = { cb ->
+            DesktopBackends(
+                javaFx = JavaFxAudioBackend(cb),
+                ffmpegPump = FfmpegAudioPumpBackend(cb),
+                jlayer = JLayerAudioBackend(cb),
+                systemProcess = SystemProcessAudioBackend(cb),
+            )
+        },
+        hasFfmpegProvider = FfmpegUtils::hasFfmpeg,
+        hasSystemPlayerProvider = { FfmpegUtils.findSystemPlayer() != null },
+        isJavaFxAvailableProvider = JavaFxAudioBackend.JavaFxInitializer::isAvailable,
+    )
+
+    private data class FallbackSessionState(
+        val sessionId: Long,
+        val source: PlaybackSource,
+        val seekPosMs: Long,
+        val startPaused: Boolean,
+        val remaining: ArrayDeque<DesktopBackendKind>,
+    )
+
+    private val sessionLock = Any()
+    private var fallbackSession: FallbackSessionState? = null
 
     private val callback: AudioBackendCallback = object : AudioBackendCallback {
         override fun onPlaybackStarted(sessionId: Long) {
@@ -41,24 +67,35 @@ actual class AudioPlayer actual constructor() {
         }
 
         override fun onError(sessionId: Long, error: String, canFallback: Boolean) {
-            if (sessionId == currentSessionId) {
-                if (canFallback) {
-                    val url = currentStreamUrl
-                    val file = currentFile
-                    if (url != null) {
-                        AppLogger.e("AudioPlayer", "Ошибка в ${activeBackend?.name}, переключаемся на FFmpeg URL fallback...")
-                        activeBackend = ffmpegPumpBackend
-                        ffmpegPumpBackend.setDurationMs(durationMs)
-                        ffmpegPumpBackend.play(PlaybackSource.Url(url), sessionId)
-                        return
-                    } else if (file != null) {
-                        AppLogger.e("AudioPlayer", "Ошибка в ${activeBackend?.name}, переключаемся на File fallback...")
-                        isFallbackMode = true
-                        playWithFallback(file, sessionId)
-                        return
-                    }
+            val stateToFallback: Pair<String, FallbackSessionState>? = synchronized(sessionLock) {
+                if (sessionId != currentSessionId) return
+                val failedName = activeBackend?.name ?: "AudioBackend"
+                val state = if (canFallback) {
+                    fallbackSession?.takeIf { it.sessionId == sessionId }
+                } else {
+                    null
                 }
-                isPlayingState = false
+                if (state != null && state.remaining.isNotEmpty()) {
+                    failedName to state
+                } else {
+                    fallbackSession = null
+                    activeBackend = null
+                    isPlayingState = false
+                    null
+                }
+            }
+
+            if (stateToFallback != null) {
+                val (failedName, state) = stateToFallback
+                launchNextBackend(
+                    sessionId = sessionId,
+                    source = state.source,
+                    seekPosMs = state.seekPosMs,
+                    crossfadeMs = 0L,
+                    startPaused = state.startPaused,
+                    previousFailure = "$failedName: $error",
+                )
+            } else {
                 onErrorListener?.invoke(error)
             }
         }
@@ -73,10 +110,11 @@ actual class AudioPlayer actual constructor() {
         }
     }
 
-    private val javaFxBackend: JavaFxAudioBackend = JavaFxAudioBackend(callback)
-    private val ffmpegPumpBackend: FfmpegAudioPumpBackend = FfmpegAudioPumpBackend(callback)
-    private val jlayerBackend: JLayerAudioBackend = JLayerAudioBackend(callback)
-    private val systemProcessBackend: SystemProcessAudioBackend = SystemProcessAudioBackend(callback)
+    private val backends: DesktopBackends = backendFactory(callback)
+    private val javaFxBackend: AudioBackend = backends.javaFx
+    private val ffmpegPumpBackend: AudioBackend = backends.ffmpegPump
+    private val jlayerBackend: AudioBackend = backends.jlayer
+    private val systemProcessBackend: AudioBackend = backends.systemProcess
 
     @Volatile private var activeBackend: AudioBackend? = null
 
@@ -86,13 +124,11 @@ actual class AudioPlayer actual constructor() {
     @Volatile private var isPlayingState: Boolean = false
     @Volatile private var isPausedState: Boolean = false
     @Volatile private var isSeekingFlag: Boolean = false
-    @Volatile private var isFallbackMode: Boolean = false
 
     @Volatile private var currentVolume: Float = 1f
     @Volatile private var currentTrackGain: Float = 1f
     private var currentFile: File? = null
     @Volatile private var currentStreamUrl: String? = null
-    @Volatile private var cachedWavFile: File? = null
     private val tempPlaybackFiles = Collections.synchronizedList(mutableListOf<File>())
 
     @Volatile private var onCompletionListener: (() -> Unit)? = null
@@ -100,6 +136,115 @@ actual class AudioPlayer actual constructor() {
     @Volatile private var onNearEndListener: (() -> Unit)? = null
     @Volatile private var onErrorListener: ((String) -> Unit)? = null
     @Volatile private var onPlaybackStartedListener: (() -> Unit)? = null
+
+    private fun backendFor(kind: DesktopBackendKind): AudioBackend = when (kind) {
+        DesktopBackendKind.FFMPEG -> ffmpegPumpBackend
+        DesktopBackendKind.JAVAFX -> javaFxBackend
+        DesktopBackendKind.JLAYER -> jlayerBackend
+        DesktopBackendKind.SYSTEM_PROCESS -> systemProcessBackend
+    }
+
+    private fun isBackendAvailable(kind: DesktopBackendKind): Boolean = when (kind) {
+        DesktopBackendKind.FFMPEG -> hasFfmpegProvider()
+        DesktopBackendKind.JAVAFX -> isJavaFxAvailableProvider()
+        DesktopBackendKind.JLAYER -> jlayerBackend.isAvailable()
+        DesktopBackendKind.SYSTEM_PROCESS -> hasSystemPlayerProvider()
+    }
+
+    private fun missingCodecMessage(source: PlaybackSource): String = when (source) {
+        is PlaybackSource.Url ->
+            "Не удалось воспроизвести аудиопоток: отсутствуют необходимые кодеки (установите ffmpeg)"
+        is PlaybackSource.LocalFile ->
+            "Не удалось воспроизвести файл: отсутствуют необходимые кодеки"
+    }
+
+    private fun startSession(
+        sessionId: Long,
+        source: PlaybackSource,
+        candidates: List<DesktopBackendKind>,
+        seekPosMs: Long,
+        crossfadeMs: Long,
+        startPaused: Boolean,
+    ) {
+        synchronized(sessionLock) {
+            if (sessionId != currentSessionId) return
+            fallbackSession = FallbackSessionState(
+                sessionId = sessionId,
+                source = source,
+                seekPosMs = seekPosMs,
+                startPaused = startPaused,
+                remaining = ArrayDeque(candidates),
+            )
+        }
+        launchNextBackend(
+            sessionId = sessionId,
+            source = source,
+            seekPosMs = seekPosMs,
+            crossfadeMs = crossfadeMs,
+            startPaused = startPaused,
+            previousFailure = null,
+        )
+    }
+
+    private fun launchNextBackend(
+        sessionId: Long,
+        source: PlaybackSource,
+        seekPosMs: Long,
+        crossfadeMs: Long,
+        startPaused: Boolean,
+        previousFailure: String?,
+    ) {
+        while (true) {
+            val nextKind = synchronized(sessionLock) {
+                if (sessionId != currentSessionId) return
+                val state = fallbackSession?.takeIf { it.sessionId == sessionId } ?: return
+                state.remaining.removeFirstOrNull()
+            } ?: break
+
+            if (!isBackendAvailable(nextKind)) continue
+
+            val nextBackend = backendFor(nextKind)
+            val stillCurrent = synchronized(sessionLock) {
+                if (sessionId != currentSessionId) {
+                    false
+                } else {
+                    activeBackend = nextBackend
+                    true
+                }
+            }
+            if (!stillCurrent) return
+
+            if (previousFailure != null) {
+                AppLogger.e("AudioPlayer", "Ошибка в $previousFailure, переключаемся на ${nextBackend.name}...")
+            } else {
+                AppLogger.d("AudioPlayer", "Воспроизведение через ${nextBackend.name} (crossfade=${crossfadeMs}ms)")
+            }
+            nextBackend.setExpectedDurationMs(durationMs)
+            nextBackend.setVolume(currentVolume)
+            nextBackend.setTrackGain(currentTrackGain)
+            nextBackend.play(source, sessionId, seekPosMs, crossfadeMs, startPaused = startPaused)
+            if (startPaused && nextKind != DesktopBackendKind.FFMPEG && nextKind != DesktopBackendKind.JAVAFX) {
+                pause()
+            }
+            return
+        }
+
+        val shouldNotifyError = synchronized(sessionLock) {
+            if (sessionId != currentSessionId) {
+                false
+            } else {
+                fallbackSession = null
+                activeBackend = null
+                isPlayingState = false
+                true
+            }
+        }
+        if (shouldNotifyError) {
+            val errorMessage = previousFailure ?: missingCodecMessage(source)
+            AppLogger.e("AudioPlayer", "Не удалось воспроизвести источник: $errorMessage")
+            onErrorListener?.invoke(errorMessage)
+        }
+    }
 
     private fun createSecureTempFile(prefix: String, suffix: String): File {
         return try {
@@ -126,7 +271,6 @@ actual class AudioPlayer actual constructor() {
         } else {
             durationMs = 0L
             currentPositionMs = 0L
-            cachedWavFile = null
         }
     }
 
@@ -150,6 +294,7 @@ actual class AudioPlayer actual constructor() {
         } catch (e: Exception) {
             AppLogger.e("AudioPlayer", "Ошибка сохранения потока во временный файл: ${e.message}", e)
             isPlayingState = false
+            onErrorListener?.invoke("Ошибка подготовки временного аудиофайла: ${e.message}")
         }
     }
 
@@ -169,6 +314,7 @@ actual class AudioPlayer actual constructor() {
         if (!file.exists()) {
             AppLogger.w("AudioPlayer", "Файл не найден: $filePath (разрешенный: $resolvedPath)")
             isPlayingState = false
+            onErrorListener?.invoke("Локальный файл не найден: $resolvedPath")
             return
         }
         playFileInternal(file, crossfadeMs)
@@ -186,24 +332,14 @@ actual class AudioPlayer actual constructor() {
         currentPositionMs = 0L
         durationMs = 0L
 
-        if (FfmpegUtils.hasFfmpeg() || url.contains(".flac", ignoreCase = true) || EqualizerEngine.isEnabled) {
-            activeBackend = ffmpegPumpBackend
-            ffmpegPumpBackend.setDurationMs(durationMs)
-            ffmpegPumpBackend.setVolume(currentVolume)
-            ffmpegPumpBackend.play(PlaybackSource.Url(url), sessionId, crossfadeMs = crossfadeMs)
-            return
-        }
-
-        if (!isFallbackMode && javaFxBackend.isAvailable()) {
-            activeBackend = javaFxBackend
-            javaFxBackend.setVolume(currentVolume)
-            javaFxBackend.play(PlaybackSource.Url(url), sessionId, crossfadeMs = crossfadeMs)
-        } else {
-            activeBackend = ffmpegPumpBackend
-            ffmpegPumpBackend.setDurationMs(durationMs)
-            ffmpegPumpBackend.setVolume(currentVolume)
-            ffmpegPumpBackend.play(PlaybackSource.Url(url), sessionId, crossfadeMs = crossfadeMs)
-        }
+        startSession(
+            sessionId = sessionId,
+            source = PlaybackSource.Url(url),
+            candidates = DesktopBackendPlanner.candidateOrderForUrl(url),
+            seekPosMs = 0L,
+            crossfadeMs = crossfadeMs,
+            startPaused = false,
+        )
     }
 
     private fun playFileInternal(file: File, crossfadeMs: Long = 0L) {
@@ -220,72 +356,15 @@ actual class AudioPlayer actual constructor() {
             registerTempFile(playFile)
         }
 
-        if (FfmpegUtils.hasFfmpeg() || FfmpegUtils.isFlacFile(playFile) || EqualizerEngine.isEnabled) {
-            isFallbackMode = true
-            playWithFallback(playFile, sessionId, crossfadeMs = crossfadeMs)
-        } else if (!isFallbackMode && javaFxBackend.isAvailable()) {
-            activeBackend = javaFxBackend
-            javaFxBackend.setVolume(currentVolume)
-            javaFxBackend.play(PlaybackSource.LocalFile(playFile), sessionId, crossfadeMs = crossfadeMs)
-        } else {
-            isFallbackMode = true
-            playWithFallback(playFile, sessionId, crossfadeMs = crossfadeMs)
-        }
-    }
-
-    private fun playWithFallback(
-        file: File,
-        sessionId: Long,
-        seekPosMs: Long = 0L,
-        crossfadeMs: Long = 0L,
-        startPaused: Boolean = false,
-    ) {
-        if (sessionId != currentSessionId) return
-
-        if (durationMs <= 0L) {
-            durationMs = AudioHeaderParser.extractAudioDuration(file)
-        }
-
-        if (FfmpegUtils.hasFfmpeg()) {
-            AppLogger.d("AudioPlayer", "Воспроизведение через FFmpeg: ${file.name} (crossfade=${crossfadeMs}ms)")
-            activeBackend = ffmpegPumpBackend
-            ffmpegPumpBackend.setDurationMs(durationMs)
-            ffmpegPumpBackend.setVolume(currentVolume)
-            ffmpegPumpBackend.play(PlaybackSource.LocalFile(file), sessionId, seekPosMs, crossfadeMs, startPaused = startPaused)
-            return
-        }
-
-        if (FfmpegUtils.isMp3File(file)) {
-            AppLogger.d("AudioPlayer", "Воспроизведение MP3 через JLayer: ${file.name}")
-            activeBackend = jlayerBackend
-            jlayerBackend.setVolume(currentVolume)
-            jlayerBackend.play(PlaybackSource.LocalFile(file), sessionId, seekPosMs, crossfadeMs)
-            return
-        }
-
-        if (FfmpegUtils.isFlacFile(file)) {
-            AppLogger.d("AudioPlayer", "Воспроизведение FLAC через JavaSound: ${file.name}")
-            activeBackend = jlayerBackend
-            jlayerBackend.setVolume(currentVolume)
-            jlayerBackend.play(PlaybackSource.LocalFile(file), sessionId, seekPosMs, crossfadeMs)
-            return
-        }
-
-        val systemPlayer = FfmpegUtils.findSystemPlayer()
-        if (systemPlayer != null) {
-            AppLogger.d("AudioPlayer", "Воспроизведение через $systemPlayer: ${file.name}")
-            activeBackend = systemProcessBackend
-            systemProcessBackend.setDurationMs(durationMs)
-            systemProcessBackend.setVolume(currentVolume)
-            systemProcessBackend.play(PlaybackSource.LocalFile(file), sessionId, seekPosMs, crossfadeMs)
-            return
-        }
-
-        AppLogger.e("AudioPlayer", "Не удалось воспроизвести ${file.name}. Установите ffmpeg, ffplay или mpv.")
-        if (sessionId == currentSessionId) {
-            isPlayingState = false
-            onErrorListener?.invoke("Не удалось воспроизвести файл: отсутствуют необходимые кодеки")
-        }
+        val format = DesktopBackendPlanner.detectLocalFileFormat(playFile)
+        startSession(
+            sessionId = sessionId,
+            source = PlaybackSource.LocalFile(playFile),
+            candidates = DesktopBackendPlanner.candidateOrderForFile(format),
+            seekPosMs = 0L,
+            crossfadeMs = crossfadeMs,
+            startPaused = false,
+        )
     }
 
     actual fun pause() {
@@ -306,13 +385,15 @@ actual class AudioPlayer actual constructor() {
     }
 
     actual fun stop() {
-        currentSessionId++
+        synchronized(sessionLock) {
+            currentSessionId++
+            fallbackSession = null
+        }
         AudioVisualizer.reset()
 
         val filesToDelete = if (isSeekingFlag) {
             emptyList()
         } else {
-            cachedWavFile = null
             synchronized(tempPlaybackFiles) {
                 val list = tempPlaybackFiles.toList()
                 tempPlaybackFiles.clear()
@@ -367,7 +448,7 @@ actual class AudioPlayer actual constructor() {
         AudioVisualizer.clearDelayQueue()
 
         val backend = activeBackend
-        if (backend == javaFxBackend && javaFxBackend.isPlaying()) {
+        if (backend == javaFxBackend) {
             javaFxBackend.seekTo(targetMs)
             return
         }
@@ -383,10 +464,14 @@ actual class AudioPlayer actual constructor() {
                 isPlayingState = !wasPaused
                 isPausedState = wasPaused
                 currentPositionMs = targetMs
-                activeBackend = ffmpegPumpBackend
-                ffmpegPumpBackend.setDurationMs(durationMs)
-                ffmpegPumpBackend.setVolume(currentVolume)
-                ffmpegPumpBackend.play(PlaybackSource.Url(url), sessionId, targetMs, startPaused = wasPaused)
+                startSession(
+                    sessionId = sessionId,
+                    source = PlaybackSource.Url(url),
+                    candidates = DesktopBackendPlanner.candidateOrderForUrl(url),
+                    seekPosMs = targetMs,
+                    crossfadeMs = 0L,
+                    startPaused = wasPaused,
+                )
             } finally {
                 isSeekingFlag = false
             }
@@ -406,11 +491,18 @@ actual class AudioPlayer actual constructor() {
                 currentPositionMs = targetMs
 
                 val playFile = FfmpegUtils.preparePlayableFile(file, ::createSecureTempFile)
-                playWithFallback(playFile, sessionId, targetMs, startPaused = wasPaused)
-
-                if (wasPaused && activeBackend != ffmpegPumpBackend) {
-                    pause()
+                if (playFile != file) {
+                    registerTempFile(playFile)
                 }
+                val format = DesktopBackendPlanner.detectLocalFileFormat(playFile)
+                startSession(
+                    sessionId = sessionId,
+                    source = PlaybackSource.LocalFile(playFile),
+                    candidates = DesktopBackendPlanner.candidateOrderForFile(format),
+                    seekPosMs = targetMs,
+                    crossfadeMs = 0L,
+                    startPaused = wasPaused,
+                )
             } finally {
                 isSeekingFlag = false
             }

@@ -24,8 +24,11 @@ interface AudioBackend {
         source: PlaybackSource,
         sessionId: Long,
         seekPosMs: Long = 0L,
-        crossfadeMs: Long = 0L
+        crossfadeMs: Long = 0L,
+        startPaused: Boolean = false,
     )
+
+    fun setExpectedDurationMs(durationMs: Long) {}
 
     fun pause()
 

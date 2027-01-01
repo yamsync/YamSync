@@ -49,7 +49,8 @@ class JLayerAudioBackend(
         source: PlaybackSource,
         sessionId: Long,
         seekPosMs: Long,
-        crossfadeMs: Long
+        crossfadeMs: Long,
+        startPaused: Boolean,
     ) {
         val file = when (source) {
             is PlaybackSource.LocalFile -> source.file
@@ -142,7 +143,10 @@ class JLayerAudioBackend(
                 if (header == null && sessionId == currentSessionId) {
                     callback.onCompletion(sessionId)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (sessionId == currentSessionId && Thread.currentThread() == currentThread && !Thread.currentThread().isInterrupted) {
+                    callback.onError(sessionId, e.message ?: "MP3 decode error", canFallback = true)
+                }
             } finally {
                 if (sessionId == currentSessionId && Thread.currentThread() == currentThread) {
                     isPlayingState = false
@@ -221,6 +225,9 @@ class JLayerAudioBackend(
                 if (sessionId != currentSessionId || !opened) {
                     try { line.close() } catch (_: Exception) {}
                     try { inStream.close() } catch (_: Exception) {}
+                    if (!opened && sessionId == currentSessionId && Thread.currentThread() == currentThread && !Thread.currentThread().isInterrupted) {
+                        callback.onError(sessionId, "Не удалось открыть аудиоустройство JavaSound", canFallback = true)
+                    }
                     return@Thread
                 }
 

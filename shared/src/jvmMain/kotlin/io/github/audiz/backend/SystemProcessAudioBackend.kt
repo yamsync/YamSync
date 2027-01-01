@@ -26,7 +26,8 @@ class SystemProcessAudioBackend(
         source: PlaybackSource,
         sessionId: Long,
         seekPosMs: Long,
-        crossfadeMs: Long
+        crossfadeMs: Long,
+        startPaused: Boolean,
     ) {
         val playerCmd = FfmpegUtils.findSystemPlayer()
         if (playerCmd == null) {
@@ -135,6 +136,10 @@ class SystemProcessAudioBackend(
     }
 
     override fun getDurationMs(): Long = durationMs
+
+    override fun setExpectedDurationMs(durationMs: Long) {
+        setDurationMs(durationMs)
+    }
 
     fun setDurationMs(dur: Long) {
         durationMs = dur

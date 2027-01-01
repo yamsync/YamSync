@@ -92,14 +92,7 @@ class FfmpegAudioPumpBackend(
         source: PlaybackSource,
         sessionId: Long,
         seekPosMs: Long,
-        crossfadeMs: Long
-    ) = play(source, sessionId, seekPosMs, crossfadeMs, startPaused = false)
-
-    fun play(
-        source: PlaybackSource,
-        sessionId: Long,
-        seekPosMs: Long = 0L,
-        crossfadeMs: Long = 0L,
+        crossfadeMs: Long,
         startPaused: Boolean,
     ) {
         currentSessionId = sessionId
@@ -539,6 +532,10 @@ class FfmpegAudioPumpBackend(
     }
 
     override fun getDurationMs(): Long = durationMs
+
+    override fun setExpectedDurationMs(durationMs: Long) {
+        setDurationMs(durationMs)
+    }
 
     fun setDurationMs(dur: Long) {
         durationMs = dur

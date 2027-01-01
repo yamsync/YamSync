@@ -40,6 +40,7 @@ internal class PlaybackErrorRecovery {
     private var lastStreamInitFailure: StreamInitFailure? = null
 
     var isFallbackDownloading: Boolean = false
+    var hasAttemptedDirectDownload: Boolean = false
     var hasAttemptedLqFallback: Boolean = false
     var consecutiveUnavailableSkips: Int = 0
 
@@ -88,7 +89,14 @@ internal class PlaybackErrorRecovery {
     fun resetForNewTrack(isManualSelection: Boolean) {
         if (isManualSelection) consecutiveUnavailableSkips = 0
         isFallbackDownloading = false
+        hasAttemptedDirectDownload = false
         hasAttemptedLqFallback = false
+        lastStreamInitFailure = null
+    }
+
+    fun resetForLqFallback() {
+        isFallbackDownloading = false
+        hasAttemptedDirectDownload = false
         lastStreamInitFailure = null
     }
 
