@@ -654,6 +654,9 @@ internal class YandexRotorWaveController(
         clearSessionState(clearIds = false)
         host.clearTrackSessionState()
         val parsedTracks = preParsedTracks ?: response.sequence.mapNotNull { it.track }.distinctBy { it.id }
+        if (parsedTracks.size >= 2) {
+            host.onStationArtistsLoaded(parsedTracks.mapNotNull { it.artists.firstOrNull()?.name })
+        }
         host.installInitialTracks(parsedTracks, restoredTrack)
         host.onQueueUpdated()
         response.batchId?.let { bId ->

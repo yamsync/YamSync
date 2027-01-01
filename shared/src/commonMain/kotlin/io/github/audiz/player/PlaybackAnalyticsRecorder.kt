@@ -32,7 +32,12 @@ internal class PlaybackAnalyticsRecorder(
     private val getPlayerDurationMs: () -> Long,
     private val getLatestHistoryCoverUri: () -> String?,
     private val setLatestHistoryCoverUri: (String) -> Unit,
+    private val onCoListenTransition: ((prevArtist: String, prevGenre: String?, targetArtist: String, targetGenre: String?, liked: Boolean) -> Unit)? = null,
+    private val onCoListenSkip: ((prevArtist: String, skippedArtist: String) -> Unit)? = null,
 ) {
+    private var lastPositiveArtist: String? = null
+    private var lastPositiveGenre: String? = null
+    private var lastPositiveAtMs: Long = 0L
     fun onPlaybackConfirmed(trackId: String) {
         val info = findTrackInfo(trackId)
         val playerTitle = getPlayerTrackTitle()
@@ -151,15 +156,54 @@ internal class PlaybackAnalyticsRecorder(
                 !waveManager.isOurWaveActive ||
                 isPlayingUpNextTrack()
             if (isNonOurWavePlay) {
+                val isYandexWave = waveManager.isWaveMode && !waveManager.isOurWaveActive && !isPlayingUpNextTrack()
+                val isOfflineWave = waveManager.isWaveMode && (
+                    isLocalTrackId(details.trackId) ||
+                        OurWaveSeeds.modeForSeeds(waveManager.currentWaveSeeds) == OurWaveMode.OFFLINE
+                    )
                 val ratioOk = details.durationMs > 0L && details.listenedMs >= (details.durationMs * 65L) / 100L
+                val key = ArtistNameNormalizer.normalizeArtistMatchKey(dailyArtist)
+                val now = currentTimeMillis()
+                val currentGenre = outcomeInfo?.albums?.firstOrNull()?.genre?.trim()?.takeIf { it.isNotEmpty() }
+
                 if (details.isValidCompletion || ratioOk) {
-                    val key = ArtistNameNormalizer.normalizeArtistMatchKey(dailyArtist)
-                    val baseWeight = if (details.isValidCompletion) 0.5f else 0.25f
-                    val fgMult = if (details.isForeground) 1.0f else 0.7f
+                    val baseWeight = when {
+                        isYandexWave && details.isValidCompletion -> 0.75f
+                        isYandexWave -> 0.40f
+                        details.isValidCompletion -> 0.65f
+                        else -> 0.35f
+                    }
+                    val fgMult = if (details.isForeground) 1.0f else 0.75f
                     tasteModelStore.recordAppWidePositiveListen(
                         artistKey = key,
                         weight = baseWeight * fgMult,
                     )
+                    if (isOfflineWave) {
+                        lastPositiveArtist = null
+                        lastPositiveGenre = null
+                        lastPositiveAtMs = 0L
+                    } else {
+                        val prevArt = lastPositiveArtist
+                        val prevGen = lastPositiveGenre
+                        val withinWindow = prevArt != null && (now - lastPositiveAtMs) in 0L..CO_LISTEN_WINDOW_MS
+                        if (withinWindow && prevArt != null && !prevArt.equals(dailyArtist, ignoreCase = true)) {
+                            val liked = outcomeInfo?.let { getLikedTracksStore().isLiked(it) } == true
+                            onCoListenTransition?.invoke(prevArt, prevGen, dailyArtist, currentGenre, liked)
+                        }
+                        lastPositiveArtist = dailyArtist
+                        lastPositiveGenre = currentGenre
+                        lastPositiveAtMs = now
+                    }
+                } else if (isYandexWave && details.endReason == PlaybackEndReason.USER_SKIP) {
+                    val quickSkip = (details.durationMs > 0L && details.listenedMs < (details.durationMs * 25L) / 100L && details.listenedMs < 30_000L) ||
+                        (details.durationMs <= 0L && details.listenedMs in 1L..25_000L)
+                    if (quickSkip) {
+                        tasteModelStore.recordAppWideNegativeSkip(artistKey = key, weight = 0.35f)
+                        val prevArt = lastPositiveArtist
+                        if (prevArt != null && (now - lastPositiveAtMs) in 0L..CO_LISTEN_WINDOW_MS) {
+                            onCoListenSkip?.invoke(prevArt, dailyArtist)
+                        }
+                    }
                 }
             }
         }
@@ -167,5 +211,9 @@ internal class PlaybackAnalyticsRecorder(
             onlyMeaningfulListens = true,
             isCoverAllowed = isCoverAllowed,
         )?.let(setLatestHistoryCoverUri)
+    }
+
+    private companion object {
+        const val CO_LISTEN_WINDOW_MS = 20L * 60_000L
     }
 }

@@ -71,6 +71,10 @@ internal class TasteModelStore(
         loadedSignal.await()
     }
 
+    suspend fun reloadFromDisk() {
+        loadIfNeeded()
+    }
+
     fun snapshotAggregated(): AggregatedTasteModel = synchronized(lock) { aggregatedCache }
 
     fun localDeviceId(): String = synchronized(lock) { ensureDeviceIdLocked() }
@@ -200,6 +204,22 @@ internal class TasteModelStore(
                 addAlpha = weight * 0.6f,
                 hourBucketIndex = timeCtx.hourHistIndex,
                 hourWeight = weight,
+            )
+            commitLocalReplicaUpdateLocked(updated)
+        }
+        pendingSaves.trySend(Unit)
+    }
+
+    fun recordAppWideNegativeSkip(artistKey: String, weight: Float = 0.35f) {
+        if (artistKey.isBlank() || weight <= 0f) return
+        startWriterIfNeeded()
+        synchronized(lock) {
+            val localRep = currentMutableLocalReplicaLocked()
+            val updated = MicroAiCrdt.updateArtistDelta(
+                localReplica = localRep,
+                artistKey = artistKey,
+                addNegW = weight,
+                addBeta = weight * 0.85f,
             )
             commitLocalReplicaUpdateLocked(updated)
         }

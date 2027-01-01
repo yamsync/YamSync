@@ -343,7 +343,7 @@ class ArtistSimilarityStoreTest {
         )
         try {
             store.loadFromDisk()
-            // Защищённый артист ядра со слабой одиночной связью (0.14) — без защиты ядра вылетел бы первым.
+            // Защищённый артист ядра со слабой одиночной связью (0.10) — без защиты ядра вылетел бы первым.
             store.recordStationBatch(listOf("Protected Core Artist", "Hub Anchor"))
 
             // Доводим размер графа ровно до PRUNE_TRIGGER_ARTISTS (3360 узлов), чтобы следующий новичок вызвал реальную чистку.
@@ -365,7 +365,7 @@ class ArtistSimilarityStoreTest {
             assertEquals(finalCount, store.canonicalPoolSizeForTest())
             val graph = store.snapshotGraph()
             assertTrue(
-                graph.similarity("Protected Core Artist", "Hub Anchor") >= 0.13f,
+                graph.similarity("Protected Core Artist", "Hub Anchor") >= 0.09f,
                 "Core taste artist must survive pruning against radio periphery"
             )
             assertTrue(

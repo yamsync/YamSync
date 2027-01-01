@@ -624,7 +624,13 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             refreshPlusSubscription()
         },
         onStoragePathUpdated = { _ ->
-            launchSafe { userCollectionStore.loadFromDisk(force = true) }
+            launchSafe {
+                userCollectionStore.loadFromDisk(force = true)
+                playlistManager.likedTracksStore.loadFromDisk(force = true)
+                playlistManager.hiddenRecommendationsStore.loadFromDisk(force = true)
+                trackPlayStatsStore.loadFromDisk(force = true)
+                waveRuntime.reloadOnStoragePathChanged()
+            }
             playlistManager.loadPersonalPlaylists()
             playlistManager.loadEditorialShowcase()
             playlistManager.loadUserPlaylists()
@@ -935,6 +941,22 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getPlayerDurationMs = { playerDurationMs },
         getLatestHistoryCoverUri = { homeFeedCoordinator.latestHistoryCoverUri },
         setLatestHistoryCoverUri = { homeFeedCoordinator.latestHistoryCoverUri = it },
+        onCoListenTransition = { prevArtist, prevGenre, targetArtist, targetGenre, liked ->
+            viewModelScope.launch(DispatcherIO) {
+                waveRuntime.tasteGraphHelper.recordCoListenTransition(
+                    prevArtist = prevArtist,
+                    prevGenre = prevGenre,
+                    targetArtist = targetArtist,
+                    targetGenre = targetGenre,
+                    liked = liked,
+                )
+            }
+        },
+        onCoListenSkip = { prevArtist, skippedArtist ->
+            viewModelScope.launch(DispatcherIO) {
+                waveRuntime.tasteGraphHelper.weakenCoListenTransition(prevArtist, skippedArtist)
+            }
+        },
     )
 
     val playbackManager: PlaybackManager = PlaybackManager(
@@ -1058,6 +1080,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 recentPlaybackHistory.toUniqueTracksNewestFirst(onlyMeaningfulListens = true)
             },
             getAccessToken = { settingsManager.currentAccessToken },
+            onPlaylistCacheSaved = { userCollectionStore.refreshCachedPlaylistsSnapshot() },
         )
         return coordinator
     }

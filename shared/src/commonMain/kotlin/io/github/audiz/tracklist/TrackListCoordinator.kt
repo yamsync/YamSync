@@ -59,6 +59,7 @@ class TrackListCoordinator(
     private val onError: (String?) -> Unit,
     private val getLocalHistoryTracks: suspend () -> List<FullTrackInfo> = { emptyList() },
     private val getAccessToken: () -> String = { "" },
+    private val onPlaylistCacheSaved: (() -> Unit)? = null,
 ) {
     private val coordinatorScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
 
@@ -347,6 +348,9 @@ class TrackListCoordinator(
                     withContext(DispatcherIO) {
                         savePlaylistTracksCache(getMusicStoragePath(), resolvedCacheKey, originalLoadedTracks.toList())
                     }
+                    if (resolvedCacheKey.startsWith("playlist_")) {
+                        onPlaylistCacheSaved?.invoke()
+                    }
                 }
                 canLoadMore = currentOffset < allTrackIds.size
                 true
@@ -416,6 +420,9 @@ class TrackListCoordinator(
                         if (resolvedCacheKey.isNotBlank() && resolvedCacheKey != "Поиск" && resolvedCacheKey != "Результаты поиска") {
                             withContext(DispatcherIO) {
                                 savePlaylistTracksCache(getMusicStoragePath(), resolvedCacheKey, originalLoadedTracks.toList())
+                            }
+                            if (resolvedCacheKey.startsWith("playlist_")) {
+                                onPlaylistCacheSaved?.invoke()
                             }
                         }
                         onTracksLoaded?.invoke()

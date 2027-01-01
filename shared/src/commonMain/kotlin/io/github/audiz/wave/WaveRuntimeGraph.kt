@@ -3,12 +3,14 @@ package io.github.audiz.wave
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import io.github.audiz.DispatcherIO
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.likes.HiddenRecommendationsStore
 import io.github.audiz.likes.LikedTracksStore
 import io.github.audiz.likes.UserCollectionStore
+import io.github.audiz.likes.toFullTrackInfo
 import io.github.audiz.models.CustomMediaSource
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
@@ -182,6 +184,10 @@ internal class WaveRuntimeGraph(
             awaitCollectionStoreLoaded = { getUserCollectionStore().awaitLoaded() },
             getLikedArtistsEntries = { getUserCollectionStore().likedArtists },
             getLikedAlbumsEntries = { getUserCollectionStore().likedAlbums },
+            getCollectionVersion = { getUserCollectionStore().currentMutationVersion },
+            getCollectionSignals = { getUserCollectionStore().tasteBundle() },
+            getHiddenArtistsVersion = { combinedHiddenArtistsVersion() },
+            getHiddenArtists = { combinedHiddenArtists() },
         )
     }
 
@@ -310,11 +316,75 @@ internal class WaveRuntimeGraph(
         userLibraryPoolCollector.hydrateUncachedPlaylists(playlists)
 
     fun onUserCollectionUpdated() {
+        ingestBehavioralGraph()
         refreshDailyTasteScenes()
         if (remoteWaveCoordinator.isConnectedAndEnabled &&
             (getLikedTracksStore().count == 0 || remoteWaveCoordinator.currentPersonalPack() == null)
         ) {
             refreshRemotePersonalPack(force = true)
+        }
+    }
+
+    fun ingestBehavioralGraph() {
+        scope.launch(DispatcherIO) {
+            try {
+                artistSimilarityStore.awaitLoaded()
+                recentPlaybackHistory.awaitLoaded()
+                val collection = getUserCollectionStore()
+                collection.awaitLoaded()
+                val yandexPlaylistGroups = collection.cachedUserPlaylistTracksSnapshot().map { tracks ->
+                    tracks.mapNotNullTo(LinkedHashSet()) { t ->
+                        t.artists.firstOrNull()?.name?.trim()?.takeIf { it.isNotEmpty() }
+                    }
+                }
+                val localPlaylistsSnap = try {
+                    getLocalPlaylists()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                val localPlaylistEdges = if (localPlaylistsSnap.any { it.sourceKey != "likes" && it.sourceKey != "history" && it.trackPaths.size >= 2 }) {
+                    val downloaded = try {
+                        getDownloadedTracks()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                    OfflineWaveMetadataTools.buildPlaylistCoOccurrenceEdges(localPlaylistsSnap, downloaded)
+                } else {
+                    emptyMap()
+                }
+                val ymHistoryTracks = collection.recentHistoryTracks.map { it.toFullTrackInfo() }
+                val localPairs = recentPlaybackHistory.coListenedArtistPairs()
+                val added = tasteGraphHelper.ingestBehavioralSources(
+                    playlistArtistGroups = yandexPlaylistGroups,
+                    localPlaylistEdges = localPlaylistEdges,
+                    yandexHistoryTracks = ymHistoryTracks,
+                    localHistoryPairs = localPairs,
+                )
+                if (added > 0) {
+                    AppLogger.d("WaveRuntimeGraph", "Обновлён граф вкуса из плейлистов и истории (+$added связей)")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.w("WaveRuntimeGraph", "Не удалось обновить граф вкуса из истории/плейлистов: ${e.message}")
+            }
+        }
+    }
+
+    suspend fun reloadOnStoragePathChanged() {
+        try {
+            artistSimilarityStore.loadFromDisk(force = true)
+            tasteModelStore.reloadFromDisk()
+            ingestBehavioralGraph()
+            refreshDailyTasteScenes()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLogger.w("WaveRuntimeGraph", "Ошибка перезагрузки данных профиля после смены папки: ${e.message}")
         }
     }
 
@@ -400,6 +470,7 @@ internal class WaveRuntimeGraph(
             } catch (e: Exception) {
                 AppLogger.w("WaveAssets", "Не удалось загрузить локальные данные рекомендаций: ${e.message}")
             } finally {
+                ingestBehavioralGraph()
                 refreshDailyTasteScenes()
             }
         }
@@ -417,6 +488,8 @@ internal class WaveRuntimeGraph(
             val res = remoteWaveCoordinator.activateWithTicket(rawTicketOrUri)
             when (res) {
                 is RemoteActivationResult.Success -> {
+                    awaitLikedStoreLoaded()
+                    getUserCollectionStore().awaitInitialSyncIfNeeded()
                     refreshRemotePersonalPack(force = true)
                     waveManager.onRemoteWaveModeChanged("сервер рекомендаций подключён")
                     onComplete?.invoke(true, "Сервер рекомендаций подключён (устройств: ${res.devicesUsed}/${res.devicesLimit})")

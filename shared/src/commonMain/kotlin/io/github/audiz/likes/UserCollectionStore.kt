@@ -139,6 +139,10 @@ internal class UserCollectionStore(
         snapshot.dislikedArtists.mapNotNullTo(LinkedHashSet()) { it.name.trim().takeIf { n -> n.isNotEmpty() } }
     }
 
+    fun cachedUserPlaylistTracksSnapshot(): List<List<FullTrackInfo>> = synchronized(lock) {
+        cachedPlaylistTracks
+    }
+
     fun tasteBundle(
         likedTracksCount: Int = getLikedTracksCount(),
         localFallbackTracks: List<FullTrackInfo> = emptyList(),
@@ -237,15 +241,10 @@ internal class UserCollectionStore(
         if (basePath.isBlank()) return
         scope.launch {
             val loaded = withContext(DispatcherIO) { readCachedUserPlaylistsIo(basePath) }
-            var shouldHydrateSparse = false
+            val hasToken = getAccessToken().isNotBlank()
             val changed = synchronized(lock) {
                 val prevSig = cachedPlaylistTracks.map { list -> Triple(list.size, list.firstOrNull()?.id, list.lastOrNull()?.id) }
                 val nextSig = loaded.map { list -> Triple(list.size, list.firstOrNull()?.id, list.lastOrNull()?.id) }
-                shouldHydrateSparse =
-                    snapshot.syncedAtMs > 0L &&
-                        getLikedTracksCount() == 0 &&
-                        snapshot.likedArtists.size < SPARSE_ARTISTS_THRESHOLD &&
-                        snapshot.likedAlbums.size < SPARSE_ALBUMS_THRESHOLD
                 if (prevSig == nextSig) {
                     false
                 } else {
@@ -259,8 +258,8 @@ internal class UserCollectionStore(
                 revision++
                 onCollectionUpdated()
             }
-            if (shouldHydrateSparse) {
-                scheduleSparsePlaylistHydrationIfNeeded()
+            if (hasToken) {
+                scheduleBackgroundPlaylistHydrationIfNeeded(basePath)
             }
         }
     }
@@ -311,7 +310,6 @@ internal class UserCollectionStore(
                     emptyList()
                 }
                 var updated = false
-                var shouldHydrateSparsePlaylists = false
                 synchronized(lock) {
                     val current = snapshot
                     val nextArtists = fetched.likedArtists
@@ -349,10 +347,6 @@ internal class UserCollectionStore(
                         playlistCacheEpoch++
                         cachedBundleKey = null
                     }
-                    shouldHydrateSparsePlaylists =
-                        getLikedTracksCount() == 0 &&
-                            snapshot.likedArtists.size < SPARSE_ARTISTS_THRESHOLD &&
-                            snapshot.likedAlbums.size < SPARSE_ALBUMS_THRESHOLD
                 }
                 if (updated) {
                     revision++
@@ -365,8 +359,8 @@ internal class UserCollectionStore(
                     )
                     onCollectionUpdated()
                 }
-                if (shouldHydrateSparsePlaylists) {
-                    scheduleSparsePlaylistHydrationIfNeeded()
+                if (basePath.isNotBlank()) {
+                    scheduleBackgroundPlaylistHydrationIfNeeded(basePath)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -391,8 +385,9 @@ internal class UserCollectionStore(
         }
     }
 
-    private fun scheduleSparsePlaylistHydrationIfNeeded() {
+    private fun scheduleBackgroundPlaylistHydrationIfNeeded(basePath: String) {
         val hydrate = hydrateUserPlaylists ?: return
+        if (basePath.isBlank() || getAccessToken().isBlank()) return
         val candidates = try {
             getUserPlaylists()
         } catch (e: CancellationException) {
@@ -402,17 +397,22 @@ internal class UserCollectionStore(
         }
             .filter { pl ->
                 pl.kind != YANDEX_LIKES_PLAYLIST_KIND &&
-                    pl.trackCount > 0 &&
+                    pl.trackCount in 2..MAX_HYDRATE_PLAYLIST_TRACKS &&
                     !UserLibraryPoolCollector.userPlaylistCacheKey(pl).equals("history", ignoreCase = true)
             }
             .sortedByDescending { it.trackCount }
-            .take(MAX_SPARSE_HYDRATE_PLAYLISTS)
+            .take(MAX_BACKGROUND_HYDRATE_PLAYLISTS)
         if (candidates.isEmpty()) return
         synchronized(lock) {
             if (playlistHydrationJob?.isActive == true) return
             playlistHydrationJob = scope.launch(DispatcherIO) {
                 try {
-                    val count = hydrate(candidates)
+                    val uncached = candidates.filter { pl ->
+                        val key = UserLibraryPoolCollector.userPlaylistCacheKey(pl)
+                        key.isNotBlank() && loadPlaylistCache(basePath, key).isEmpty()
+                    }
+                    if (uncached.isEmpty()) return@launch
+                    val count = hydrate(uncached)
                     if (count > 0) {
                         refreshCachedPlaylistsSnapshot()
                     }
@@ -561,9 +561,8 @@ internal class UserCollectionStore(
         private const val INITIAL_SYNC_WAIT_MS = 2_500L
         private const val RECENT_HISTORY_LIMIT = 25
         private const val YANDEX_LIKES_PLAYLIST_KIND = 3L
-        private const val SPARSE_ARTISTS_THRESHOLD = 10
-        private const val SPARSE_ALBUMS_THRESHOLD = 5
-        private const val MAX_SPARSE_HYDRATE_PLAYLISTS = 5
+        private const val MAX_HYDRATE_PLAYLIST_TRACKS = 300
+        private const val MAX_BACKGROUND_HYDRATE_PLAYLISTS = 8
 
         private val compactJson = Json {
             ignoreUnknownKeys = true

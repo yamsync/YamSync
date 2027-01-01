@@ -6,6 +6,7 @@ import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.TrackPlayStatsStore
 import kotlin.concurrent.Volatile
+import kotlin.math.min
 
 internal class WaveTasteGraphHelper(
     private val likedTracksStore: LikedTracksStore,
@@ -80,6 +81,140 @@ internal class WaveTasteGraphHelper(
                 null
             },
         )
+    }
+
+    fun recordCoListenTransition(
+        prevArtist: String,
+        prevGenre: String?,
+        targetArtist: String,
+        targetGenre: String?,
+        liked: Boolean = false,
+    ) {
+        val prevClean = prevArtist.trim()
+        val targetClean = targetArtist.trim()
+        if (prevClean.isEmpty() || targetClean.isEmpty()) return
+        val prevNorm = normalizeGraphArtist(prevClean)
+        val targetNorm = normalizeGraphArtist(targetClean)
+        if (prevNorm.isEmpty() || targetNorm.isEmpty() || prevNorm == targetNorm) return
+
+        val baseFamilies = resolveDominantGenreFamiliesCached()
+        val prevFamily = prevGenre?.let(::normalizeTrackTastePart)?.takeIf { it.isNotEmpty() }?.let(::waveGenreFamily)
+            ?: baseFamilies[prevNorm]
+        val targetFamily = targetGenre?.let(::normalizeTrackTastePart)?.takeIf { it.isNotEmpty() }?.let(::waveGenreFamily)
+            ?: baseFamilies[targetNorm]
+
+        artistSimilarityStore.reinforcePositiveVibe(
+            anchorArtists = listOf(prevClean),
+            targetArtist = targetClean,
+            liked = liked,
+            weightScaleForAnchor = if (prevFamily != null && targetFamily != null && prevFamily != targetFamily) {
+                { _, _ -> 0.45f }
+            } else {
+                null
+            },
+        )
+    }
+
+    fun weakenCoListenTransition(prevArtist: String, skippedArtist: String) {
+        if (prevArtist.isBlank() || skippedArtist.isBlank()) return
+        artistSimilarityStore.weakenEdge(prevArtist, skippedArtist)
+    }
+
+    fun ingestBehavioralSources(
+        playlistArtistGroups: List<Set<String>> = emptyList(),
+        localPlaylistEdges: Map<String, Map<String, Float>> = emptyMap(),
+        yandexHistoryTracks: List<FullTrackInfo> = emptyList(),
+        localHistoryPairs: List<Pair<String, String>> = emptyList(),
+    ): Int {
+        if (playlistArtistGroups.isEmpty() &&
+            localPlaylistEdges.isEmpty() &&
+            yandexHistoryTracks.size < 2 &&
+            localHistoryPairs.isEmpty()
+        ) {
+            return 0
+        }
+        val combined = HashMap<String, MutableMap<String, Float>>()
+        fun addMaxEdge(rawA: String, rawB: String, weight: Float) {
+            val a = normalizeGraphArtist(rawA)
+            val b = normalizeGraphArtist(rawB)
+            if (a.isEmpty() || b.isEmpty() || a == b || weight <= 0f) return
+            val clamped = min(1f, weight)
+            val na = combined.getOrPut(a) { HashMap() }
+            if (clamped > (na[b] ?: 0f)) na[b] = clamped
+            val nb = combined.getOrPut(b) { HashMap() }
+            if (clamped > (nb[a] ?: 0f)) nb[a] = clamped
+        }
+
+        for ((rawA, neighbors) in localPlaylistEdges) {
+            for ((rawB, w) in neighbors) {
+                addMaxEdge(rawA, rawB, w)
+            }
+        }
+
+        for (group in playlistArtistGroups) {
+            val normalized = group.mapNotNullTo(LinkedHashSet(group.size)) {
+                normalizeGraphArtist(it).takeIf { n -> n.isNotEmpty() }
+            }
+            if (normalized.size !in 2..60) continue
+            val edgeWeight = (1.6f / normalized.size.toFloat()).coerceIn(0.12f, 0.45f)
+            val list = normalized.toList()
+            for (i in list.indices) {
+                val a = list[i]
+                for (j in i + 1 until list.size) {
+                    addMaxEdge(a, list[j], edgeWeight)
+                }
+            }
+        }
+
+        val baseFamilies = resolveDominantGenreFamiliesCached()
+        val familyByArtist = HashMap<String, String>(baseFamilies.size + yandexHistoryTracks.size).apply {
+            putAll(baseFamilies)
+        }
+        for (track in yandexHistoryTracks) {
+            val norm = normalizeGraphArtist(track.artists.firstOrNull()?.name.orEmpty())
+            val genre = track.albums.firstOrNull()?.genre?.let(::normalizeTrackTastePart)?.takeIf { it.isNotEmpty() }
+            if (norm.isNotEmpty() && genre != null && norm !in familyByArtist) {
+                familyByArtist[norm] = waveGenreFamily(genre)
+            }
+        }
+
+        fun pairFamilyScale(normA: String, normB: String): Float {
+            val fa = familyByArtist[normA]
+            val fb = familyByArtist[normB]
+            return if (fa != null && fb != null && fa != fb) 0.55f else 1f
+        }
+
+        if (yandexHistoryTracks.size >= 2) {
+            val ymPairCounts = HashMap<Pair<String, String>, Int>()
+            for (i in 0 until yandexHistoryTracks.lastIndex) {
+                val a = normalizeGraphArtist(yandexHistoryTracks[i].artists.firstOrNull()?.name.orEmpty())
+                val b = normalizeGraphArtist(yandexHistoryTracks[i + 1].artists.firstOrNull()?.name.orEmpty())
+                if (a.isEmpty() || b.isEmpty() || a == b) continue
+                val key = if (a < b) a to b else b to a
+                ymPairCounts[key] = (ymPairCounts[key] ?: 0) + 1
+            }
+            for ((pair, count) in ymPairCounts) {
+                val baseW = min(0.32f, 0.14f + (count - 1) * 0.08f)
+                addMaxEdge(pair.first, pair.second, baseW * pairFamilyScale(pair.first, pair.second))
+            }
+        }
+
+        if (localHistoryPairs.isNotEmpty()) {
+            val localPairCounts = HashMap<Pair<String, String>, Int>()
+            for ((rawA, rawB) in localHistoryPairs) {
+                val a = normalizeGraphArtist(rawA)
+                val b = normalizeGraphArtist(rawB)
+                if (a.isEmpty() || b.isEmpty() || a == b) continue
+                val key = if (a < b) a to b else b to a
+                localPairCounts[key] = (localPairCounts[key] ?: 0) + 1
+            }
+            for ((pair, count) in localPairCounts) {
+                val baseW = min(0.45f, 0.14f + (count - 1) * 0.10f)
+                addMaxEdge(pair.first, pair.second, baseW * pairFamilyScale(pair.first, pair.second))
+            }
+        }
+
+        return if (combined.isEmpty()) 0 else artistSimilarityStore.mergeEdges(combined)
     }
 
     private fun resolveDominantGenreFamiliesCached(): Map<String, String> {

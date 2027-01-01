@@ -259,7 +259,7 @@ class OurWaveEngine internal constructor(
         val explicitPositiveArtists = tasteModelStore?.snapshotAggregated()?.artistTaste
             ?.entries
             ?.asSequence()
-            ?.filter { it.key.isNotBlank() && it.value.posW >= 1.0f && it.value.posW > it.value.negW * 1.5f }
+            ?.filter { it.key.isNotBlank() && it.value.posW >= 0.45f && it.value.posW > it.value.negW * 1.5f }
             ?.associate { it.key to it.value.posW.coerceAtMost(3.0f) }
             .orEmpty()
         val implicitArtistScores = recentPlaybackHistory.artistImplicitScores(

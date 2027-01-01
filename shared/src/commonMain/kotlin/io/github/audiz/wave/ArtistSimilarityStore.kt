@@ -705,7 +705,7 @@ internal class ArtistSimilarityStore(
         private const val RADIO_EDGE_MID_INCREMENT = 0.14f
         private const val RADIO_EDGE_LOW_INCREMENT = 0.08f
         private const val RADIO_EDGE_TAIL_INCREMENT = 0.04f
-        private const val STATION_EDGE_INCREMENT = 0.14f
+        private const val STATION_EDGE_INCREMENT = 0.10f
         private const val LOCKED_COMPLETE_INCREMENT = 0.10f
         private const val LOCKED_LIKE_INCREMENT = 0.18f
         private const val SKIP_WEAKEN_FACTOR = 0.78f

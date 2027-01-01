@@ -9,6 +9,7 @@ import io.github.audiz.currentTimeMillis
 import io.github.audiz.likes.LikedAlbumEntry
 import io.github.audiz.likes.LikedArtistEntry
 import io.github.audiz.likes.LikedTracksStore
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.player.TrackPlayStatsStore
 import io.github.audiz.readTextFile
 import io.github.audiz.util.AppLogger
@@ -38,6 +39,10 @@ internal class WaveDiagnosticsCoordinator(
     private val awaitCollectionStoreLoaded: suspend () -> Unit = {},
     private val getLikedArtistsEntries: () -> List<LikedArtistEntry> = { emptyList() },
     private val getLikedAlbumsEntries: () -> List<LikedAlbumEntry> = { emptyList() },
+    private val getCollectionVersion: () -> Long = { 0L },
+    private val getCollectionSignals: () -> UserCollectionTasteBundle = { UserCollectionTasteBundle.EMPTY },
+    private val getHiddenArtistsVersion: () -> Long = { 0L },
+    private val getHiddenArtists: () -> Set<String> = { emptySet() },
 ) {
     var tasteStatistics by mutableStateOf<TasteStatisticsSnapshot?>(null)
         private set
@@ -87,15 +92,28 @@ internal class WaveDiagnosticsCoordinator(
                 val basePath = getMusicStoragePath().trim()
                 val snapshot = withContext(DispatcherIO) {
                     val traceLines = readTraceLines(basePath)
+                    val likes = likedTracksStore.allEntriesSortedNewestFirst()
+                    val clustersCount = tasteModelStore.clustersFor(
+                        map = getArtistVectorMap(),
+                        likesVersion = likedTracksStore.currentMutationVersion,
+                        getLikes = { likes },
+                        hiddenVersion = getHiddenArtistsVersion(),
+                        getHiddenArtists = getHiddenArtists,
+                        collectionVersion = getCollectionVersion(),
+                        getCollectionSignals = getCollectionSignals,
+                    ).clusters.size
                     TasteStatisticsBuilder.build(
-                        likes = likedTracksStore.allEntriesSortedNewestFirst(),
+                        likes = likes,
                         trackStats = trackPlayStatsStore.exportEntries(),
                         graphEdges = artistSimilarityStore.exportEdges(),
                         traceLines = traceLines,
                         nowMs = currentTimeMillis(),
                         likedArtists = getLikedArtistsEntries(),
                         likedAlbums = getLikedAlbumsEntries(),
-                    ).copy(storageStats = collectMusicStorageStats(basePath))
+                    ).copy(
+                        tasteClustersCount = clustersCount,
+                        storageStats = collectMusicStorageStats(basePath),
+                    )
                 }
                 tasteStatistics = snapshot
             } catch (e: CancellationException) {
@@ -125,15 +143,28 @@ internal class WaveDiagnosticsCoordinator(
                     val traceLines = readTraceLines(basePath)
                     val edges = artistSimilarityStore.exportEdges()
                     val stats = trackPlayStatsStore.exportEntries()
+                    val likes = likedTracksStore.allEntriesSortedNewestFirst()
+                    val clustersCount = tasteModelStore.clustersFor(
+                        map = getArtistVectorMap(),
+                        likesVersion = likedTracksStore.currentMutationVersion,
+                        getLikes = { likes },
+                        hiddenVersion = getHiddenArtistsVersion(),
+                        getHiddenArtists = getHiddenArtists,
+                        collectionVersion = getCollectionVersion(),
+                        getCollectionSignals = getCollectionSignals,
+                    ).clusters.size
                     val snap = TasteStatisticsBuilder.build(
-                        likes = likedTracksStore.allEntriesSortedNewestFirst(),
+                        likes = likes,
                         trackStats = stats,
                         graphEdges = edges,
                         traceLines = traceLines,
                         nowMs = currentTimeMillis(),
                         likedArtists = getLikedArtistsEntries(),
                         likedAlbums = getLikedAlbumsEntries(),
-                    ).copy(storageStats = collectMusicStorageStats(basePath))
+                    ).copy(
+                        tasteClustersCount = clustersCount,
+                        storageStats = collectMusicStorageStats(basePath),
+                    )
                     val json = TasteStatisticsBuilder.buildExportJson(
                         snapshot = snap,
                         graphEdges = edges,
@@ -167,6 +198,7 @@ internal class WaveDiagnosticsCoordinator(
         awaitCollectionStoreLoaded()
         trackPlayStatsStore.awaitLoaded()
         artistSimilarityStore.awaitLoaded()
+        tasteModelStore.awaitLoaded()
     }
 
     private fun readTraceLines(basePath: String): List<String> {

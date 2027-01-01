@@ -111,10 +111,32 @@ internal fun TasteStatisticsContent(
                     if (data.softLikesCount > 0) "+${data.softLikesCount} мягких" else "в библиотеке",
                 )
             }
+            val graphCard = when {
+                data.graphArtistCount > 0 -> Triple(
+                    "Граф вкуса",
+                    "${data.graphArtistCount}",
+                    when {
+                        data.likedArtistsTotal > 0 && data.tasteClustersCount > 0 ->
+                            "покр. $coveragePct% · ${data.tasteClustersCount} сцен"
+                        data.likedArtistsTotal > 0 -> "покрытие $coveragePct%"
+                        else -> "${data.graphEdgeCount} связей"
+                    },
+                )
+                data.tasteClustersCount > 0 -> Triple(
+                    "Граф вкуса",
+                    "${data.tasteClustersCount} сцен",
+                    "по коллекции",
+                )
+                else -> Triple(
+                    "Граф вкуса",
+                    "0",
+                    "${data.graphEdgeCount} связей",
+                )
+            }
             val cards = listOf(
                 Triple("Дослушано", "${data.totalCompletedPlays}", formatListeningDuration(data.estimatedListeningMinutes)),
                 favoritesCard,
-                Triple("Граф вкуса", "${data.graphArtistCount}", if (data.likedArtistsTotal > 0) "покрытие $coveragePct%" else "${data.graphEdgeCount} связей"),
+                graphCard,
                 Triple("Точность волны", data.waveLockedHitRatePercent?.let { "$it%" } ?: "—", if (data.waveEvaluatedTracks > 0) "оценок: ${data.waveEvaluatedTracks}" else "мало данных"),
             )
 
