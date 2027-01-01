@@ -303,6 +303,7 @@ fun SoftFavoriteHeartIcon(
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         if (clamped > 0f) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                if (size.width <= 0f || size.height <= 0f) return@Canvas
                 val heart = buildMaterialHeartPath(size.width, size.height)
                 val minDim = minOf(size.width, size.height)
                 // Внутри clipPath наружная половина Stroke обрезается, оставляя свечение только по внутреннему кольцу.
@@ -542,17 +543,19 @@ fun NowPlayingIndicator(
         modifier = modifier.size(width = totalWidth, height = maxHeight)
     ) {
         val maxH = size.height
+        if (size.width <= 0f || maxH <= 0f) return@Canvas
         val w = barWidth.toPx()
         val spacing = barSpacing.toPx()
-        val peakH = 1.6.dp.toPx()
+        val peakH = minOf(1.6.dp.toPx(), maxH)
+        val minH = minOf(1.5.dp.toPx(), maxH)
+        val maxPeakY = (maxH - peakH).coerceAtLeast(0f)
 
         val levels = frame.levels
         val peakCaps = frame.peakCaps
 
         for (i in 0 until 5) {
             val level = if (i < levels.size) levels[i] else AudioVisualizer.RESTING_LEVEL
-            val minH = 1.5.dp.toPx()
-            val h = (maxH * level.coerceIn(0.04f, 1f)).coerceAtLeast(minH)
+            val h = (maxH * level.coerceIn(0.04f, 1f)).coerceIn(minH, maxH)
             val x = i * (w + spacing)
             val y = maxH - h
 
@@ -564,7 +567,7 @@ fun NowPlayingIndicator(
 
             if (i < peakCaps.size) {
                 val peakLevel = peakCaps[i]
-                val targetPeakY = (maxH - (maxH * peakLevel.coerceIn(0.04f, 1f))).coerceIn(0f, maxH - peakH)
+                val targetPeakY = (maxH - (maxH * peakLevel.coerceIn(0.04f, 1f))).coerceIn(0f, maxPeakY)
                 val peakY = targetPeakY.coerceAtMost(y - 1.2f).coerceAtLeast(0f)
                 if (y - peakY >= 0.5f) {
                     drawRect(

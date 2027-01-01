@@ -189,6 +189,7 @@ fun ThinSlider(
             .height(touchTargetHeight)
             .then(interactiveModifier)
     ) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
         val fraction = valueProvider().coerceIn(0f, 1f)
         val barHeightPx = barHeight.toPx()
         val barTop = (size.height - barHeightPx) / 2f

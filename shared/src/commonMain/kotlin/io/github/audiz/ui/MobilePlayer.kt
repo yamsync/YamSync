@@ -334,6 +334,7 @@ private fun MiniPlayerProgressBar(
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val activeColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.90f)
     Canvas(modifier = modifier.fillMaxWidth().height(3.dp)) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
         val cornerRadius = CornerRadius(size.height / 2f)
         drawRoundRect(
             color = trackColor,
