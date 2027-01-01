@@ -37,6 +37,7 @@ import io.github.audiz.wave.remote.RemoteWaveConnectionUiState
 import io.github.audiz.wave.remote.RemoteWaveCoordinator
 import io.github.audiz.wave.telemetry.WaveTelemetryPreview
 import io.github.audiz.wave.telemetry.WaveTelemetryQueueStore
+import io.github.audiz.wave.telemetry.WaveTelemetrySchema
 import io.github.audiz.wave.telemetry.WaveTelemetryUploader
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
@@ -164,6 +165,16 @@ internal class WaveRuntimeGraph(
         getMusicStoragePath = getMusicStoragePath,
         isOptInEnabled = isWaveTelemetryOptIn,
         getArtistVectorMap = { artistVectorMap },
+        libraryBucketProvider = {
+            WaveTelemetrySchema.libraryBucketForCount(getLikedTracksStore().count)
+        },
+        sourceMaskProvider = {
+            WaveTelemetrySchema.buildSourceMask(
+                hasYandex = hasYandexAccessToken(),
+                hasYouTube = isYouTubeEnabled(),
+                hasLocal = getDownloadedTracks().isNotEmpty(),
+            )
+        },
         onEventRecorded = { queuedCount ->
             telemetryUploader.onEventRecorded(queuedCount)
         },

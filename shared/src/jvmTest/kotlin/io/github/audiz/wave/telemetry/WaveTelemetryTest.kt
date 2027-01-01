@@ -654,4 +654,55 @@ class WaveTelemetryTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `telemetry batch encodes library bucket source mask and skip before audio flag`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            assertEquals(0, WaveTelemetrySchema.libraryBucketForCount(0))
+            assertEquals(1, WaveTelemetrySchema.libraryBucketForCount(15))
+            assertEquals(2, WaveTelemetrySchema.libraryBucketForCount(80))
+            assertEquals(3, WaveTelemetrySchema.libraryBucketForCount(320))
+            assertEquals(4, WaveTelemetrySchema.libraryBucketForCount(1_200))
+            assertEquals(
+                WaveTelemetrySchema.SOURCE_MASK_YANDEX or WaveTelemetrySchema.SOURCE_MASK_YOUTUBE,
+                WaveTelemetrySchema.buildSourceMask(hasYandex = true, hasYouTube = true, hasLocal = false),
+            )
+
+            val store = WaveTelemetryQueueStore(
+                scope = scope,
+                getMusicStoragePath = { "/tmp/telemetry-ctx" },
+                isOptInEnabled = { true },
+                libraryBucketProvider = { 2 },
+                sourceMaskProvider = { WaveTelemetrySchema.SOURCE_MASK_YANDEX or WaveTelemetrySchema.SOURCE_MASK_LOCAL },
+                readStorage = { null },
+                writeStorage = { _, _ -> true },
+                deleteStorage = { true },
+                nowMs = { 1_800_000_000_000L },
+                tzOffsetMs = { 0L },
+                generateSid = { "f".repeat(32) },
+                debounceMs = 0L,
+            )
+            store.awaitLoaded()
+            assertTrue(
+                store.recordOutcome(
+                    sampleOutcome(
+                        endReason = "USER_SKIP",
+                        verdict = "SKIP",
+                    ).copy(
+                        listenedMs = 0L,
+                        skippedBeforeAudio = true,
+                    )
+                )
+            )
+            val lease = assertNotNull(store.peekNextBatch())
+            assertEquals(2, lease.batch.libraryBucket)
+            assertEquals(5, lease.batch.sourceMask)
+            val ev = lease.batch.events.single()
+            assertTrue((ev.flags and WaveTelemetrySchema.FLAG_SKIP_BEFORE_AUDIO) != 0)
+            store.close()
+        } finally {
+            scope.cancel()
+        }
+    }
 }

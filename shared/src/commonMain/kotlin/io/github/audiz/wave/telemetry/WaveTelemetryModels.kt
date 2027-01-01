@@ -25,6 +25,8 @@ internal data class WaveTelemetryBatchRequest(
     val sid: String,
     @SerialName("day_bucket") val dayBucket: Int,
     val weekend: Boolean,
+    @SerialName("lib_b") val libraryBucket: Int? = null,
+    @SerialName("src_mask") val sourceMask: Int? = null,
     val events: List<WaveTelemetryEventDto>,
     val impressions: List<WaveTelemetryImpressionDto> = emptyList(),
     @SerialName("model_delta") val modelDelta: WaveTelemetryModelDeltaDto? = null,
@@ -102,6 +104,7 @@ internal data class WaveTelemetryOutcomeInput(
     val likedBefore: Boolean = false,
     val softLikedBefore: Boolean = false,
     val activeAnchorArtist: Boolean = false,
+    val skippedBeforeAudio: Boolean = false,
     val seekBack: Int = 0,
     val seekForward: Int = 0,
     val replays: Int = 0,
@@ -146,6 +149,27 @@ internal object WaveTelemetrySchema {
     const val FLAG_LIKED_BEFORE: Int = 1 shl 4
     const val FLAG_SOFT_LIKED_BEFORE: Int = 1 shl 5
     const val FLAG_ACTIVE_ANCHOR_ARTIST: Int = 1 shl 6
+    const val FLAG_SKIP_BEFORE_AUDIO: Int = 1 shl 7
+
+    const val SOURCE_MASK_YANDEX: Int = 1 shl 0
+    const val SOURCE_MASK_YOUTUBE: Int = 1 shl 1
+    const val SOURCE_MASK_LOCAL: Int = 1 shl 2
+
+    fun libraryBucketForCount(likedCount: Int): Int = when {
+        likedCount <= 0 -> 0
+        likedCount <= 20 -> 1
+        likedCount <= 100 -> 2
+        likedCount <= 500 -> 3
+        else -> 4
+    }
+
+    fun buildSourceMask(hasYandex: Boolean, hasYouTube: Boolean, hasLocal: Boolean): Int {
+        var mask = 0
+        if (hasYandex) mask = mask or SOURCE_MASK_YANDEX
+        if (hasYouTube) mask = mask or SOURCE_MASK_YOUTUBE
+        if (hasLocal) mask = mask or SOURCE_MASK_LOCAL
+        return mask
+    }
 
     private val YT_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
     private val VERSION_MAJOR_MINOR_REGEX = Regex("""^(\d+)\.(\d+)""")

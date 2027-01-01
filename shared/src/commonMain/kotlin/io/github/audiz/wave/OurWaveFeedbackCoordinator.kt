@@ -540,6 +540,9 @@ internal class OurWaveFeedbackCoordinator(
             ?: oldTrack.durationMs.takeIf { it > 0L }
             ?: (interaction?.durationMs ?: 0L)
         val (wasPreLocked, savedPreLockedAction) = consumePreLockedState(oldTrack.id)
+        val skippedBeforeAudio = flushedStreamError == null &&
+            interaction != null &&
+            !interaction.playbackConfirmed
         return evaluateOutcome(
             track = oldTrack,
             listenedMs = oldListenedMs,
@@ -550,6 +553,7 @@ internal class OurWaveFeedbackCoordinator(
             seekForwardCount = flushedStreamError?.seekForwardCount ?: interaction?.seekForwardCount ?: 0,
             replayCount = flushedStreamError?.replayCount ?: interaction?.replayCount ?: 0,
             isForeground = flushedStreamError?.isForeground ?: interaction?.isForeground ?: true,
+            skippedBeforeAudio = skippedBeforeAudio,
             updateSessionMood = !wasPreLocked,
             trainAndLogDetailed = true,
             precomputedMoodAction = savedPreLockedAction,
@@ -600,6 +604,7 @@ internal class OurWaveFeedbackCoordinator(
         seekForwardCount: Int = 0,
         replayCount: Int = 0,
         isForeground: Boolean = true,
+        skippedBeforeAudio: Boolean = false,
         consumeStartSnapshot: Boolean = true,
         updateSessionMood: Boolean = true,
         trainAndLogDetailed: Boolean = true,
@@ -699,6 +704,7 @@ internal class OurWaveFeedbackCoordinator(
                 likedFlag = likedFlag,
                 dislikedFlag = dislikedFlag,
                 isForeground = isForeground,
+                skippedBeforeAudio = skippedBeforeAudio,
                 seekBackCount = seekBackCount,
                 seekForwardCount = seekForwardCount,
                 replayCount = replayCount,
@@ -845,6 +851,7 @@ internal class OurWaveFeedbackCoordinator(
         likedFlag: Boolean,
         dislikedFlag: Boolean,
         isForeground: Boolean,
+        skippedBeforeAudio: Boolean = false,
         seekBackCount: Int,
         seekForwardCount: Int,
         replayCount: Int,
@@ -928,6 +935,7 @@ internal class OurWaveFeedbackCoordinator(
             disliked = dislikedFlag,
             notInMood = false,
             isForeground = isForeground,
+            skippedBeforeAudio = skippedBeforeAudio,
             seekBack = seekBackCount,
             seekForward = seekForwardCount,
             replays = replayCount,
@@ -1001,6 +1009,7 @@ internal class OurWaveFeedbackCoordinator(
         disliked: Boolean,
         notInMood: Boolean,
         isForeground: Boolean,
+        skippedBeforeAudio: Boolean = false,
         seekBack: Int,
         seekForward: Int,
         replays: Int,
@@ -1023,6 +1032,7 @@ internal class OurWaveFeedbackCoordinator(
             disliked = disliked,
             notInMood = notInMood,
             isForeground = isForeground,
+            skippedBeforeAudio = skippedBeforeAudio,
             seekBack = seekBack,
             seekForward = seekForward,
             replays = replays,

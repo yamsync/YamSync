@@ -18,6 +18,7 @@ data class PlaybackInteractionSnapshot(
     val seekForwardCount: Int = 0,
     val replayCount: Int = 0,
     val isForeground: Boolean = true,
+    val playbackConfirmed: Boolean = true,
 )
 
 data class PlaybackOutcomeDetails(

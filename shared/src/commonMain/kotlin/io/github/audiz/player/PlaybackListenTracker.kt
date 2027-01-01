@@ -189,6 +189,8 @@ internal class PlaybackListenTracker(
         seekForwardCount = seekForwardCount,
         replayCount = replayCount,
         isForeground = isForeground,
+        playbackConfirmed = activeTrackId != null &&
+            (fallbackTrackId == null || PlaybackQueueManager.isSameTrackId(activeTrackId, fallbackTrackId)),
     )
 
     fun lastFlushedOutcomeFor(targetTrackId: String?): PlaybackOutcomeDetails? {

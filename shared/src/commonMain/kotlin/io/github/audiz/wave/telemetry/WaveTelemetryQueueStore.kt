@@ -40,6 +40,8 @@ internal data class WaveTelemetryQueuedSession(
     val basisEpoch: Int = 0,
     val weightsEpoch: Int = 0,
     val modelVer: Int = 0,
+    val libraryBucket: Int? = null,
+    val sourceMask: Int? = null,
     val events: List<WaveTelemetryEventDto> = emptyList(),
     val impressions: List<WaveTelemetryImpressionDto> = emptyList(),
 )
@@ -74,6 +76,8 @@ internal class WaveTelemetryQueueStore(
     private val getArtistVectorMap: () -> ArtistVectorMap? = { null },
     private val platformNameProvider: () -> String = { getPlatform().name },
     private val appVersionProvider: () -> String = { BuildInfo.APP_VERSION },
+    private val libraryBucketProvider: () -> Int? = { null },
+    private val sourceMaskProvider: () -> Int? = { null },
     private val readStorage: (String) -> String? = ::readTextFile,
     private val writeStorage: (String, String) -> Boolean = ::writeTextFileAtomic,
     private val deleteStorage: (String) -> Boolean = ::deleteRegularFile,
@@ -91,6 +95,8 @@ internal class WaveTelemetryQueueStore(
         var basisEpoch: Int,
         var weightsEpoch: Int,
         var modelVer: Int,
+        var libraryBucket: Int? = null,
+        var sourceMask: Int? = null,
         val events: ArrayDeque<WaveTelemetryEventDto> = ArrayDeque(),
         val impressions: ArrayDeque<WaveTelemetryImpressionDto> = ArrayDeque(),
     ) {
@@ -102,6 +108,8 @@ internal class WaveTelemetryQueueStore(
             basisEpoch = basisEpoch,
             weightsEpoch = weightsEpoch,
             modelVer = modelVer,
+            libraryBucket = libraryBucket,
+            sourceMask = sourceMask,
             events = events.toList(),
             impressions = impressions.toList(),
         )
@@ -232,9 +240,12 @@ internal class WaveTelemetryQueueStore(
         if (input.likedBefore) flags = flags or WaveTelemetrySchema.FLAG_LIKED_BEFORE
         if (input.softLikedBefore) flags = flags or WaveTelemetrySchema.FLAG_SOFT_LIKED_BEFORE
         if (input.activeAnchorArtist) flags = flags or WaveTelemetrySchema.FLAG_ACTIVE_ANCHOR_ARTIST
+        if (input.skippedBeforeAudio) flags = flags or WaveTelemetrySchema.FLAG_SKIP_BEFORE_AUDIO
 
         val sanitizedAudio = WaveTelemetrySchema.encodeAudioVector(input.audioFeatures)
         val sanitizedReason = WaveTelemetrySchema.sanitizeReason(input.reasonCode)
+        val resolvedLibBucket = libraryBucketProvider()?.coerceIn(0, 4)
+        val resolvedSrcMask = sourceMaskProvider()?.and(0x07)
 
         val now = nowMs()
         val tzOffset = tzOffsetMs()
@@ -313,9 +324,17 @@ internal class WaveTelemetryQueueStore(
                 basisEpoch = activeBasisEpoch,
                 weightsEpoch = activeWeightsEpoch,
                 modelVer = resolvedModelVer,
+                libraryBucket = resolvedLibBucket,
+                sourceMask = resolvedSrcMask,
             ).also { sessions.addLast(it) }
             if (resolvedModelVer > 0) {
                 session.modelVer = resolvedModelVer
+            }
+            if (resolvedLibBucket != null) {
+                session.libraryBucket = resolvedLibBucket
+            }
+            if (resolvedSrcMask != null) {
+                session.sourceMask = resolvedSrcMask
             }
             session.events.addLast(eventDto)
             if (impressionDto != null) {
@@ -367,6 +386,8 @@ internal class WaveTelemetryQueueStore(
                 sid = session.sid,
                 dayBucket = session.dayBucket,
                 weekend = session.weekend,
+                libraryBucket = session.libraryBucket,
+                sourceMask = session.sourceMask,
                 events = pickedEvents,
                 impressions = pickedImpressions,
                 modelDelta = modelDelta,
@@ -491,6 +512,8 @@ internal class WaveTelemetryQueueStore(
                     sid = session.sid,
                     dayBucket = session.dayBucket,
                     weekend = session.weekend,
+                    libraryBucket = session.libraryBucket,
+                    sourceMask = session.sourceMask,
                     events = pickedEvents,
                     impressions = pickedImpressions,
                     modelDelta = modelDelta,
@@ -638,6 +661,8 @@ internal class WaveTelemetryQueueStore(
                             basisEpoch = s.basisEpoch,
                             weightsEpoch = s.weightsEpoch,
                             modelVer = s.modelVer,
+                            libraryBucket = s.libraryBucket,
+                            sourceMask = s.sourceMask,
                         )
                         s.events.forEach(m.events::addLast)
                         s.impressions.forEach(m.impressions::addLast)
