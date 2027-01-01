@@ -897,12 +897,9 @@ class OurWaveEngine internal constructor(
         private const val TAG = "OurWaveEngine"
         private const val MIN_VECTOR_CATALOG_CANDIDATES = 4
         const val ADAPTIVE_BATCH_SIZE = 0
-        internal const val FAST_LOCKED_BATCH_SIZE = 7
-        internal const val FAST_SHIFTING_BATCH_SIZE = 7
-        internal const val FAST_EXPLORING_BATCH_SIZE = 9
-        internal const val YOUTUBE_LOCKED_BATCH_SIZE = 11
-        internal const val YOUTUBE_EXPLORING_BATCH_SIZE = 12
-        internal const val LIBRARY_BATCH_SIZE = 16
+        internal const val ADAPTIVE_LOCKED_BATCH_SIZE = 7
+        internal const val ADAPTIVE_SHIFTING_BATCH_SIZE = 7
+        internal const val ADAPTIVE_EXPLORING_BATCH_SIZE = 9
 
         internal fun resolveBatchSize(
             requestedBatchSize: Int,
@@ -911,17 +908,10 @@ class OurWaveEngine internal constructor(
             source: WaveEngineSource,
         ): Int {
             if (requestedBatchSize > 0) return requestedBatchSize
-            return when {
-                mode == OurWaveMode.OFFLINE || OurWaveSeeds.isLibraryMode(mode) -> LIBRARY_BATCH_SIZE
-                source == WaveEngineSource.OUR_YOUTUBE -> when (phase) {
-                    WaveMoodPhase.EXPLORING -> YOUTUBE_EXPLORING_BATCH_SIZE
-                    WaveMoodPhase.SHIFTING, WaveMoodPhase.LOCKED -> YOUTUBE_LOCKED_BATCH_SIZE
-                }
-                else -> when (phase) {
-                    WaveMoodPhase.EXPLORING -> FAST_EXPLORING_BATCH_SIZE
-                    WaveMoodPhase.SHIFTING -> FAST_SHIFTING_BATCH_SIZE
-                    WaveMoodPhase.LOCKED -> FAST_LOCKED_BATCH_SIZE
-                }
+            return when (phase) {
+                WaveMoodPhase.EXPLORING -> ADAPTIVE_EXPLORING_BATCH_SIZE
+                WaveMoodPhase.SHIFTING -> ADAPTIVE_SHIFTING_BATCH_SIZE
+                WaveMoodPhase.LOCKED -> ADAPTIVE_LOCKED_BATCH_SIZE
             }
         }
 

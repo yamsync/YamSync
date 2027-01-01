@@ -533,61 +533,46 @@ class WaveHelpersTest {
     }
 
     @Test
-    fun adaptiveBatchSizeScalesByPhaseAndSource() {
-        assertEquals(
-            7,
-            OurWaveEngine.resolveBatchSize(
-                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
-                OurWaveMode.PERSONAL,
-                WaveMoodPhase.LOCKED,
+    fun adaptiveBatchSizeScalesUniformlyByPhaseAcrossAllModesAndSources() {
+        for (mode in OurWaveMode.entries) {
+            for (source in listOf(
                 WaveEngineSource.OUR_SERVER,
-            ),
-        )
-        assertEquals(
-            7,
-            OurWaveEngine.resolveBatchSize(
-                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
-                OurWaveMode.PERSONAL,
-                WaveMoodPhase.SHIFTING,
                 WaveEngineSource.OUR_MICROAI,
-            ),
-        )
-        assertEquals(
-            9,
-            OurWaveEngine.resolveBatchSize(
-                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
-                OurWaveMode.PERSONAL,
-                WaveMoodPhase.EXPLORING,
-                WaveEngineSource.OUR_SERVER,
-            ),
-        )
-        assertEquals(
-            11,
-            OurWaveEngine.resolveBatchSize(
-                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
-                OurWaveMode.PERSONAL,
-                WaveMoodPhase.LOCKED,
                 WaveEngineSource.OUR_YOUTUBE,
-            ),
-        )
-        assertEquals(
-            12,
-            OurWaveEngine.resolveBatchSize(
-                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
-                OurWaveMode.PERSONAL,
-                WaveMoodPhase.EXPLORING,
-                WaveEngineSource.OUR_YOUTUBE,
-            ),
-        )
-        assertEquals(
-            16,
-            OurWaveEngine.resolveBatchSize(
-                OurWaveEngine.ADAPTIVE_BATCH_SIZE,
-                OurWaveMode.OFFLINE,
-                WaveMoodPhase.LOCKED,
                 WaveEngineSource.OUR_OFFLINE,
-            ),
-        )
+            )) {
+                assertEquals(
+                    9,
+                    OurWaveEngine.resolveBatchSize(
+                        OurWaveEngine.ADAPTIVE_BATCH_SIZE,
+                        mode,
+                        WaveMoodPhase.EXPLORING,
+                        source,
+                    ),
+                    "Expected exploring batch size 9 for mode=$mode source=$source",
+                )
+                assertEquals(
+                    7,
+                    OurWaveEngine.resolveBatchSize(
+                        OurWaveEngine.ADAPTIVE_BATCH_SIZE,
+                        mode,
+                        WaveMoodPhase.SHIFTING,
+                        source,
+                    ),
+                    "Expected shifting batch size 7 for mode=$mode source=$source",
+                )
+                assertEquals(
+                    7,
+                    OurWaveEngine.resolveBatchSize(
+                        OurWaveEngine.ADAPTIVE_BATCH_SIZE,
+                        mode,
+                        WaveMoodPhase.LOCKED,
+                        source,
+                    ),
+                    "Expected locked batch size 7 for mode=$mode source=$source",
+                )
+            }
+        }
         assertEquals(
             14,
             OurWaveEngine.resolveBatchSize(

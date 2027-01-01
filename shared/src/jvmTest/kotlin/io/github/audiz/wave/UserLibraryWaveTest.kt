@@ -365,6 +365,20 @@ class UserLibraryWaveTest {
             assertTrue(plusTracks.all { it.id in setOf("50002", "50003", "60001", "60002") })
             // First track is always from user's library.
             assertTrue(result.tracks.first().id in libraryIds)
+
+            val adaptiveExploring = engine.generateBatchWithMeta(
+                seeds = listOf(OurWaveSeeds.LIBRARY_PLUS_ONE),
+                sessionMood = OurWaveSessionSnapshot(phase = WaveMoodPhase.EXPLORING),
+            )
+            assertEquals(9, adaptiveExploring.tracks.size)
+            assertEquals(3, adaptiveExploring.tracks.count { it.id !in libraryIds })
+
+            val adaptiveLocked = engine.generateBatchWithMeta(
+                seeds = listOf(OurWaveSeeds.LIBRARY_PLUS_ONE),
+                sessionMood = OurWaveSessionSnapshot(phase = WaveMoodPhase.LOCKED),
+            )
+            assertEquals(7, adaptiveLocked.tracks.size)
+            assertEquals(2, adaptiveLocked.tracks.count { it.id !in libraryIds })
         } finally {
             scope.cancel()
         }
