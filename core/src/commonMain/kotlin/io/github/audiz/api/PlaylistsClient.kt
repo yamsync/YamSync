@@ -25,32 +25,61 @@ class PlaylistsClient(
         with(context) { applyAuthHeaders(acceptLanguage) }
     }
 
-    suspend fun getLikedArtists(): List<FullArtistInfo> {
+    suspend fun getLikedArtistsWithMeta(): List<YandexLikedArtist> {
         val userId = context.getUserId()?.toLongOrNull()
             ?: error("Не удалось определить пользователя для загрузки любимых артистов")
         coroutineContext.ensureActive()
-        val response = client.get("https://api.music.yandex.ru/users/$userId/likes/artists") {
+        val withTsResponse = client.get("https://api.music.yandex.ru/users/$userId/likes/artists") {
+            applyAuthHeaders()
+            parameter("with-timestamps", true)
+        }
+        if (withTsResponse.status.isSuccess()) {
+            UserCollectionParsers.parseLikedArtists(withTsResponse.bodyAsText(), playlistJson)?.let { return it }
+        }
+        coroutineContext.ensureActive()
+        val fallbackResponse = client.get("https://api.music.yandex.ru/users/$userId/likes/artists") {
             applyAuthHeaders()
             parameter("with-timestamps", false)
         }
-        check(response.status.isSuccess()) { "Не удалось загрузить любимых артистов (HTTP ${response.status.value})" }
-        val result = playlistJson.parseToJsonElement(response.bodyAsText()).jsonObject["result"] as? JsonArray
-            ?: error("Некорректный ответ со списком любимых артистов")
-        return buildList {
-            for (entry in result) {
-                val item = entry as? JsonObject ?: continue
-                val artist = (item["artist"] as? JsonObject) ?: item.takeUnless { "artist" in it } ?: continue
-                val id = (artist["id"] as? JsonPrimitive)?.longOrNull ?: continue
-                if (id <= 0) continue
-                val name = (artist["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                val available = (artist["available"] as? JsonPrimitive)?.booleanOrNull ?: true
-                add(FullArtistInfo(id = id, name = name, available = available))
-            }
+        check(fallbackResponse.status.isSuccess()) {
+            "Не удалось загрузить любимых артистов (HTTP ${fallbackResponse.status.value})"
         }
+        return UserCollectionParsers.parseLikedArtists(fallbackResponse.bodyAsText(), playlistJson)
+            ?: error("Некорректный ответ со списком любимых артистов")
     }
 
+    suspend fun getLikedArtists(): List<FullArtistInfo> =
+        getLikedArtistsWithMeta().map { FullArtistInfo(id = it.id, name = it.name, available = it.available) }
+
     suspend fun getLikedArtistIds(): Set<Long> =
-        getLikedArtists().mapTo(linkedSetOf()) { it.id }
+        getLikedArtistsWithMeta().mapTo(linkedSetOf()) { it.id }
+
+    suspend fun getLikedAlbums(): List<YandexLikedAlbum> {
+        val userId = context.getUserId()?.toLongOrNull() ?: return emptyList()
+        coroutineContext.ensureActive()
+        val response = client.get("https://api.music.yandex.ru/users/$userId/likes/albums") {
+            applyAuthHeaders()
+            parameter("rich", true)
+        }
+        if (!response.status.isSuccess()) {
+            CoreLogger.w("PlaylistsClient", "Не удалось загрузить любимые альбомы (HTTP ${response.status.value})")
+            return emptyList()
+        }
+        return UserCollectionParsers.parseLikedAlbums(response.bodyAsText(), playlistJson).orEmpty()
+    }
+
+    suspend fun getDislikedArtists(): List<FullArtistInfo> {
+        val userId = context.getUserId()?.toLongOrNull() ?: return emptyList()
+        coroutineContext.ensureActive()
+        val response = client.get("https://api.music.yandex.ru/users/$userId/dislikes/artists") {
+            applyAuthHeaders()
+        }
+        if (!response.status.isSuccess()) {
+            CoreLogger.d("PlaylistsClient", "Список скрытых артистов недоступен (HTTP ${response.status.value})")
+            return emptyList()
+        }
+        return UserCollectionParsers.parseDislikedArtists(response.bodyAsText(), playlistJson)
+    }
 
     suspend fun likeTrack(trackIdWithAlbum: String): Boolean {
         val userId = context.getUserId()
@@ -831,6 +860,16 @@ class PlaylistsClient(
             }
         }
         return trackIds
+    }
+
+    suspend fun getRecentHistoryTracks(limit: Int = 25): List<FullTrackInfo> {
+        coroutineContext.ensureActive()
+        val response = client.get(ApiUrls.HISTORY_URL) {
+            applyAuthHeaders()
+            parameter("fullModelsCount", limit.coerceIn(1, 50))
+        }
+        if (!response.status.isSuccess()) return emptyList()
+        return UserCollectionParsers.parseRecentHistoryTracks(response.bodyAsText(), playlistJson, limit)
     }
 
     /**

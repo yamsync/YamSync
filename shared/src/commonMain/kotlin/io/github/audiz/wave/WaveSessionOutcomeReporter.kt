@@ -4,6 +4,7 @@ import io.github.audiz.currentTimeMillis
 import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.localTimezoneOffsetMs
 import io.github.audiz.models.FullTrackInfo
@@ -100,6 +101,8 @@ internal object WaveSessionOutcomeReporter {
         similarityGraph: ArtistSimilarityGraph,
         likesVersion: Long,
         getLikes: () -> List<LikedTrackEntry>,
+        collectionVersion: Long = 0L,
+        getCollectionSignals: () -> UserCollectionTasteBundle = { UserCollectionTasteBundle.EMPTY },
         hiddenVersion: Long,
         getHiddenArtists: () -> Set<String>,
         resolveTrackVector: ((String) -> FloatArray?)?,
@@ -134,6 +137,8 @@ internal object WaveSessionOutcomeReporter {
                 getLikes = getLikes,
                 hiddenVersion = hiddenVersion,
                 getHiddenArtists = getHiddenArtists,
+                collectionVersion = collectionVersion,
+                getCollectionSignals = getCollectionSignals,
             )
             val timeCtx = LocalTimeContext.fromEpochMs(currentTimeMillis(), localTimezoneOffsetMs())
             val recentNames = wavePastTracks.takeLast(6).mapNotNull { it.artists.firstOrNull()?.name }

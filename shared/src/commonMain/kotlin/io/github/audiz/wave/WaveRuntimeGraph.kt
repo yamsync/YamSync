@@ -8,6 +8,7 @@ import io.github.audiz.api.MusicRepository
 import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.likes.HiddenRecommendationsStore
 import io.github.audiz.likes.LikedTracksStore
+import io.github.audiz.likes.UserCollectionStore
 import io.github.audiz.models.CustomMediaSource
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
@@ -55,6 +56,7 @@ internal class WaveRuntimeGraph(
     private val proxyHttpClientProvider: () -> HttpClient?,
     private val getLikedTracksStore: () -> LikedTracksStore,
     private val getHiddenRecommendationsStore: () -> HiddenRecommendationsStore,
+    private val getUserCollectionStore: () -> UserCollectionStore,
     private val isTrackLiked: (FullTrackInfo) -> Boolean,
     private val isTrackOrArtistHidden: (FullTrackInfo) -> Boolean,
     private val awaitLikedStoreLoaded: suspend () -> Unit,
@@ -74,6 +76,7 @@ internal class WaveRuntimeGraph(
     private val getLikedArtists: () -> List<FullArtistInfo>,
     private val shouldSkipInAiFilter: (FullTrackInfo, () -> Boolean) -> Boolean,
     private val isArtistIdLikedInAiFilter: (List<FullArtistInfo>) -> Boolean,
+    private val isArtistFlaggedInAiFilter: (Long) -> Boolean = { false },
     private val getAudioFeaturesByTaste: () -> Map<String, TrackAudioFeatures>,
     private val getSessionRepulsionRing: () -> SessionRepulsionRing,
     private val isRecentRepeat: (FullTrackInfo) -> Boolean,
@@ -109,6 +112,7 @@ internal class WaveRuntimeGraph(
             likedTracksStore = getLikedTracksStore(),
             trackPlayStatsStore = trackPlayStatsStore,
             artistSimilarityStore = artistSimilarityStore,
+            getCollectionSignals = { getUserCollectionStore().tasteBundle() },
         )
     }
 
@@ -175,6 +179,9 @@ internal class WaveRuntimeGraph(
             remoteWaveCoordinator = remoteWaveCoordinator,
             isWaveTelemetryOptIn = isWaveTelemetryOptIn,
             getArtistVectorMap = { artistVectorMap },
+            awaitCollectionStoreLoaded = { getUserCollectionStore().awaitLoaded() },
+            getLikedArtistsEntries = { getUserCollectionStore().likedArtists },
+            getLikedAlbumsEntries = { getUserCollectionStore().likedAlbums },
         )
     }
 
@@ -191,11 +198,15 @@ internal class WaveRuntimeGraph(
         WaveHomeScenesCoordinator(
             launchSafe = { block -> launchSafe { block() } },
             awaitLikedStoreLoaded = awaitLikedStoreLoaded,
+            awaitCollectionStoreLoaded = { getUserCollectionStore().awaitLoaded() },
             likedTracksStore = getLikedTracksStore(),
             hiddenRecommendationsStore = getHiddenRecommendationsStore(),
             tasteModelStore = tasteModelStore,
             remoteWaveCoordinator = remoteWaveCoordinator,
             getArtistVectorMap = { artistVectorMap },
+            getCollectionVersion = { getUserCollectionStore().currentMutationVersion },
+            getCollectionSignals = { getUserCollectionStore().tasteBundle() },
+            getPrioritizedAllowedAiArtistIds = ::buildPrioritizedAllowedAiArtistIds,
             getMusicStoragePath = getMusicStoragePath,
             getLocalPlaylists = getLocalPlaylists,
             getUserPlaylists = getUserPlaylists,
@@ -232,6 +243,15 @@ internal class WaveRuntimeGraph(
             shouldSkipTrack = ::shouldSkipTrackByAi,
             isRecentRepeat = isRecentRepeat,
             awaitHiddenStoreLoaded = awaitHiddenStoreLoaded,
+            awaitCollectionStoreLoaded = { getUserCollectionStore().awaitLoaded() },
+            awaitInitialCollectionSyncIfNeeded = { getUserCollectionStore().awaitInitialSyncIfNeeded() },
+            getCollectionVersion = { getUserCollectionStore().currentMutationVersion },
+            getCollectionSignals = { likedCount, localFallback ->
+                getUserCollectionStore().tasteBundle(
+                    likedTracksCount = likedCount,
+                    localFallbackTracks = localFallback,
+                )
+            },
             artistSimilarityStore = artistSimilarityStore,
             getLocalPlaylists = getLocalPlaylists,
             checkYouTubeAvailable = checkYouTubeAvailable,
@@ -243,21 +263,59 @@ internal class WaveRuntimeGraph(
             tasteModelStore = tasteModelStore,
             getSessionRepulsionRing = getSessionRepulsionRing,
             getLikedTracksVersion = { getLikedTracksStore().currentMutationVersion },
-            getHiddenArtistsVersion = { getHiddenRecommendationsStore().revision },
-            getHiddenArtists = { getHiddenRecommendationsStore().allHiddenArtists().mapTo(HashSet()) { it.name } },
+            getHiddenArtistsVersion = { combinedHiddenArtistsVersion() },
+            getHiddenArtists = { combinedHiddenArtists() },
             getAiFilterMode = getAiFilterMode,
             hasYandexAccessToken = hasYandexAccessToken,
             switchbackController = switchbackController,
             remoteWaveCoordinator = remoteWaveCoordinator,
-            getAllowedAiArtistIds = {
-                getLikedArtists().mapNotNull {
-                    it.id.takeIf { id -> id > 0L && id <= Int.MAX_VALUE }?.toInt()
-                }
-            },
+            getAllowedAiArtistIds = ::buildPrioritizedAllowedAiArtistIds,
             getAudioFeaturesByTaste = getAudioFeaturesByTaste,
             userLibraryPoolCollector = userLibraryPoolCollector,
             getLoopProtectionExcludedEntries = getLoopProtectionExcludedEntries,
         )
+    }
+
+    private fun combinedHiddenArtistsVersion(): Long =
+        getHiddenRecommendationsStore().revision + getUserCollectionStore().currentMutationVersion * 31L
+
+    private fun combinedHiddenArtists(): Set<String> {
+        val local = getHiddenRecommendationsStore().allHiddenArtists()
+        val remote = getUserCollectionStore().dislikedArtistNamesSnapshot()
+        if (remote.isEmpty()) return local.mapTo(HashSet(local.size * 2)) { it.name }
+        return HashSet<String>((local.size + remote.size) * 2).apply {
+            for (h in local) add(h.name)
+            addAll(remote)
+        }
+    }
+
+    private fun buildPrioritizedAllowedAiArtistIds(): List<Int> {
+        val artists = getLikedArtists()
+        if (artists.isEmpty()) return emptyList()
+        val map = artistVectorMap
+        val flagged = ArrayList<Int>()
+        val others = ArrayList<Int>()
+        val seen = HashSet<Int>(artists.size * 2)
+        for (artist in artists) {
+            val idInt = artist.id.takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt() ?: continue
+            if (!seen.add(idInt)) continue
+            val isFlagged = isArtistFlaggedInAiFilter(artist.id) ||
+                (map != null && map.findSlotByYmId(artist.id).let { slot -> slot >= 0 && map.aiLevel(slot) >= 1 })
+            if (isFlagged) flagged.add(idInt) else others.add(idInt)
+        }
+        return flagged + others
+    }
+
+    suspend fun hydrateUserPlaylistsForCollection(playlists: List<PlaylistInfo>): Int =
+        userLibraryPoolCollector.hydrateUncachedPlaylists(playlists)
+
+    fun onUserCollectionUpdated() {
+        refreshDailyTasteScenes()
+        if (remoteWaveCoordinator.isConnectedAndEnabled &&
+            (getLikedTracksStore().count == 0 || remoteWaveCoordinator.currentPersonalPack() == null)
+        ) {
+            refreshRemotePersonalPack(force = true)
+        }
     }
 
     fun shouldSkipTrackByAi(track: FullTrackInfo): Boolean {
@@ -318,8 +376,10 @@ internal class WaveRuntimeGraph(
             getArtistVectorMap = { artistVectorMap },
             getLikedTracksVersion = { getLikedTracksStore().currentMutationVersion },
             getLikedTracks = { getLikedTracksStore().allEntriesUnorderedSnapshot().second },
-            getHiddenArtistsVersion = { getHiddenRecommendationsStore().revision },
-            getHiddenArtists = { getHiddenRecommendationsStore().allHiddenArtists().mapTo(HashSet()) { it.name } },
+            getCollectionVersion = { getUserCollectionStore().currentMutationVersion },
+            getCollectionSignals = { getUserCollectionStore().tasteBundle() },
+            getHiddenArtistsVersion = { combinedHiddenArtistsVersion() },
+            getHiddenArtists = { combinedHiddenArtists() },
             getSimilarityGraph = { artistSimilarityStore.snapshotGraph() },
             isTrackLiked = isTrackLiked,
             switchbackController = switchbackController,

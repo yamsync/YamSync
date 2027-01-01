@@ -2,7 +2,9 @@ package io.github.audiz.wave
 
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
+import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.TrackPlayStatEntry
 
@@ -20,6 +22,7 @@ internal object OurWaveSeedPlanner {
         similarityGraph: ArtistSimilarityGraph,
         isTrackDisliked: (FullTrackInfo) -> Boolean,
         now: Long,
+        collectionSignals: UserCollectionTasteBundle = UserCollectionTasteBundle.EMPTY,
     ): List<FullTrackInfo> {
         if (mode == OurWaveMode.TRACK) return listOfNotNull(anchorTrack)
 
@@ -28,6 +31,20 @@ internal object OurWaveSeedPlanner {
             .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart) }
             .filterTo(HashSet()) { it.isNotEmpty() }
             .apply { addAll(sessionMood.cooledArtists) }
+
+        val effectiveHistoryFallback = if (likes.isEmpty() && collectionSignals.fallbackSeedTracks.isNotEmpty()) {
+            val seenIds = HashSet<String>(historyTracks.size + collectionSignals.fallbackSeedTracks.size)
+            buildList {
+                for (t in historyTracks) {
+                    if (seenIds.add(normalizeCanonicalTrackId(t.id))) add(t)
+                }
+                for (t in collectionSignals.fallbackSeedTracks) {
+                    if (!isTrackDisliked(t) && seenIds.add(normalizeCanonicalTrackId(t.id))) add(t)
+                }
+            }
+        } else {
+            historyTracks
+        }
 
         val softLikeSeeds = softLikedEntries
             .filter {
@@ -58,7 +75,7 @@ internal object OurWaveSeedPlanner {
         } else {
             selectExploringModeSeeds(
                 likes = likes,
-                historyTracks = historyTracks,
+                historyTracks = effectiveHistoryFallback,
                 softLikeSeeds = softLikeSeeds,
                 profile = profile,
                 avoidArtists = avoidArtists,
@@ -68,7 +85,30 @@ internal object OurWaveSeedPlanner {
             )
         }
 
-        return moodSeeds.ifEmpty { downloaded.shuffled().take(2) }
+        if (moodSeeds.isNotEmpty()) return moodSeeds
+        val downloadedFallback = downloaded.shuffled().take(2)
+        if (downloadedFallback.isNotEmpty()) return downloadedFallback
+        return buildSyntheticCollectionArtistSeeds(collectionSignals, avoidArtists)
+    }
+
+    private fun buildSyntheticCollectionArtistSeeds(
+        collectionSignals: UserCollectionTasteBundle,
+        avoidArtists: Set<String>,
+    ): List<FullTrackInfo> {
+        if (collectionSignals.artistSignals.isEmpty()) return emptyList()
+        val pool = collectionSignals.artistSignals
+            .filter { it.normKey !in avoidArtists && it.displayName.isNotBlank() }
+            .take(40)
+            .shuffled()
+        return pool.take(5).map { sig ->
+            val seedSuffix = if (sig.yandexArtistId > 0L) sig.yandexArtistId.toString() else sig.normKey
+            FullTrackInfo(
+                id = "artist_seed:$seedSuffix",
+                title = "",
+                artists = listOf(FullArtistInfo(id = sig.yandexArtistId, name = sig.displayName, available = true)),
+                available = true,
+            )
+        }
     }
 
     private fun selectLockedModeSeeds(

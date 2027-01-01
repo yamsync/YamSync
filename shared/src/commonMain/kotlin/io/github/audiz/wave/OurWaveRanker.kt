@@ -3,6 +3,7 @@ package io.github.audiz.wave
 import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.ThematicWavePreset
@@ -101,6 +102,7 @@ internal object OurWaveRanker {
         softLikedEntries: List<TrackPlayStatEntry> = emptyList(),
         recentHighSkipArtists: Map<String, Float> = emptyMap(),
         explicitPositiveArtists: Map<String, Float> = emptyMap(),
+        collectionSignals: UserCollectionTasteBundle = UserCollectionTasteBundle.EMPTY,
     ): OurWaveTasteProfile = OurWaveSeedSelector.buildTasteProfile(
         likes = likes,
         implicitArtistScores = implicitArtistScores,
@@ -108,6 +110,7 @@ internal object OurWaveRanker {
         softLikedEntries = softLikedEntries,
         recentHighSkipArtists = recentHighSkipArtists,
         explicitPositiveArtists = explicitPositiveArtists,
+        collectionSignals = collectionSignals,
     )
 
     internal fun eraBucketFor(year: Int?): String? = OurWaveSeedSelector.eraBucketFor(year)
@@ -117,8 +120,10 @@ internal object OurWaveRanker {
     internal fun hasCyrillicText(track: FullTrackInfo): Boolean = WaveTrackQualityFilter.hasCyrillicText(track)
     internal fun containsOtherNonLatinScript(text: String): Boolean = WaveTrackQualityFilter.containsOtherNonLatinScript(text)
     internal fun hasOtherNonLatinScript(track: FullTrackInfo): Boolean = WaveTrackQualityFilter.hasOtherNonLatinScript(track)
-    internal fun computeScriptRatios(likes: List<LikedTrackEntry>): Pair<Float, Float> =
-        WaveTrackQualityFilter.computeScriptRatios(likes)
+    internal fun computeScriptRatios(
+        likes: List<LikedTrackEntry>,
+        fallbackArtistNames: Collection<String> = emptyList(),
+    ): Pair<Float, Float> = WaveTrackQualityFilter.computeScriptRatios(likes, fallbackArtistNames)
     internal fun isKidsDefaultRadioTrack(track: FullTrackInfo): Boolean =
         WaveTrackQualityFilter.isKidsDefaultRadioTrack(track)
     internal fun filterPoisonedRadioTracks(

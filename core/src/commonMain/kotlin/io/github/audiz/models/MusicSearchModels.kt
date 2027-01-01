@@ -261,6 +261,27 @@ data class FullAlbumInfo(
 )
 
 @Serializable
+data class YandexLikedArtist(
+    val id: Long = 0L,
+    val name: String = "",
+    val genres: List<String> = emptyList(),
+    val available: Boolean = true,
+    val likedAtMs: Long = 0L,
+)
+
+@Serializable
+data class YandexLikedAlbum(
+    val id: Long = 0L,
+    val title: String = "",
+    val artists: List<FullArtistInfo> = emptyList(),
+    val genre: String? = null,
+    val year: Int? = null,
+    val trackCount: Int = 0,
+    val likedAtMs: Long = 0L,
+    val isCompilation: Boolean = false,
+)
+
+@Serializable
 data class YandexTrackDownloadInfoResponse(
     val downloadInfo: DownloadInfo
 )

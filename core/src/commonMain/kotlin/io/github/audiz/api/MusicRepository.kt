@@ -101,9 +101,15 @@ class MusicRepository(
 
     suspend fun getAccountPlusInfo(): PlusStatus = context.getAccountPlusInfo()
 
+    suspend fun getLikedArtistsWithMeta(): List<YandexLikedArtist> = playlistsClient.getLikedArtistsWithMeta()
+
     suspend fun getLikedArtists(): List<FullArtistInfo> = playlistsClient.getLikedArtists()
 
     suspend fun getLikedArtistIds(): Set<Long> = playlistsClient.getLikedArtistIds()
+
+    suspend fun getLikedAlbums(): List<YandexLikedAlbum> = playlistsClient.getLikedAlbums()
+
+    suspend fun getDislikedArtists(): List<FullArtistInfo> = playlistsClient.getDislikedArtists()
 
     suspend fun likeTrack(trackIdWithAlbum: String): Boolean =
         playlistsClient.likeTrack(trackIdWithAlbum)
@@ -238,6 +244,9 @@ class MusicRepository(
 
     suspend fun getHistoryTrackIds(): List<String> =
         playlistsClient.getHistoryTrackIds()
+
+    suspend fun getRecentHistoryTracks(limit: Int = 25): List<FullTrackInfo> =
+        playlistsClient.getRecentHistoryTracks(limit)
 
     suspend fun getLatestHistoryCoverUri(): String? {
         val (inlineCover, firstTrackId) = playlistsClient.getLatestHistoryPreview()

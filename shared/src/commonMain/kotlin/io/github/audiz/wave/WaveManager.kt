@@ -12,6 +12,7 @@ import io.github.audiz.api.currentIsoUtcTimestamp
 import io.github.audiz.api.generatePlayUuid
 import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.models.FullArtistInfo
 import io.github.audiz.models.FullTrackInfo
@@ -253,6 +254,8 @@ class WaveManager(
         getArtistVectorMap: () -> ArtistVectorMap?,
         getLikedTracksVersion: () -> Long = { -1L },
         getLikedTracks: () -> List<LikedTrackEntry>,
+        getCollectionVersion: () -> Long = { 0L },
+        getCollectionSignals: () -> UserCollectionTasteBundle = { UserCollectionTasteBundle.EMPTY },
         getHiddenArtistsVersion: () -> Long = { -1L },
         getHiddenArtists: () -> Set<String>,
         getSimilarityGraph: () -> ArtistSimilarityGraph,
@@ -265,6 +268,8 @@ class WaveManager(
                 getArtistVectorMap = getArtistVectorMap,
                 getLikedTracksVersion = getLikedTracksVersion,
                 getLikedTracksSnapshot = getLikedTracks,
+                getCollectionVersion = getCollectionVersion,
+                getCollectionSignalsSnapshot = getCollectionSignals,
                 getHiddenArtistsVersion = getHiddenArtistsVersion,
                 getHiddenArtistsSnapshot = getHiddenArtists,
                 getSimilarityGraphSnapshot = getSimilarityGraph,

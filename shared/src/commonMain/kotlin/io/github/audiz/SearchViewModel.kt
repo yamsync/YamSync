@@ -15,6 +15,7 @@ import io.github.audiz.api.MusicRepository
 import io.github.audiz.download.AutoSaveToDiskMode
 import io.github.audiz.download.DownloadManager
 import io.github.audiz.likes.ExternalLikeSyncCoordinator
+import io.github.audiz.likes.UserCollectionStore
 import io.github.audiz.local.LocalMediaManager
 import io.github.audiz.models.ArtistAlbumInfo
 import io.github.audiz.models.ChartCollection
@@ -97,6 +98,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
@@ -600,10 +602,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     val settingsManager: SettingsManager = SettingsManager(
         repository = repository,
-        onTokenUpdated = { _ ->
-            aiFilterCoordinator.resetLikedArtists()
+        onTokenUpdated = { newToken ->
+            userCollectionStore.clearForAccountChange()
             playlistManager.syncLikedTrackIds()
-            aiFilterCoordinator.syncLikedArtists()
+            if (newToken.isNotBlank()) {
+                userCollectionStore.syncFromYandex(force = true)
+            }
             playlistManager.loadPersonalPlaylists()
             playlistManager.loadEditorialShowcase(forceRefresh = true)
             playlistManager.loadUserPlaylists()
@@ -620,6 +624,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             refreshPlusSubscription()
         },
         onStoragePathUpdated = { _ ->
+            launchSafe { userCollectionStore.loadFromDisk(force = true) }
             playlistManager.loadPersonalPlaylists()
             playlistManager.loadEditorialShowcase()
             playlistManager.loadUserPlaylists()
@@ -628,14 +633,28 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         },
     )
 
+    internal val userCollectionStore: UserCollectionStore by lazy {
+        UserCollectionStore(
+            scope = viewModelScope,
+            repository = repository,
+            getMusicStoragePath = { settingsManager.musicStoragePath },
+            getAccessToken = { settingsManager.currentAccessToken },
+            getUserPlaylists = { userPlaylists.toList() },
+            getLikedTracksCount = { playlistManager.likedTracksStore.count },
+            hydrateUserPlaylists = { playlists -> waveRuntime.hydrateUserPlaylistsForCollection(playlists) },
+            onCollectionUpdated = {
+                waveRuntime.onUserCollectionUpdated()
+                homeFeedCoordinator.refreshYouTubeNewReleasesIfEmpty()
+                if (waveManager.isWaveMode && playerIsPlaying) playbackManager.onQueueUpdated()
+            },
+        )
+    }
+
     val aiFilterCoordinator: AiFilterCoordinator by lazy {
         AiFilterCoordinator(
             scope = viewModelScope,
-            repository = repository,
-            getAccessToken = { settingsManager.currentAccessToken },
-            onLikedArtistsUpdated = {
-                if (waveManager.isWaveMode && playerIsPlaying) playbackManager.onQueueUpdated()
-            },
+            getLikedArtistIds = { userCollectionStore.likedArtistIdsOrNull() },
+            onSyncRequested = { userCollectionStore.syncFromYandex() },
         )
     }
 
@@ -717,8 +736,11 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         },
         getLikedTracksStore = { playlistManager.likedTracksStore },
         getHiddenRecommendationsStore = { playlistManager.hiddenRecommendationsStore },
+        getUserCollectionStore = { userCollectionStore },
         isTrackLiked = { track -> playlistManager.isTrackLiked(track) },
-        isTrackOrArtistHidden = { track -> playlistManager.isTrackOrArtistHidden(track) },
+        isTrackOrArtistHidden = { track ->
+            playlistManager.isTrackOrArtistHidden(track) || userCollectionStore.hasDislikedArtist(track)
+        },
         awaitLikedStoreLoaded = { playlistManager.awaitLikedStoreLoaded() },
         awaitHiddenStoreLoaded = { playlistManager.awaitHiddenStoreLoaded() },
         getPlaylistsVersion = { playlistManager.playlistsVersion },
@@ -733,9 +755,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         isYouTubeEnabled = { settingsManager.isYouTubeEnabled },
         checkYouTubeAvailable = { youTubeAvailabilityMonitor.checkAvailability() },
         getAiFilterMode = { aiFilterCoordinator.aiFilterMode },
-        getLikedArtists = { aiFilterCoordinator.likedArtists },
+        getLikedArtists = { userCollectionStore.likedArtistFullInfos },
         shouldSkipInAiFilter = { track, likedCheck -> aiFilterCoordinator.shouldSkipInWave(track, likedCheck) },
         isArtistIdLikedInAiFilter = { artists -> aiFilterCoordinator.isArtistIdLiked(artists) },
+        isArtistFlaggedInAiFilter = { artistId -> aiFilterCoordinator.isArtistFlaggedOrSuspect(artistId) },
         getAudioFeaturesByTaste = { trackLoudnessStore.featuresByTasteSnapshot() },
         getSessionRepulsionRing = { waveManager.sessionRepulsionRing },
         isRecentRepeat = waveLoopProtectionStore::isRecentRepeat,
@@ -760,8 +783,15 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         fetchEditorialTracks = homeMediaCoordinator::fetchPlaylistTracksForHome,
         isTrackExcluded = { track ->
             playlistManager.isTrackOrArtistHidden(track) ||
+                userCollectionStore.hasDislikedArtist(track) ||
                 aiFilterCoordinator.shouldSkipInWave(track) { playlistManager.isTrackLiked(track) }
         },
+        isArtistHidden = { artist ->
+            playlistManager.isArtistHiddenFromRecommendations(artist) ||
+                userCollectionStore.isArtistDisliked(artist)
+        },
+        awaitCollectionStoreLoaded = { userCollectionStore.awaitLoaded() },
+        getCollectionSignals = { userCollectionStore.tasteBundle() },
     )
 
     val homeFreshTracks: SnapshotStateList<FullTrackInfo> get() = homeFeedCoordinator.homeFreshTracks
@@ -1218,6 +1248,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         wallpaperCoordinator.loadInitial()
         playerPresentation.startObservingLibraryState()
         waveLoopProtectionStore.loadInitialConfig()
+        userCollectionStore.preload()
         aiFilterCoordinator.loadBundledBlacklist()
         repository.updateTrackOverrideProvider(trackOverrideCoordinator)
         trackOverrideCoordinator.initialize()
@@ -1251,9 +1282,16 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         )
 
         loadLocalPlaylistsFromDisk()
+        viewModelScope.launch {
+            snapshotFlow { userPlaylists.size to playlistManager.playlistsVersion }
+                .distinctUntilChanged()
+                .collect { (count, _) ->
+                    if (count > 0) userCollectionStore.refreshCachedPlaylistsSnapshot()
+                }
+        }
         if (currentAccessToken.isNotBlank()) {
             syncLikedTrackIds()
-            aiFilterCoordinator.syncLikedArtists()
+            userCollectionStore.syncFromYandex()
             loadPersonalPlaylists()
             loadEditorialShowcase()
             loadUserPlaylists()
@@ -1366,7 +1404,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun fetchYnisonSession() = waveManager.refreshYnisonSession()
 
     fun loadInitialWave(autoPlay: Boolean = false, source: TrackPlaySource = TrackPlaySource.PLAY) {
-        aiFilterCoordinator.syncLikedArtists()
+        userCollectionStore.syncFromYandex()
         if (autoPlay) playbackManager.clearUpNextForSelection()
         waveManager.loadInitialWave(autoPlay, source)
     }
@@ -1405,7 +1443,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         autoPlay: Boolean = true,
         anchorTrack: FullTrackInfo? = null,
     ) {
-        aiFilterCoordinator.syncLikedArtists()
+        userCollectionStore.syncFromYandex()
         if (autoPlay) playbackManager.clearUpNextForSelection()
         playbackSessionManager.recordWave(title, seeds)
         val resolvedAnchor = anchorTrack
@@ -1444,7 +1482,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     private fun buildSuggestedWaveArtists(): List<WaveThemeOption> =
         waveRuntime.homeScenesCoordinator.buildSuggestedWaveArtists(
-            likedArtists = aiFilterCoordinator.likedArtists,
+            likedArtists = userCollectionStore.likedArtistFullInfos,
             wavePastTracks = wavePastTracks,
             loadedTracks = loadedTracks,
         )
@@ -2216,6 +2254,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         sleepTimerController.release()
         artistAlbumsCoordinator.dispose()
         waveRuntime.close()
+        userCollectionStore.close()
         trackPlayStatsStore.close()
         listeningDailyStore.close()
         trackLoudnessStore.close()

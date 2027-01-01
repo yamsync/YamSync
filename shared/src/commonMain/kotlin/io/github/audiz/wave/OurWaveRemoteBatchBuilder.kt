@@ -4,6 +4,7 @@ import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.PlaybackHistoryEntry
@@ -28,6 +29,7 @@ internal class OurWaveRemoteBatchBuilder(
     private val traceLogger: OurWaveTraceLogger? = null,
     private val getSessionRepulsionRing: () -> SessionRepulsionRing? = { null },
     private val getLikedTracksVersion: () -> Long = { -1L },
+    private val getCollectionVersion: () -> Long = { 0L },
     private val getHiddenArtistsVersion: () -> Long = { -1L },
     private val getHiddenArtists: () -> Set<String> = { emptySet() },
     private val getAiFilterMode: () -> AiFilterMode = { AiFilterMode.LABELS },
@@ -81,6 +83,7 @@ internal class OurWaveRemoteBatchBuilder(
         isBackgroundPrefetch: Boolean,
         sbAssignment: SwitchbackAssignment?,
         abTestEnabled: Boolean? = null,
+        collectionSignals: UserCollectionTasteBundle = UserCollectionTasteBundle.EMPTY,
     ): OurWaveBatchResult? {
         val allowedSources = buildList {
             if (allowYm) add("yandex")
@@ -90,7 +93,7 @@ internal class OurWaveRemoteBatchBuilder(
 
         val hiddenArtists = getHiddenArtists()
         val aggTaste = tasteModelStore?.snapshotAggregated() ?: MicroAiCrdt.aggregate(emptyMap())
-        val clusters = resolveClusters(vectorMap, aggTaste, likes, hiddenArtists, now)
+        val clusters = resolveClusters(vectorMap, aggTaste, likes, hiddenArtists, collectionSignals, now)
         val tasteArtists = RemoteWaveRequestBuilder.buildRemoteTasteArtists(
             profile = profile,
             likes = likes,
@@ -98,6 +101,8 @@ internal class OurWaveRemoteBatchBuilder(
             sessionMood = sessionMood,
             vectorMap = vectorMap,
             limit = RecSysWaveClient.MAX_TASTE_ARTISTS,
+            clusters = clusters,
+            collectionSignals = collectionSignals,
         )
         val clusterAnchors = requestBuilder.buildClusterAnchors(vectorMap, clusters)
         val suppression = RemoteWaveRequestBuilder.buildSuppressionLists(
@@ -108,6 +113,7 @@ internal class OurWaveRemoteBatchBuilder(
             sessionMood = sessionMood,
             vectorMap = vectorMap,
             repulsionRing = getSessionRepulsionRing(),
+            collectionSignals = collectionSignals,
         )
         val recentArtists = recentPastTracks
             .takeLast(6)
@@ -261,6 +267,7 @@ internal class OurWaveRemoteBatchBuilder(
         aggTaste: AggregatedTasteModel,
         likes: List<LikedTrackEntry>,
         hiddenArtists: Set<String>,
+        collectionSignals: UserCollectionTasteBundle,
         now: Long,
     ): TasteClusterSnapshot {
         if (vectorMap == null) return TasteClusterSnapshot.EMPTY
@@ -270,7 +277,16 @@ internal class OurWaveRemoteBatchBuilder(
             getLikes = { likes },
             hiddenVersion = getHiddenArtistsVersion(),
             getHiddenArtists = { hiddenArtists },
-        ) ?: MicroAiCrdt.rebuildClusters(vectorMap, aggTaste, likes, hiddenArtists, now)
+            collectionVersion = getCollectionVersion(),
+            getCollectionSignals = { collectionSignals },
+        ) ?: MicroAiCrdt.rebuildClusters(
+            map = vectorMap,
+            aggregated = aggTaste,
+            likes = likes,
+            hiddenArtistNames = hiddenArtists,
+            nowMs = now,
+            collectionSignals = collectionSignals,
+        )
     }
 
     private fun filterRemoteTracks(

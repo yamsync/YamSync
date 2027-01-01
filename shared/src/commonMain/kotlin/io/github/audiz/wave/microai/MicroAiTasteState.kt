@@ -1,6 +1,7 @@
 package io.github.audiz.wave.microai
 
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.UserCollectionTasteBundle
 import kotlinx.serialization.Serializable
 import kotlin.math.exp
 import kotlin.math.ln
@@ -108,6 +109,7 @@ internal data class LikesWarmStartBase(
     val basisEpoch: Int,
     val mapVersion: Int,
     val likesVersion: Long,
+    val collectionVersion: Long = 0L,
     val dayBucket: Long,
     val slots: List<LikesWarmStartSlot>,
     val scriptWeights: Map<ScriptClass, Float>,
@@ -468,10 +470,13 @@ internal object MicroAiCrdt {
         likes: List<LikedTrackEntry>,
         nowMs: Long = 0L,
         likesVersion: Long = 0L,
+        collectionSignals: UserCollectionTasteBundle = UserCollectionTasteBundle.EMPTY,
+        collectionVersion: Long = 0L,
     ): LikesWarmStartBase {
         class Acc(var posW: Float = 0f, var alphaDelta: Float = 0f, var likeCount: Int = 0)
         val bySlot = LinkedHashMap<Int, Acc>()
         val scriptWeights = HashMap<ScriptClass, Float>()
+        val trackLikedSlots = HashSet<Int>(likes.size)
         for (entry in likes) {
             val ageDays = if (nowMs > 0L && entry.likedAt > 0L) {
                 ((nowMs - entry.likedAt).coerceAtLeast(0L) / 86_400_000f)
@@ -492,6 +497,7 @@ internal object MicroAiCrdt {
                 acc.posW += freshness
                 acc.alphaDelta += 0.5f
                 acc.likeCount++
+                trackLikedSlots.add(wholeSlot)
                 continue
             }
             val artistNames = rawArtistField.split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -502,7 +508,35 @@ internal object MicroAiCrdt {
                 val acc = bySlot.getOrPut(slot) { Acc() }
                 acc.posW += freshness * mult
                 acc.alphaDelta += 0.5f * mult
-                if (idx == 0) acc.likeCount++
+                if (idx == 0) {
+                    acc.likeCount++
+                    trackLikedSlots.add(slot)
+                }
+            }
+        }
+        if (collectionSignals.artistSignals.isNotEmpty()) {
+            val scriptScale = if (likes.size < 15) 1.0f else 0.4f
+            for (sig in collectionSignals.artistSignals) {
+                if (sig.weight <= 0f) continue
+                val script = MicroAiTextClassifier.detectScript(sig.displayName)
+                scriptWeights[script] = (scriptWeights[script] ?: 0f) + sig.weight * scriptScale
+                val slot = if (sig.yandexArtistId > 0L) {
+                    map.findSlotByYmId(sig.yandexArtistId).takeIf { it >= 0 } ?: map.findSlotByName(sig.displayName)
+                } else {
+                    map.findSlotByName(sig.displayName)
+                }
+                if (slot < 0) continue
+                val acc = bySlot.getOrPut(slot) { Acc() }
+                if (slot in trackLikedSlots) {
+                    if (sig.isExplicitlyLiked) {
+                        acc.posW = maxOf(acc.posW, sig.weight) + 0.5f
+                        acc.alphaDelta += 0.3f
+                    }
+                } else {
+                    acc.posW += sig.weight
+                    acc.alphaDelta += if (sig.isExplicitlyLiked) 0.6f else 0.3f
+                    if (sig.isExplicitlyLiked) acc.likeCount++
+                }
             }
         }
         val slots = bySlot.entries.map { (slot, acc) ->
@@ -512,6 +546,7 @@ internal object MicroAiCrdt {
             basisEpoch = map.basisEpoch,
             mapVersion = map.version,
             likesVersion = likesVersion,
+            collectionVersion = collectionVersion,
             dayBucket = if (nowMs > 0L) nowMs / 86_400_000L else 0L,
             slots = slots,
             scriptWeights = scriptWeights,
@@ -525,10 +560,11 @@ internal object MicroAiCrdt {
         hiddenArtistNames: Collection<String> = emptyList(),
         nowMs: Long = 0L,
         precomputedLikesBase: LikesWarmStartBase? = null,
+        collectionSignals: UserCollectionTasteBundle = UserCollectionTasteBundle.EMPTY,
     ): TasteClusterSnapshot {
         val likesBase = precomputedLikesBase?.takeIf {
             it.basisEpoch == map.basisEpoch && it.mapVersion == map.version
-        } ?: buildLikesWarmStart(map, likes, nowMs)
+        } ?: buildLikesWarmStart(map, likes, nowMs, collectionSignals = collectionSignals)
 
         data class SlotSignal(
             val slot: Int,

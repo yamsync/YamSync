@@ -8,6 +8,7 @@ import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.likes.HiddenRecommendationsStore
 import io.github.audiz.likes.LikedTracksStore
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.toPlaybackTrackInfo
 import io.github.audiz.localTimezoneOffsetMs
 import io.github.audiz.models.CustomMediaSource
@@ -30,11 +31,15 @@ import kotlinx.coroutines.withContext
 internal class WaveHomeScenesCoordinator(
     private val launchSafe: (suspend () -> Unit) -> Unit,
     private val awaitLikedStoreLoaded: suspend () -> Unit,
+    private val awaitCollectionStoreLoaded: suspend () -> Unit = {},
     private val likedTracksStore: LikedTracksStore,
     private val hiddenRecommendationsStore: HiddenRecommendationsStore,
     private val tasteModelStore: TasteModelStore,
     private val remoteWaveCoordinator: RemoteWaveCoordinator,
     private val getArtistVectorMap: () -> ArtistVectorMap?,
+    private val getCollectionVersion: () -> Long = { 0L },
+    private val getCollectionSignals: () -> UserCollectionTasteBundle = { UserCollectionTasteBundle.EMPTY },
+    private val getPrioritizedAllowedAiArtistIds: () -> List<Int> = { emptyList() },
     private val getMusicStoragePath: () -> String,
     private val getLocalPlaylists: () -> List<LocalPlaylist>,
     private val getUserPlaylists: () -> List<PlaylistInfo>,
@@ -46,11 +51,14 @@ internal class WaveHomeScenesCoordinator(
     fun refreshDailyTasteScenes() {
         launchSafe {
             awaitLikedStoreLoaded()
+            awaitCollectionStoreLoaded()
             val map = getArtistVectorMap()
             val localPlaylistsSnap = getLocalPlaylists()
             val userPlaylistsSnap = getUserPlaylists()
             val customSourcesSnap = getCustomMediaSources()
             val storagePath = getMusicStoragePath()
+            val collectionVer = getCollectionVersion()
+            val collectionSignals = getCollectionSignals()
             val scenes = withContext(DispatcherIO) {
                 val likes = likedTracksStore.allEntriesUnorderedSnapshot().second
                 val hasLibraryTracks = likes.isNotEmpty() ||
@@ -60,13 +68,17 @@ internal class WaveHomeScenesCoordinator(
                     (storagePath.isNotBlank() && scanDownloadedTrackPaths(storagePath).isNotEmpty())
                 val libraryVibes = TasteSceneCatalog.buildLibraryVibes(hasLibraryTracks)
                 val dynamicScenes = if (map != null) {
-                    val hidden = hiddenRecommendationsStore.allHiddenArtists().mapTo(HashSet()) { it.name }
+                    val hidden = hiddenRecommendationsStore.allHiddenArtists().mapTo(HashSet()) { it.name }.apply {
+                        addAll(collectionSignals.dislikedArtistNames)
+                    }
                     val clusters = tasteModelStore.clustersFor(
                         map = map,
                         likesVersion = likedTracksStore.currentMutationVersion,
                         getLikes = { likes },
-                        hiddenVersion = hiddenRecommendationsStore.revision,
+                        hiddenVersion = hiddenRecommendationsStore.revision + collectionVer * 31L,
                         getHiddenArtists = { hidden },
+                        collectionVersion = collectionVer,
+                        getCollectionSignals = { collectionSignals },
                     )
                     val timeCtx = LocalTimeContext.fromEpochMs(
                         currentTimeMillis(),
@@ -89,6 +101,8 @@ internal class WaveHomeScenesCoordinator(
 
     suspend fun resolveSceneAnchors(scene: TasteSceneWave): List<FullTrackInfo> {
         awaitLikedStoreLoaded()
+        awaitCollectionStoreLoaded()
+        val collectionSignals = getCollectionSignals()
         return withContext(DispatcherIO) {
             val targetArtists = scene.anchorArtistNames.mapTo(HashSet()) { it.lowercase() }
             val likes = likedTracksStore.allEntriesSortedNewestFirst()
@@ -99,6 +113,15 @@ internal class WaveHomeScenesCoordinator(
                 if (primary in targetArtists && usedArtists.add(primary)) {
                     val track = entry.toPlaybackTrackInfo()
                     if (!OurWaveRanker.isLivePerformanceTrack(track)) {
+                        matched.add(track)
+                        if (matched.size >= 2) break
+                    }
+                }
+            }
+            if (matched.size < 2 && collectionSignals.fallbackSeedTracks.isNotEmpty()) {
+                for (track in collectionSignals.fallbackSeedTracks) {
+                    val primary = track.artists.firstOrNull()?.name?.trim()?.lowercase().orEmpty()
+                    if (primary in targetArtists && usedArtists.add(primary) && !OurWaveRanker.isLivePerformanceTrack(track)) {
                         matched.add(track)
                         if (matched.size >= 2) break
                     }
@@ -144,50 +167,58 @@ internal class WaveHomeScenesCoordinator(
             if (allowYouTube) add("youtube")
         }
         if (allowedSources.isEmpty()) return
+        val now = currentTimeMillis()
         val likes = likedTracksStore.allEntriesSortedNewestFirst()
-        val tasteCounts = LinkedHashMap<String, Float>()
-        for (entry in likes.take(500)) {
-            val name = entry.artist.substringBefore(",").trim()
-            if (name.isNotEmpty()) {
-                tasteCounts[name] = (tasteCounts[name] ?: 0f) + 1f
-            }
+        val collectionVer = getCollectionVersion()
+        val collectionSignals = getCollectionSignals()
+        val aggTaste = tasteModelStore.snapshotAggregated()
+        val explicitPositive = aggTaste.artistTaste.entries
+            .asSequence()
+            .filter { it.key.isNotBlank() && it.value.posW >= 1.0f && it.value.posW > it.value.negW * 1.5f }
+            .associate { it.key to it.value.posW.coerceAtMost(3.0f) }
+        val profile = OurWaveRanker.buildTasteProfile(
+            likes = likes,
+            implicitArtistScores = emptyMap(),
+            nowMs = now,
+            explicitPositiveArtists = explicitPositive,
+            collectionSignals = collectionSignals,
+        )
+        val hidden = LinkedHashSet<String>().apply {
+            hiddenRecommendationsStore.allHiddenArtists().forEach { add(it.name) }
+            addAll(collectionSignals.dislikedArtistNames)
         }
-        if (tasteCounts.size < RecSysWaveClient.MAX_TASTE_ARTISTS) {
-            val existingLower = tasteCounts.keys.mapTo(HashSet()) { it.lowercase() }
-            val explicitPositive = tasteModelStore.snapshotAggregated().artistTaste.entries
-                .asSequence()
-                .filter { it.key.isNotBlank() && it.value.posW >= 1.0f && it.value.posW > it.value.negW * 1.5f }
-                .sortedByDescending { it.value.posW }
-            for ((artistKey, taste) in explicitPositive) {
-                if (tasteCounts.size >= RecSysWaveClient.MAX_TASTE_ARTISTS) break
-                val slot = map?.findSlotByName(artistKey) ?: -1
-                val display = if (slot >= 0 && map != null) map.displayName(slot) else artistKey
-                if (display.isNotBlank() && existingLower.add(display.lowercase())) {
-                    tasteCounts[display] = taste.posW.coerceIn(1f, 5f)
+        val clusters = tasteModelStore.clustersFor(
+            map = map,
+            likesVersion = likedTracksStore.currentMutationVersion,
+            getLikes = { likes },
+            hiddenVersion = hiddenRecommendationsStore.revision + collectionVer * 31L,
+            getHiddenArtists = { hidden },
+            collectionVersion = collectionVer,
+            getCollectionSignals = { collectionSignals },
+        )
+        val tasteArtists = RemoteWaveRequestBuilder.buildRemoteTasteArtists(
+            profile = profile,
+            likes = likes,
+            aggTaste = aggTaste,
+            sessionMood = OurWaveSessionSnapshot.EMPTY,
+            vectorMap = map,
+            limit = RecSysWaveClient.MAX_TASTE_ARTISTS,
+            clusters = clusters,
+            collectionSignals = collectionSignals,
+        )
+        val clusterAnchors = RemoteWaveRequestBuilder().buildClusterAnchors(map, clusters)
+        val allowedAiIds = getPrioritizedAllowedAiArtistIds()
+            .ifEmpty {
+                likedArtists.mapNotNull {
+                    it.id.takeIf { id -> id > 0L && id <= Int.MAX_VALUE }?.toInt()
                 }
             }
-        }
-        val tasteArtists = tasteCounts.entries
-            .sortedByDescending { it.value }
-            .take(RecSysWaveClient.MAX_TASTE_ARTISTS)
-            .map { (name, w) ->
-                val slot = map?.findSlotByName(name) ?: -1
-                val ymAid = if (slot >= 0 && map != null) {
-                    map.ymArtistId(slot).takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
-                } else {
-                    null
-                }
-                RemoteTasteArtist(artist = name, yandexArtistId = ymAid, weight = w.coerceIn(0.5f, 10f))
-            }
-        val hidden = hiddenRecommendationsStore.allHiddenArtists().map { it.name }
-        val allowedAiIds = likedArtists.mapNotNull {
-            it.id.takeIf { id -> id > 0L && id <= Int.MAX_VALUE }?.toInt()
-        }
+            .take(100)
         remoteWaveCoordinator.scheduleBackgroundMaintenance(
             vectorMap = map,
             tasteArtists = tasteArtists,
-            clusterAnchors = emptyList(),
-            dislikedArtists = hidden,
+            clusterAnchors = clusterAnchors,
+            dislikedArtists = hidden.toList(),
             allowedSources = allowedSources,
             aiFilterMode = aiFilterMode,
             allowedAiArtistIds = allowedAiIds,

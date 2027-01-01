@@ -4,6 +4,7 @@ import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.PlaybackHistoryEntry
@@ -191,10 +192,12 @@ internal class RemoteWaveRequestBuilder(
             sessionMood: OurWaveSessionSnapshot,
             vectorMap: ArtistVectorMap?,
             limit: Int,
+            clusters: TasteClusterSnapshot = TasteClusterSnapshot.EMPTY,
+            collectionSignals: UserCollectionTasteBundle = UserCollectionTasteBundle.EMPTY,
         ): List<RemoteTasteArtist> {
             val positiveAnchorArtistKeys = extractPositiveAnchorArtistKeys(sessionMood)
-            val likedArtistKeys = extractLikedArtistKeys(likes)
-            return profile.artistWeights.entries
+            val likedArtistKeys = extractLikedArtistKeys(likes, collectionSignals.protectedArtistKeys)
+            val eligible = profile.artistWeights.entries
                 .asSequence()
                 .filter { (normName, w) ->
                     if (normName.isBlank() || w <= 0f) return@filter false
@@ -203,22 +206,84 @@ internal class RemoteWaveRequestBuilder(
                     !isPersistentlyRejectedArtist(at.negW, at.posW, isLikedArtist = normName in likedArtistKeys)
                 }
                 .sortedByDescending { it.value }
-                .take(limit)
-                .map { (normName, w) ->
-                    val slot = vectorMap?.findSlotByName(normName) ?: -1
-                    val displayName = if (slot >= 0 && vectorMap != null) vectorMap.displayName(slot) else normName
-                    val ymAid = if (slot >= 0 && vectorMap != null) {
-                        vectorMap.ymArtistId(slot).takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
-                    } else {
-                        null
-                    }
-                    RemoteTasteArtist(
-                        artist = displayName,
-                        yandexArtistId = ymAid,
-                        weight = w.coerceIn(0.1f, 10f),
-                    )
-                }
                 .toList()
+            if (eligible.isEmpty() || limit <= 0) return emptyList()
+
+            fun toRemoteArtist(normName: String, rawWeight: Float): RemoteTasteArtist {
+                val collectionSig = collectionSignals.artistSignalByNorm[normName]
+                val slot = when {
+                    vectorMap == null -> -1
+                    collectionSig != null && collectionSig.yandexArtistId > 0L ->
+                        vectorMap.findSlotByYmId(collectionSig.yandexArtistId).takeIf { it >= 0 }
+                            ?: vectorMap.findSlotByName(normName)
+                    else -> vectorMap.findSlotByName(normName)
+                }
+                val displayName = when {
+                    slot >= 0 && vectorMap != null -> vectorMap.displayName(slot)
+                    collectionSig != null && collectionSig.displayName.isNotBlank() -> collectionSig.displayName
+                    else -> normName
+                }
+                val ymAid = when {
+                    slot >= 0 && vectorMap != null ->
+                        vectorMap.ymArtistId(slot).takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
+                            ?: collectionSignals.yandexArtistIdByNorm[normName]
+                                ?.takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
+                    else ->
+                        collectionSignals.yandexArtistIdByNorm[normName]
+                            ?.takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt()
+                }
+                return RemoteTasteArtist(
+                    artist = displayName,
+                    yandexArtistId = ymAid,
+                    weight = rawWeight.coerceIn(0.1f, 10f),
+                )
+            }
+
+            if (eligible.size <= limit || vectorMap == null || clusters.clusters.isEmpty()) {
+                return eligible.take(limit).map { (normName, w) -> toRemoteArtist(normName, w) }
+            }
+
+            val eligibleWeightByNorm = HashMap<String, Float>(eligible.size * 2)
+            for ((normName, w) in eligible) eligibleWeightByNorm[normName] = w
+
+            val selected = ArrayList<RemoteTasteArtist>(limit)
+            val chosenNorms = HashSet<String>(limit * 2)
+
+            fun tryPickNorm(normName: String): Boolean {
+                if (selected.size >= limit) return false
+                val w = eligibleWeightByNorm[normName] ?: return false
+                if (!chosenNorms.add(normName)) return false
+                selected.add(toRemoteArtist(normName, w))
+                return true
+            }
+
+            // Guarantee broad scene coverage when a user has hundreds of liked artists across many clusters.
+            val diversityCap = minOf(limit / 2, 24)
+            val sortedClusters = clusters.clusters.sortedByDescending { it.weight }
+            for (cluster in sortedClusters) {
+                if (selected.size >= diversityCap) break
+                var pickedInCluster = 0
+                val clusterSlots = ArrayList<Int>(cluster.anchorSlots.size + 1).apply {
+                    add(cluster.medoidSlot)
+                    for (s in cluster.anchorSlots) {
+                        if (s != cluster.medoidSlot) add(s)
+                    }
+                }
+                for (slot in clusterSlots) {
+                    if (pickedInCluster >= 2 || selected.size >= diversityCap) break
+                    if (slot !in 0 until vectorMap.artistCount) continue
+                    val norm = normalizeTrackTastePart(vectorMap.displayName(slot))
+                    if (norm.isNotEmpty() && tryPickNorm(norm)) {
+                        pickedInCluster++
+                    }
+                }
+            }
+
+            for ((normName, _) in eligible) {
+                if (selected.size >= limit) break
+                tryPickNorm(normName)
+            }
+            return selected
         }
 
         internal fun buildSuppressionLists(
@@ -229,9 +294,10 @@ internal class RemoteWaveRequestBuilder(
             sessionMood: OurWaveSessionSnapshot,
             vectorMap: ArtistVectorMap?,
             repulsionRing: SessionRepulsionRing? = null,
+            collectionSignals: UserCollectionTasteBundle = UserCollectionTasteBundle.EMPTY,
         ): RemoteSuppressionLists {
             val positiveAnchorArtistKeys = extractPositiveAnchorArtistKeys(sessionMood)
-            val likedArtistKeys = extractLikedArtistKeys(likes)
+            val likedArtistKeys = extractLikedArtistKeys(likes, collectionSignals.protectedArtistKeys)
 
             val dislikedSet = LinkedHashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS)
             val dislikedLower = HashSet<String>(RecSysWaveClient.MAX_DISLIKED_ARTISTS * 2)
@@ -394,13 +460,19 @@ internal class RemoteWaveRequestBuilder(
                 .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart)?.takeIf { n -> n.isNotEmpty() } }
                 .toHashSet()
 
-        private fun extractLikedArtistKeys(likes: List<LikedTrackEntry>): HashSet<String> =
-            HashSet<String>(likes.size * 2).apply {
+        private fun extractLikedArtistKeys(
+            likes: List<LikedTrackEntry>,
+            extraProtectedKeys: Set<String> = emptySet(),
+        ): HashSet<String> =
+            HashSet<String>(likes.size * 2 + extraProtectedKeys.size).apply {
                 for (entry in likes) {
                     for (rawArt in entry.artist.split(",")) {
                         val norm = normalizeTrackTastePart(rawArt)
                         if (norm.isNotEmpty()) add(norm)
                     }
+                }
+                for (key in extraProtectedKeys) {
+                    if (key.isNotEmpty()) add(key)
                 }
             }
     }

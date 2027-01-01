@@ -1,5 +1,7 @@
 package io.github.audiz.wave
 
+import io.github.audiz.likes.LikedAlbumEntry
+import io.github.audiz.likes.LikedArtistEntry
 import io.github.audiz.likes.LikedTrackEntry
 import io.github.audiz.likes.buildTrackTasteLookupKeys
 import io.github.audiz.likes.normalizeTrackTastePart
@@ -31,6 +33,8 @@ data class TasteArtistStat(
     val completedCount: Int,
     val topNeighbors: List<String>,
     val neighbors: List<TasteArtistNeighbor> = emptyList(),
+    val isFavoriteArtist: Boolean = false,
+    val likedAlbumsCount: Int = 0,
 )
 
 data class TasteTrackStat(
@@ -62,6 +66,8 @@ data class TasteStatisticsSnapshot(
     val estimatedListeningMinutes: Long = 0L,
     val likesCount: Int = 0,
     val softLikesCount: Int = 0,
+    val likedCollectionArtistsCount: Int = 0,
+    val likedCollectionAlbumsCount: Int = 0,
     val graphArtistCount: Int = 0,
     val graphEdgeCount: Int = 0,
     val likedArtistsCovered: Int = 0,
@@ -145,11 +151,15 @@ object TasteStatisticsBuilder {
         graphEdges: Map<String, Map<String, Float>>,
         traceLines: List<String> = emptyList(),
         nowMs: Long = 0L,
+        likedArtists: List<LikedArtistEntry> = emptyList(),
+        likedAlbums: List<LikedAlbumEntry> = emptyList(),
     ): TasteStatisticsSnapshot {
         val likedLookupKeys = HashSet<String>(likes.size * 4)
         val displayArtistByNorm = HashMap<String, String>()
         val artistLikes = HashMap<String, Int>()
         val artistCompleted = HashMap<String, Int>()
+        val favoriteArtistSet = HashSet<String>()
+        val artistLikedAlbums = HashMap<String, Int>()
         val genreWeights = HashMap<String, Int>()
         val decadeWeights = HashMap<Int, Int>()
         val sourceWeights = HashMap<String, Int>()
@@ -183,6 +193,44 @@ object TasteStatisticsBuilder {
                 }
             }
             val year = like.year ?: 0
+            if (year in 1950..2035) {
+                val decade = (year / 10) * 10
+                decadeWeights[decade] = (decadeWeights[decade] ?: 0) + 1
+            }
+        }
+
+        for (artist in likedArtists) {
+            val norm = registerDisplayArtist(artist.name)
+            if (norm.isNotEmpty()) {
+                likedPrimaryArtists.add(norm)
+                favoriteArtistSet.add(norm)
+            }
+            for (g in artist.genres) {
+                val gNorm = normalizeTrackTastePart(g)
+                if (gNorm.isNotEmpty()) {
+                    genreWeights[gNorm] = (genreWeights[gNorm] ?: 0) + 1
+                }
+            }
+        }
+
+        var nonCompilationAlbumCount = 0
+        for (album in likedAlbums) {
+            if (album.isCompilation || album.artists.isEmpty()) continue
+            nonCompilationAlbumCount++
+            val primaryRaw = album.artists.firstOrNull()?.name.orEmpty()
+            val primaryNorm = registerDisplayArtist(primaryRaw)
+            if (primaryNorm.isNotEmpty()) {
+                likedPrimaryArtists.add(primaryNorm)
+                artistLikedAlbums[primaryNorm] = (artistLikedAlbums[primaryNorm] ?: 0) + 1
+            }
+            val genre = album.genre?.trim()?.takeIf { it.isNotEmpty() }
+            if (genre != null) {
+                val gNorm = normalizeTrackTastePart(genre)
+                if (gNorm.isNotEmpty()) {
+                    genreWeights[gNorm] = (genreWeights[gNorm] ?: 0) + 2
+                }
+            }
+            val year = album.year ?: 0
             if (year in 1950..2035) {
                 val decade = (year / 10) * 10
                 decadeWeights[decade] = (decadeWeights[decade] ?: 0) + 1
@@ -344,15 +392,24 @@ object TasteStatisticsBuilder {
             }
 
         // Топ артистов + до 10 соседей из графа с весом в %
-        val allArtists = HashSet<String>(artistLikes.size + artistCompleted.size)
+        val allArtists = HashSet<String>(
+            artistLikes.size + artistCompleted.size + favoriteArtistSet.size + artistLikedAlbums.size,
+        )
         allArtists.addAll(artistLikes.keys)
         allArtists.addAll(artistCompleted.keys)
+        allArtists.addAll(favoriteArtistSet)
+        allArtists.addAll(artistLikedAlbums.keys)
         val scoredArtists = allArtists.map { norm ->
             val l = artistLikes[norm] ?: 0
             val c = artistCompleted[norm] ?: 0
-            val score = l * 2.5f + c * 1.0f
+            val favBonus = if (norm in favoriteArtistSet) 2.0f else 0f
+            val albumsCnt = artistLikedAlbums[norm] ?: 0
+            val score = l * 2.5f + c * 1.0f + favBonus + albumsCnt * 1.2f
             Triple(norm, score, l to c)
-        }.sortedByDescending { it.second }.take(20)
+        }.sortedWith(
+            compareByDescending<Triple<String, Float, Pair<Int, Int>>> { it.second }
+                .thenBy { displayArtistByNorm[it.first] ?: it.first },
+        ).take(20)
         val maxArtistScore = scoredArtists.firstOrNull()?.second?.coerceAtLeast(1f) ?: 1f
         val topArtists = scoredArtists.map { (norm, score, counts) ->
             val detailedNeighbors = graphEdges[norm]
@@ -374,6 +431,8 @@ object TasteStatisticsBuilder {
                 completedCount = counts.second,
                 topNeighbors = detailedNeighbors.take(3).map { it.name },
                 neighbors = detailedNeighbors,
+                isFavoriteArtist = norm in favoriteArtistSet,
+                likedAlbumsCount = artistLikedAlbums[norm] ?: 0,
             )
         }
 
@@ -449,6 +508,8 @@ object TasteStatisticsBuilder {
             estimatedListeningMinutes = estimatedListeningMs / 60_000L,
             likesCount = likes.size,
             softLikesCount = softLikedList.size,
+            likedCollectionArtistsCount = favoriteArtistSet.size,
+            likedCollectionAlbumsCount = nonCompilationAlbumCount,
             graphArtistCount = graphEdges.size,
             graphEdgeCount = totalGraphEdges,
             likedArtistsCovered = likedArtistsCovered,

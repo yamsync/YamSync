@@ -9,6 +9,7 @@ import io.github.audiz.DispatcherIO
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.likes.HiddenRecommendationsStore
 import io.github.audiz.likes.LikedTracksStore
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.NewReleaseAlbum
 import io.github.audiz.models.PlaylistInfo
@@ -37,6 +38,9 @@ internal class HomeFeedCoordinator(
     private val getEditorialPlaylists: () -> List<PlaylistInfo>,
     private val fetchEditorialTracks: suspend (String?, Long, Long, Int) -> List<FullTrackInfo>,
     private val isTrackExcluded: (FullTrackInfo) -> Boolean,
+    private val isArtistHidden: (String) -> Boolean = { artist -> getHiddenRecommendationsStore().isArtistHidden(artist) },
+    private val awaitCollectionStoreLoaded: suspend () -> Unit = {},
+    private val getCollectionSignals: () -> UserCollectionTasteBundle = { UserCollectionTasteBundle.EMPTY },
 ) {
     private val youTubeNewReleasesCoordinator by lazy {
         YouTubeNewReleasesCoordinator(
@@ -45,8 +49,10 @@ internal class HomeFeedCoordinator(
             likedTracksStore = getLikedTracksStore(),
             recentPlaybackHistory = recentPlaybackHistory,
             artistSimilarityStore = artistSimilarityStore,
-            isArtistHidden = { artist -> getHiddenRecommendationsStore().isArtistHidden(artist) },
+            isArtistHidden = isArtistHidden,
             getMusicStoragePath = getMusicStoragePath,
+            awaitCollectionStoreLoaded = awaitCollectionStoreLoaded,
+            getCollectionSignals = getCollectionSignals,
         )
     }
 
@@ -91,6 +97,12 @@ internal class HomeFeedCoordinator(
         if (latestHistoryCoverUri?.let { !repository.isImageUrlAllowed(it) } == true) {
             latestHistoryCoverUri = null
             refreshLatestHistoryCover()
+        }
+    }
+
+    fun refreshYouTubeNewReleasesIfEmpty() {
+        if (youtubeNewReleases.isEmpty() && isYouTubeEnabled()) {
+            refreshYouTubeNewReleases(force = true)
         }
     }
 

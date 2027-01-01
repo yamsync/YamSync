@@ -4,6 +4,7 @@ import io.github.audiz.DispatcherIO
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.generateRandomSessionToken
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.localTimezoneOffsetMs
 import io.github.audiz.readTextFile
 import io.github.audiz.synchronized
@@ -39,6 +40,7 @@ internal class TasteModelStore(
         val mapVersion: Int,
         val replicaGeneration: Long,
         val likesVersion: Long,
+        val collectionVersion: Long,
         val hiddenVersion: Long,
     )
 
@@ -210,6 +212,8 @@ internal class TasteModelStore(
         getLikes: () -> List<LikedTrackEntry>,
         hiddenVersion: Long,
         getHiddenArtists: () -> Collection<String>,
+        collectionVersion: Long = 0L,
+        getCollectionSignals: () -> UserCollectionTasteBundle = { UserCollectionTasteBundle.EMPTY },
     ): TasteClusterSnapshot {
         if (map == null) return TasteClusterSnapshot.EMPTY
         val now = nowMs()
@@ -220,6 +224,7 @@ internal class TasteModelStore(
                 mapVersion = map.version,
                 replicaGeneration = replicaGeneration,
                 likesVersion = likesVersion,
+                collectionVersion = collectionVersion,
                 hiddenVersion = hiddenVersion,
             )
             val hit = if (clusterCacheKey == k && clusterCache.basisEpoch == map.basisEpoch) clusterCache else null
@@ -228,6 +233,7 @@ internal class TasteModelStore(
                     it.basisEpoch == map.basisEpoch &&
                     it.mapVersion == map.version &&
                     it.likesVersion == likesVersion &&
+                    it.collectionVersion == collectionVersion &&
                     it.dayBucket == dayBucket
             }
             Quad(k, hit, warm, aggregatedCache)
@@ -239,6 +245,8 @@ internal class TasteModelStore(
             likes = getLikes(),
             nowMs = now,
             likesVersion = likesVersion,
+            collectionSignals = getCollectionSignals(),
+            collectionVersion = collectionVersion,
         )
         val rebuilt = MicroAiCrdt.rebuildClusters(
             map = map,
@@ -262,6 +270,7 @@ internal class TasteModelStore(
         map: ArtistVectorMap?,
         likes: List<LikedTrackEntry>,
         hiddenArtistNames: Collection<String> = emptyList(),
+        collectionSignals: UserCollectionTasteBundle = UserCollectionTasteBundle.EMPTY,
     ): TasteClusterSnapshot {
         if (map == null) return TasteClusterSnapshot.EMPTY
         val agg = snapshotAggregated()
@@ -271,6 +280,7 @@ internal class TasteModelStore(
             likes = likes,
             hiddenArtistNames = hiddenArtistNames,
             nowMs = nowMs(),
+            collectionSignals = collectionSignals,
         )
     }
 

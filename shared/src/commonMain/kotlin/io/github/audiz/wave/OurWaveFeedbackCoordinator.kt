@@ -4,6 +4,7 @@ import io.github.audiz.currentTimeMillis
 import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.localTimezoneOffsetMs
 import io.github.audiz.models.FullTrackInfo
@@ -31,6 +32,8 @@ internal data class OurWaveRuntimeDeps(
     val getArtistVectorMap: () -> ArtistVectorMap? = { null },
     val getLikedTracksVersion: () -> Long = { -1L },
     val getLikedTracksSnapshot: () -> List<LikedTrackEntry> = { emptyList() },
+    val getCollectionVersion: () -> Long = { 0L },
+    val getCollectionSignalsSnapshot: () -> UserCollectionTasteBundle = { UserCollectionTasteBundle.EMPTY },
     val getHiddenArtistsVersion: () -> Long = { -1L },
     val getHiddenArtistsSnapshot: () -> Set<String> = { emptySet() },
     val getSimilarityGraphSnapshot: () -> ArtistSimilarityGraph = { ArtistSimilarityGraph.EMPTY },
@@ -238,6 +241,8 @@ internal class OurWaveFeedbackCoordinator(
             similarityGraph = deps.getSimilarityGraphSnapshot(),
             likesVersion = deps.getLikedTracksVersion(),
             getLikes = deps.getLikedTracksSnapshot,
+            collectionVersion = deps.getCollectionVersion(),
+            getCollectionSignals = deps.getCollectionSignalsSnapshot,
             hiddenVersion = deps.getHiddenArtistsVersion(),
             getHiddenArtists = deps.getHiddenArtistsSnapshot,
             resolveTrackVector = deps.remoteWaveCoordinator?.let { rc -> { id -> rc.trackVectorFor(id) } },

@@ -3,6 +3,7 @@ package io.github.audiz.wave
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
 import io.github.audiz.likes.PROVIDER_YOUTUBE
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.likes.toPlaybackTrackInfo
 import io.github.audiz.models.FullTrackInfo
@@ -24,6 +25,7 @@ internal object OurWaveSeedSelector {
         softLikedEntries: List<TrackPlayStatEntry> = emptyList(),
         recentHighSkipArtists: Map<String, Float> = emptyMap(),
         explicitPositiveArtists: Map<String, Float> = emptyMap(),
+        collectionSignals: UserCollectionTasteBundle = UserCollectionTasteBundle.EMPTY,
     ): OurWaveTasteProfile {
         val artistWeights = HashMap<String, Float>()
         val genreWeights = HashMap<String, Float>()
@@ -43,6 +45,21 @@ internal object OurWaveSeedSelector {
             val normGenre = entry.genre?.let(::normalizeTrackTastePart).orEmpty()
             if (normGenre.isNotEmpty()) {
                 genreWeights[normGenre] = (genreWeights[normGenre] ?: 0f) + freshness
+            }
+        }
+
+        for (sig in collectionSignals.artistSignals) {
+            if (!sig.isExplicitlyLiked || sig.normKey.isEmpty() || sig.weight <= 0f) continue
+            val existing = artistWeights[sig.normKey] ?: 0f
+            artistWeights[sig.normKey] = if (existing > 0f) {
+                maxOf(existing, sig.weight) + 0.5f
+            } else {
+                sig.weight
+            }
+        }
+        for ((normGenre, weight) in collectionSignals.genreWeights) {
+            if (normGenre.isNotEmpty() && weight > 0f) {
+                genreWeights[normGenre] = (genreWeights[normGenre] ?: 0f) + weight
             }
         }
 
@@ -74,6 +91,17 @@ internal object OurWaveSeedSelector {
         }
 
         val likedArtistWeights = HashMap(artistWeights)
+
+        for (sig in collectionSignals.artistSignals) {
+            if (sig.isExplicitlyLiked || sig.normKey.isEmpty() || sig.weight <= 0f) continue
+            val existing = artistWeights[sig.normKey] ?: 0f
+            artistWeights[sig.normKey] = if (existing > 0f) {
+                existing + minOf(0.6f, sig.weight * 0.35f)
+            } else {
+                sig.weight
+            }
+        }
+
         for ((artist, score) in implicitArtistScores) {
             if (artist.isNotBlank()) {
                 val likedBase = likedArtistWeights[artist]
@@ -426,6 +454,7 @@ internal object OurWaveSeedSelector {
         if (sessionMood.phase != WaveMoodPhase.EXPLORING) return emptyList()
         if (mode != OurWaveMode.PERSONAL) return emptyList()
         for (seed in seedTracks) {
+            if (seed.id.startsWith("artist_seed:") || seed.title.isBlank()) continue
             val resolvedVid = resolvedVideoIdsBySeedId[seed.id]
             val playable = if (seed.id.startsWith("liked:")) {
                 if (resolvedVid.isNullOrBlank()) continue

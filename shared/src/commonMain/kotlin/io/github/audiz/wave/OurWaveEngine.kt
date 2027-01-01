@@ -9,6 +9,7 @@ import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
 import io.github.audiz.likes.LikedTracksStore
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LocalPlaylist
@@ -65,6 +66,10 @@ class OurWaveEngine internal constructor(
     private val shouldSkipTrack: (FullTrackInfo) -> Boolean,
     private val isRecentRepeat: (FullTrackInfo) -> Boolean,
     private val awaitHiddenStoreLoaded: suspend () -> Unit = {},
+    private val awaitCollectionStoreLoaded: suspend () -> Unit = {},
+    private val awaitInitialCollectionSyncIfNeeded: suspend () -> Unit = {},
+    private val getCollectionVersion: () -> Long = { 0L },
+    private val getCollectionSignals: (likedTracksCount: Int, localFallbackTracks: List<FullTrackInfo>) -> UserCollectionTasteBundle = { _, _ -> UserCollectionTasteBundle.EMPTY },
     private val artistSimilarityStore: ArtistSimilarityStore? = null,
     private val getLocalPlaylists: () -> List<LocalPlaylist> = { emptyList() },
     private val checkYouTubeAvailable: suspend () -> Boolean = { true },
@@ -133,6 +138,8 @@ class OurWaveEngine internal constructor(
         tasteModelStore = tasteModelStore,
         getSessionRepulsionRing = getSessionRepulsionRing,
         getLikedTracksVersion = getLikedTracksVersion,
+        getCollectionVersion = getCollectionVersion,
+        getCollectionSignals = { getCollectionSignals(likedTracksStore.count, emptyList()) },
         getHiddenArtistsVersion = getHiddenArtistsVersion,
         getHiddenArtists = getHiddenArtists,
         getAiFilterMode = getAiFilterMode,
@@ -155,6 +162,7 @@ class OurWaveEngine internal constructor(
         traceLogger = traceLogger,
         getSessionRepulsionRing = getSessionRepulsionRing,
         getLikedTracksVersion = getLikedTracksVersion,
+        getCollectionVersion = getCollectionVersion,
         getHiddenArtistsVersion = getHiddenArtistsVersion,
         getHiddenArtists = getHiddenArtists,
         getAiFilterMode = getAiFilterMode,
@@ -234,6 +242,7 @@ class OurWaveEngine internal constructor(
         likedTracksStore.awaitLoaded()
         recentPlaybackHistory.awaitLoaded()
         awaitHiddenStoreLoaded()
+        awaitCollectionStoreLoaded()
         artistSimilarityStore?.awaitLoaded()
         trackPlayStatsStore?.awaitLoaded()
 
@@ -243,25 +252,33 @@ class OurWaveEngine internal constructor(
         val fatiguedKeys = statsView.fatiguedKeys(now)
         val softLikedEntries = statsView.softLikedEntries(minCompletions = 2)
         val likes = likedTracksStore.allEntriesSortedNewestFirst()
+        if (likes.isEmpty() && !isBackgroundPrefetch && mode != OurWaveMode.OFFLINE && !OurWaveSeeds.isLibraryMode(mode)) {
+            awaitInitialCollectionSyncIfNeeded()
+        }
+        val baseCollectionSignals = getCollectionSignals(likes.size, emptyList())
         val explicitPositiveArtists = tasteModelStore?.snapshotAggregated()?.artistTaste
             ?.entries
             ?.asSequence()
             ?.filter { it.key.isNotBlank() && it.value.posW >= 1.0f && it.value.posW > it.value.negW * 1.5f }
             ?.associate { it.key to it.value.posW.coerceAtMost(3.0f) }
             .orEmpty()
-        val profile = OurWaveRanker.buildTasteProfile(
+        val implicitArtistScores = recentPlaybackHistory.artistImplicitScores(
+            currentNowMs = now,
+            fatiguedTrackKeys = fatiguedKeys,
+        )
+        val recentHighSkipArtists = recentPlaybackHistory.artistRecentSkipRatios(
+            currentNowMs = now,
+            fatiguedTrackKeys = fatiguedKeys,
+        )
+        var collectionSignals = baseCollectionSignals
+        var profile = OurWaveRanker.buildTasteProfile(
             likes = likes,
-            implicitArtistScores = recentPlaybackHistory.artistImplicitScores(
-                currentNowMs = now,
-                fatiguedTrackKeys = fatiguedKeys,
-            ),
+            implicitArtistScores = implicitArtistScores,
             nowMs = now,
             softLikedEntries = softLikedEntries,
-            recentHighSkipArtists = recentPlaybackHistory.artistRecentSkipRatios(
-                currentNowMs = now,
-                fatiguedTrackKeys = fatiguedKeys,
-            ),
+            recentHighSkipArtists = recentHighSkipArtists,
             explicitPositiveArtists = explicitPositiveArtists,
+            collectionSignals = collectionSignals,
         )
         val excludedNormalized = excludedIds.mapTo(HashSet()) { normalizeCanonicalTrackId(it) }
         val excludedTasteKeys = HashSet<String>(recentPastTracks.size * 2)
@@ -312,7 +329,23 @@ class OurWaveEngine internal constructor(
             )
         }
 
-        val (userLikesCyrillicRatio, _) = OurWaveRanker.computeScriptRatios(likes)
+        if (likes.size + collectionSignals.protectedArtistKeys.size < 10 && downloaded.isNotEmpty()) {
+            collectionSignals = getCollectionSignals(likes.size, downloaded)
+            profile = OurWaveRanker.buildTasteProfile(
+                likes = likes,
+                implicitArtistScores = implicitArtistScores,
+                nowMs = now,
+                softLikedEntries = softLikedEntries,
+                recentHighSkipArtists = recentHighSkipArtists,
+                explicitPositiveArtists = explicitPositiveArtists,
+                collectionSignals = collectionSignals,
+            )
+        }
+
+        val (userLikesCyrillicRatio, _) = OurWaveRanker.computeScriptRatios(
+            likes = likes,
+            fallbackArtistNames = collectionSignals.artistSignals.map { it.displayName },
+        )
         val isExploringRotation = sessionMood.phase == WaveMoodPhase.EXPLORING && mode != OurWaveMode.TRACK
         val onlineSimilarityGraph = artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY
         val seedTracks = OurWaveSeedPlanner.selectSeedTracks(
@@ -328,6 +361,7 @@ class OurWaveEngine internal constructor(
             similarityGraph = onlineSimilarityGraph,
             isTrackDisliked = isTrackDisliked,
             now = now,
+            collectionSignals = collectionSignals,
         )
 
         val vectorMap = getArtistVectorMap()
@@ -378,6 +412,7 @@ class OurWaveEngine internal constructor(
                 isBackgroundPrefetch = isBackgroundPrefetch,
                 sbAssignment = expAssignment,
                 abTestEnabled = batchAbTestFlag,
+                collectionSignals = collectionSignals,
             )
             if (remoteResult != null) return remoteResult
             remoteServerFailedFallback = true
@@ -404,6 +439,7 @@ class OurWaveEngine internal constructor(
                 youtubeAvailable = youtubeAvailable,
                 onlineSimilarityGraph = onlineSimilarityGraph,
                 remoteCoordinator = remoteCoordinator,
+                collectionSignals = collectionSignals,
                 now = now,
             )
         } else {
@@ -633,6 +669,7 @@ class OurWaveEngine internal constructor(
         youtubeAvailable: Boolean,
         onlineSimilarityGraph: ArtistSimilarityGraph,
         remoteCoordinator: RemoteWaveCoordinator?,
+        collectionSignals: UserCollectionTasteBundle = UserCollectionTasteBundle.EMPTY,
         now: Long,
     ): VectorPoolAttempt {
         val hidden = getHiddenArtists()
@@ -643,7 +680,16 @@ class OurWaveEngine internal constructor(
             getLikes = { likes },
             hiddenVersion = getHiddenArtistsVersion(),
             getHiddenArtists = { hidden },
-        ) ?: MicroAiCrdt.rebuildClusters(vectorMap, aggTaste, likes, hidden, now)
+            collectionVersion = getCollectionVersion(),
+            getCollectionSignals = { collectionSignals },
+        ) ?: MicroAiCrdt.rebuildClusters(
+            map = vectorMap,
+            aggregated = aggTaste,
+            likes = likes,
+            hiddenArtistNames = hidden,
+            nowMs = now,
+            collectionSignals = collectionSignals,
+        )
         val repulsionRing = getSessionRepulsionRing() ?: SessionRepulsionRing()
         val recentNamesForSelect = recentPastTracks.mapNotNull { it.artists.firstOrNull()?.name }
         val localCatalog = LocalTrackCatalog(

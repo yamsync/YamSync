@@ -4,6 +4,7 @@ import io.github.audiz.DispatcherIO
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.likes.LikedTracksStore
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.models.NewReleaseAlbum
 import io.github.audiz.player.RecentPlaybackHistory
@@ -147,6 +148,8 @@ internal class YouTubeNewReleasesCoordinator(
     private val artistSimilarityStore: ArtistSimilarityStore,
     private val isArtistHidden: (String) -> Boolean,
     private val getMusicStoragePath: () -> String,
+    private val awaitCollectionStoreLoaded: suspend () -> Unit = {},
+    private val getCollectionSignals: () -> UserCollectionTasteBundle = { UserCollectionTasteBundle.EMPTY },
     private val readStorage: (String) -> String? = ::readTextFile,
     private val writeStorage: (String, String) -> Boolean = ::writeTextFileAtomic,
     private val nowMs: () -> Long = ::currentTimeMillis,
@@ -174,18 +177,30 @@ internal class YouTubeNewReleasesCoordinator(
         }
 
         likedTracksStore.awaitLoaded()
+        awaitCollectionStoreLoaded()
         recentPlaybackHistory.awaitLoaded()
         artistSimilarityStore.awaitLoaded()
 
         val likes = likedTracksStore.allEntriesSortedNewestFirst()
+        val collectionSignals = getCollectionSignals()
         val implicit = recentPlaybackHistory.artistImplicitScores(currentNowMs = now)
-        val profile = OurWaveRanker.buildTasteProfile(likes, implicit, now)
+        val profile = OurWaveRanker.buildTasteProfile(
+            likes = likes,
+            implicitArtistScores = implicit,
+            nowMs = now,
+            collectionSignals = collectionSignals,
+        )
 
         val displayNameByNorm = HashMap<String, String>()
         for (entry in likes) {
             val raw = entry.artist.substringBefore(",").trim()
             val norm = normalizeTrackTastePart(raw)
             if (norm.isNotEmpty() && norm !in displayNameByNorm) displayNameByNorm[norm] = raw
+        }
+        for (sig in collectionSignals.artistSignals) {
+            if (sig.normKey.isNotEmpty() && sig.displayName.isNotBlank() && sig.normKey !in displayNameByNorm) {
+                displayNameByNorm[sig.normKey] = sig.displayName
+            }
         }
         for (hist in recentPlaybackHistory.toUniqueTracksNewestFirst()) {
             val raw = hist.artists.firstOrNull()?.name?.trim().orEmpty()

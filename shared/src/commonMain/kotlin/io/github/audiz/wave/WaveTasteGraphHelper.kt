@@ -1,6 +1,7 @@
 package io.github.audiz.wave
 
 import io.github.audiz.likes.LikedTracksStore
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.TrackPlayStatsStore
@@ -10,6 +11,7 @@ internal class WaveTasteGraphHelper(
     private val likedTracksStore: LikedTracksStore,
     private val trackPlayStatsStore: TrackPlayStatsStore,
     private val artistSimilarityStore: ArtistSimilarityStore,
+    private val getCollectionSignals: () -> UserCollectionTasteBundle = { UserCollectionTasteBundle.EMPTY },
 ) {
     private data class CachedArtistGenreFamilies(
         val likesMutationVersion: Long,
@@ -22,13 +24,21 @@ internal class WaveTasteGraphHelper(
     fun collectCoreTasteArtists(): Set<String> {
         val (_, likes) = likedTracksStore.allEntriesUnorderedSnapshot()
         val softLikedArtists = trackPlayStatsStore.snapshot().softLikedPrimaryArtists(minCompletions = 2)
-        if (likes.isEmpty() && softLikedArtists.isEmpty()) return emptySet()
-        val core = HashSet<String>(likes.size + softLikedArtists.size)
+        val collectionSignals = getCollectionSignals()
+        if (likes.isEmpty() && softLikedArtists.isEmpty() && collectionSignals.protectedArtistKeys.isEmpty()) {
+            return emptySet()
+        }
+        val core = HashSet<String>(likes.size + softLikedArtists.size + collectionSignals.protectedArtistKeys.size)
         for (like in likes) {
             val primary = like.artist.substringBefore(",").trim()
             if (primary.isNotEmpty()) core.add(primary)
         }
         core.addAll(softLikedArtists)
+        for (sig in collectionSignals.artistSignals) {
+            if (sig.isExplicitlyLiked && sig.displayName.isNotBlank()) {
+                core.add(sig.displayName)
+            }
+        }
         return core
     }
 

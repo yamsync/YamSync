@@ -86,9 +86,34 @@ internal fun TasteStatisticsContent(
                 (data.likedArtistsCovered * 100) / data.likedArtistsTotal
             } else 0
 
+            val favoritesCard = when {
+                data.likesCount == 0 && data.likedCollectionArtistsCount > 0 -> Triple(
+                    "Любимые",
+                    "${data.likedCollectionArtistsCount}",
+                    if (data.likedCollectionAlbumsCount > 0) {
+                        "артистов · ${data.likedCollectionAlbumsCount} альб."
+                    } else {
+                        "любимых артистов"
+                    },
+                )
+                data.likedCollectionArtistsCount > 0 -> Triple(
+                    "Любимые",
+                    "${data.likesCount}",
+                    if (data.softLikesCount > 0) {
+                        "арт. ${data.likedCollectionArtistsCount} · +${data.softLikesCount}"
+                    } else {
+                        "артистов: ${data.likedCollectionArtistsCount}"
+                    },
+                )
+                else -> Triple(
+                    "Любимые",
+                    "${data.likesCount}",
+                    if (data.softLikesCount > 0) "+${data.softLikesCount} мягких" else "в библиотеке",
+                )
+            }
             val cards = listOf(
                 Triple("Дослушано", "${data.totalCompletedPlays}", formatListeningDuration(data.estimatedListeningMinutes)),
-                Triple("Любимые", "${data.likesCount}", if (data.softLikesCount > 0) "+${data.softLikesCount} мягких" else "в библиотеке"),
+                favoritesCard,
                 Triple("Граф вкуса", "${data.graphArtistCount}", if (data.likedArtistsTotal > 0) "покрытие $coveragePct%" else "${data.graphEdgeCount} связей"),
                 Triple("Точность волны", data.waveLockedHitRatePercent?.let { "$it%" } ?: "—", if (data.waveEvaluatedTracks > 0) "оценок: ${data.waveEvaluatedTracks}" else "мало данных"),
             )
@@ -741,7 +766,12 @@ private fun ArtistGraphRow(
                 modifier = Modifier.weight(1f),
             )
             val badges = buildList {
-                if (artist.likesCount > 0) add("♥ ${artist.likesCount}")
+                if (artist.likesCount > 0) {
+                    add("♥ ${artist.likesCount}")
+                } else if (artist.isFavoriteArtist) {
+                    add("★ любимый")
+                }
+                if (artist.likedAlbumsCount > 0) add("альб. ${artist.likedAlbumsCount}")
                 if (artist.completedCount > 0) add("▶ ${artist.completedCount}")
             }.joinToString(" · ")
             if (badges.isNotEmpty()) {

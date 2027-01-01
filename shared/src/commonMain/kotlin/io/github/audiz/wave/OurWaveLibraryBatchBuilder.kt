@@ -4,6 +4,7 @@ import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.likes.LikedTrackEntry
+import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.models.LocalPlaylist
@@ -38,6 +39,8 @@ internal class OurWaveLibraryBatchBuilder(
     private val tasteModelStore: TasteModelStore?,
     private val getSessionRepulsionRing: () -> SessionRepulsionRing?,
     private val getLikedTracksVersion: () -> Long,
+    private val getCollectionVersion: () -> Long = { 0L },
+    private val getCollectionSignals: () -> UserCollectionTasteBundle = { UserCollectionTasteBundle.EMPTY },
     private val getHiddenArtistsVersion: () -> Long,
     private val getHiddenArtists: () -> Set<String>,
     private val getAiFilterMode: () -> AiFilterMode,
@@ -560,7 +563,10 @@ internal class OurWaveLibraryBatchBuilder(
             } else {
                 coreTracks.take(2)
             }
-            val (userLikesCyrillicRatio, _) = OurWaveRanker.computeScriptRatios(likes)
+            val (userLikesCyrillicRatio, _) = OurWaveRanker.computeScriptRatios(
+                likes = likes,
+                fallbackArtistNames = getCollectionSignals().artistSignals.map { it.displayName },
+            )
             val ytRadio = radioCollector.collectYouTubeRadioCandidates(
                 seedTracks = radioSeeds,
                 userLikesCyrillicRatio = userLikesCyrillicRatio,
@@ -657,14 +663,25 @@ internal class OurWaveLibraryBatchBuilder(
         likes: List<LikedTrackEntry>,
         hidden: Set<String>,
         now: Long,
-    ): TasteClusterSnapshot =
-        tasteModelStore?.clustersFor(
+    ): TasteClusterSnapshot {
+        val signals = getCollectionSignals()
+        return tasteModelStore?.clustersFor(
             map = vectorMap,
             likesVersion = getLikedTracksVersion(),
             getLikes = { likes },
             hiddenVersion = getHiddenArtistsVersion(),
             getHiddenArtists = { hidden },
-        ) ?: MicroAiCrdt.rebuildClusters(vectorMap, aggTaste, likes, hidden, now)
+            collectionVersion = getCollectionVersion(),
+            getCollectionSignals = { signals },
+        ) ?: MicroAiCrdt.rebuildClusters(
+            map = vectorMap,
+            aggregated = aggTaste,
+            likes = likes,
+            hiddenArtistNames = hidden,
+            nowMs = now,
+            collectionSignals = signals,
+        )
+    }
 
     private fun computeLibraryTrackSimilarity(
         prevCore: FullTrackInfo,

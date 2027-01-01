@@ -67,16 +67,30 @@ internal object WaveTrackQualityFilter {
     fun hasOtherNonLatinScript(track: FullTrackInfo): Boolean =
         containsOtherNonLatinScript(track.title) || track.artists.any { containsOtherNonLatinScript(it.name) }
 
-    fun computeScriptRatios(likes: List<LikedTrackEntry>): Pair<Float, Float> {
-        if (likes.isEmpty()) return 0f to 0f
+    fun computeScriptRatios(
+        likes: List<LikedTrackEntry>,
+        fallbackArtistNames: Collection<String> = emptyList(),
+    ): Pair<Float, Float> {
+        val useFallback = likes.size < 10 && fallbackArtistNames.isNotEmpty()
+        if (likes.isEmpty() && !useFallback) return 0f to 0f
         var cyrillic = 0
         var other = 0
+        var total = 0
         for (entry in likes) {
             if (containsCyrillic(entry.artist) || containsCyrillic(entry.title)) cyrillic++
             if (containsOtherNonLatinScript(entry.artist) || containsOtherNonLatinScript(entry.title)) other++
+            total++
         }
-        val total = likes.size.toFloat()
-        return (cyrillic / total) to (other / total)
+        if (useFallback) {
+            for (name in fallbackArtistNames) {
+                if (name.isBlank()) continue
+                if (containsCyrillic(name)) cyrillic++
+                if (containsOtherNonLatinScript(name)) other++
+                total++
+            }
+        }
+        if (total == 0) return 0f to 0f
+        return (cyrillic.toFloat() / total.toFloat()) to (other.toFloat() / total.toFloat())
     }
 
     fun isKidsDefaultRadioTrack(track: FullTrackInfo): Boolean {

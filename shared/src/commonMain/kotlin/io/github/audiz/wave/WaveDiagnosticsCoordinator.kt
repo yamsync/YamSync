@@ -6,6 +6,8 @@ import androidx.compose.runtime.setValue
 import io.github.audiz.DispatcherIO
 import io.github.audiz.collectMusicStorageStats
 import io.github.audiz.currentTimeMillis
+import io.github.audiz.likes.LikedAlbumEntry
+import io.github.audiz.likes.LikedArtistEntry
 import io.github.audiz.likes.LikedTracksStore
 import io.github.audiz.player.TrackPlayStatsStore
 import io.github.audiz.readTextFile
@@ -33,6 +35,9 @@ internal class WaveDiagnosticsCoordinator(
     private val remoteWaveCoordinator: RemoteWaveCoordinator,
     private val isWaveTelemetryOptIn: () -> Boolean,
     private val getArtistVectorMap: () -> ArtistVectorMap?,
+    private val awaitCollectionStoreLoaded: suspend () -> Unit = {},
+    private val getLikedArtistsEntries: () -> List<LikedArtistEntry> = { emptyList() },
+    private val getLikedAlbumsEntries: () -> List<LikedAlbumEntry> = { emptyList() },
 ) {
     var tasteStatistics by mutableStateOf<TasteStatisticsSnapshot?>(null)
         private set
@@ -88,6 +93,8 @@ internal class WaveDiagnosticsCoordinator(
                         graphEdges = artistSimilarityStore.exportEdges(),
                         traceLines = traceLines,
                         nowMs = currentTimeMillis(),
+                        likedArtists = getLikedArtistsEntries(),
+                        likedAlbums = getLikedAlbumsEntries(),
                     ).copy(storageStats = collectMusicStorageStats(basePath))
                 }
                 tasteStatistics = snapshot
@@ -124,6 +131,8 @@ internal class WaveDiagnosticsCoordinator(
                         graphEdges = edges,
                         traceLines = traceLines,
                         nowMs = currentTimeMillis(),
+                        likedArtists = getLikedArtistsEntries(),
+                        likedAlbums = getLikedAlbumsEntries(),
                     ).copy(storageStats = collectMusicStorageStats(basePath))
                     val json = TasteStatisticsBuilder.buildExportJson(
                         snapshot = snap,
@@ -155,6 +164,7 @@ internal class WaveDiagnosticsCoordinator(
 
     private suspend fun awaitDataStoresLoaded() {
         likedTracksStore.awaitLoaded()
+        awaitCollectionStoreLoaded()
         trackPlayStatsStore.awaitLoaded()
         artistSimilarityStore.awaitLoaded()
     }
