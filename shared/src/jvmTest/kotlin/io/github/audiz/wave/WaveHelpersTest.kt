@@ -887,6 +887,80 @@ class WaveHelpersTest {
     }
 
     @Test
+    fun diversifierPreventsAdjacentSameArtistInOpenCapModesAndBackfillsSingleArtistPool() {
+        fun cand(id: String, artist: String, score: Float) = RankedWaveCandidate(
+            track = track(id, artist),
+            primaryArtist = artist,
+            originSeed = null,
+            isFamiliar = false,
+            baseScore = score,
+            vecScore = score,
+            artistW = 0f,
+            genreW = 0f,
+            moodW = 0f,
+            graphPos = 0f,
+            graphCool = 0f,
+            modeW = 0f,
+            freshW = 0f,
+            cooldownW = 0f,
+            vecW = score,
+            vecPos = 0f,
+            vecRep = 0f,
+            vecMeta = 0f,
+            jitter = 0f,
+        )
+
+        val multiArtistPool = buildList {
+            repeat(8) { i -> add(cand("m$i", "mental discipline", 12.0f - i * 0.1f)) }
+            repeat(4) { i -> add(cand("d$i", "depeche mode", 2.0f - i * 0.1f)) }
+            repeat(4) { i -> add(cand("c$i", "camouflage", 1.5f - i * 0.1f)) }
+        }
+        val picks = WaveQueueDiversifier.selectDiversified(
+            candidates = multiArtistPool,
+            useVectorScore = true,
+            limit = 10,
+            mode = OurWaveMode.OFFLINE,
+            focusedArtist = null,
+            maxPerArtistInBatch = 2,
+            hardMaxPerArtist = null,
+            minArtistSpacing = 2,
+            recentArtistNames = listOf("Mental Discipline"),
+            startsAfterFamiliar = false,
+            interleaveClusters = false,
+            canExplore = false,
+            safeEpsilon = 0f,
+            random = Random(1),
+        )
+        assertEquals(10, picks.size)
+        assertTrue(picks.first().candidate.primaryArtist != "mental discipline", "Slot 0 must not repeat immediate previous artist")
+        for (idx in 1 until picks.size) {
+            assertTrue(
+                picks[idx].candidate.primaryArtist != picks[idx - 1].candidate.primaryArtist,
+                "Found back-to-back artist repeat at $idx: ${picks.map { it.candidate.primaryArtist }}",
+            )
+        }
+
+        val singleArtistPool = (1..5).map { i -> cand("s$i", "mylene farmer", 5.0f - i * 0.1f) }
+        val singlePicks = WaveQueueDiversifier.selectDiversified(
+            candidates = singleArtistPool,
+            useVectorScore = true,
+            limit = 5,
+            mode = OurWaveMode.LIBRARY,
+            focusedArtist = null,
+            maxPerArtistInBatch = 2,
+            hardMaxPerArtist = null,
+            minArtistSpacing = 0,
+            recentArtistNames = emptyList(),
+            startsAfterFamiliar = false,
+            interleaveClusters = false,
+            canExplore = false,
+            safeEpsilon = 0f,
+            random = Random(1),
+        )
+        assertEquals(5, singlePicks.size, "Single-artist library pool must still fill the requested batch")
+    }
+
+    @Test
     fun trimWeakLockedCandidatesDropsLowTailWhileProtectingMultiArtistFloor() {
         fun cand(id: String, artist: String, score: Float, familiar: Boolean = false) = RankedWaveCandidate(
             track = track(id, artist),

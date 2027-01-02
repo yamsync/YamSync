@@ -721,6 +721,8 @@ internal object MicroAiCrdt {
             if (slot >= 0) dislikedSet.add(slot)
         }
         for (sig in bySlot.values) {
+            // Explicit likes protect an artist from automatic hard-ban; only explicit hide can ban them.
+            if (sig.likeCount > 0) continue
             val strictlySkipped = sig.negW >= 1.5f && sig.posW <= 0.01f
             val stronglyDisliked = sig.negW >= 2.0f && sig.negW > sig.posW * 1.5f
             if (strictlySkipped || stronglyDisliked) {

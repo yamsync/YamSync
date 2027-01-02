@@ -212,15 +212,33 @@ internal object OfflineWaveEngine32d {
                     TrackAnchorSim(track, bestSim, bestAnc, sameFam)
                 }
 
-                // Adaptive cone expansion so both huge (5,000) and small (30) disk libraries stay coherent and rich.
-                val coneTracks = when {
-                    measured.count { it.bestSim >= 0.25f } >= 10 ->
-                        measured.filter { it.bestSim >= 0.25f }
-                    measured.count { it.bestSim >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD } >= 8 ->
-                        measured.filter { it.bestSim >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD }
-                    measured.count { it.bestSim >= 0.06f || it.sameFamily } >= 6 ->
-                        measured.filter { it.bestSim >= 0.06f || it.sameFamily }
-                    else -> measured
+                val totalUniqueArtists = countUniqueArtists(eligibleTracks)
+                fun hasRichCone(subset: List<TrackAnchorSim>, minTracks: Int, desiredArtists: Int): Boolean {
+                    if (subset.size < minTracks) return false
+                    val requiredArtists = minOf(desiredArtists, totalUniqueArtists)
+                    if (requiredArtists <= 1) return true
+                    val artists = HashSet<String>(requiredArtists * 2)
+                    for (item in subset) {
+                        val artist = normalizeTrackTastePart(item.track.artists.firstOrNull()?.name.orEmpty())
+                        if (artist.isNotEmpty() && artists.add(artist) && artists.size >= requiredArtists) {
+                            return true
+                        }
+                    }
+                    return false
+                }
+
+                // Require both track count and artist variety so a single well-represented anchor cannot collapse the pool.
+                val tier1 = measured.filter { it.bestSim >= 0.25f }
+                val coneTracks = if (hasRichCone(tier1, minTracks = 10, desiredArtists = 4)) {
+                    tier1
+                } else {
+                    val tier2 = measured.filter { it.bestSim >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD }
+                    if (hasRichCone(tier2, minTracks = 8, desiredArtists = 3)) {
+                        tier2
+                    } else {
+                        val tier3 = measured.filter { it.bestSim >= 0.06f || it.sameFamily }
+                        if (hasRichCone(tier3, minTracks = 6, desiredArtists = 2)) tier3 else measured
+                    }
                 }
                 for (item in coneTracks) {
                     if (item.bestAnchorSlot >= 0 && item.bestSim >= ArtistVectorMap.LOCAL_SUBGENRE_THRESHOLD) {
@@ -290,7 +308,16 @@ internal object OfflineWaveEngine32d {
                     clusterTracks.add(track)
                 }
             }
-            val rawCandidates = if (clusterTracks.size >= 8) clusterTracks else eligibleTracks
+            val totalUniqueArtists = countUniqueArtists(eligibleTracks)
+            val minClusterArtists = minOf(3, totalUniqueArtists)
+            val rawCandidates = if (
+                clusterTracks.size >= 8 &&
+                (minClusterArtists <= 1 || countUniqueArtists(clusterTracks) >= minClusterArtists)
+            ) {
+                clusterTracks
+            } else {
+                eligibleTracks
+            }
             val finalCandidates = capLargeCandidatePool(rawCandidates, random)
             val uniqueArtists = countUniqueArtists(finalCandidates)
             return OfflineWavePlan32d(

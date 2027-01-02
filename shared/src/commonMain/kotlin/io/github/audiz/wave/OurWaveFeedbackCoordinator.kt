@@ -904,6 +904,7 @@ internal class OurWaveFeedbackCoordinator(
                 isActiveAnchorArtist = isActiveAnchorArtist,
                 // Keep calibrated feature weights fixed online; personal taste vector and artist deltas still adapt.
                 updateFeatureWeights = false,
+                skippedBeforeAudio = skippedBeforeAudio,
             ),
             repulsionRing = sessionRepulsionRing,
         )

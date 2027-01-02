@@ -2093,4 +2093,179 @@ class WaveVibeFixesTest {
         assertFalse("enigma" in snap.cooledArtists, "Manual pivot should not cool the previous artist")
         assertFalse("gregorian" in snap.cooledArtists)
     }
+
+    @Test
+    fun `offline locked cone does not collapse to a single heavily represented anchor artist`() {
+        val map = loadBundledMap()
+        val tracks = buildList {
+            repeat(15) { i ->
+                add(makeTrack("local:/music/enigma_$i.mp3", "Enigma", "Enigma Track $i"))
+            }
+            add(makeTrack("local:/music/df_1.mp3", "Deep Forest", "Sweet Lullaby"))
+            add(makeTrack("local:/music/era_1.mp3", "Era", "Ameno"))
+            add(makeTrack("local:/music/greg_1.mp3", "Gregorian", "Moment of Peace"))
+            add(makeTrack("local:/music/daft_1.mp3", "Daft Punk", "Around the World"))
+            add(makeTrack("local:/music/kino_1.mp3", "Кино", "Группа крови"))
+        }
+        val plan = OfflineWaveEngine32d.buildOfflinePlan(
+            eligibleTracks = tracks,
+            localPlaylists = emptyList(),
+            map = map,
+            clusters = TasteClusterSnapshot.EMPTY,
+            sessionMood = OurWaveSessionSnapshot(
+                phase = WaveMoodPhase.LOCKED,
+                positiveAnchors = listOf(tracks.first()),
+            ),
+            repulsionRing = SessionRepulsionRing(),
+            random = Random(7),
+        )
+        val uniqueArtists = plan.candidates.map { it.artists.first().name }.toSet()
+        assertTrue(
+            uniqueArtists.size >= 3,
+            "Locked library cone must include neighboring artists instead of collapsing to Enigma alone: $uniqueArtists",
+        )
+    }
+
+    @Test
+    fun `pre-audio and rapid exploring skips avoid taste poisoning and session repulsion`() {
+        val tc = LocalTimeContext(month = 1, dayOfMonth = 2, isWeekend = false, dayBucket = 2)
+        val baseRep = MicroAiDeviceReplica()
+        val agg = MicroAiCrdt.aggregate(emptyMap())
+
+        val ringPreAudio = SessionRepulsionRing()
+        val preAudioRes = MicroAiLearner.processOutcome(
+            localReplica = baseRep,
+            aggregated = agg,
+            event = MicroAiTrainingEvent(
+                artistKey = "atb",
+                artistSlot = 11,
+                artistAffinityBeforePlay = 0f,
+                featuresBeforePlay = null,
+                mode = OurWaveMode.PERSONAL,
+                phaseAtStart = WaveMoodPhase.EXPLORING,
+                isFocusedArtist = false,
+                endReason = PlaybackEndReason.USER_SKIP,
+                listenedMs = 0L,
+                durationMs = 210_000L,
+                completed = false,
+                liked = false,
+                isForeground = true,
+                seekBackCount = 0,
+                seekForwardCount = 0,
+                replayCount = 0,
+                timeContext = tc,
+                skippedBeforeAudio = true,
+            ),
+            repulsionRing = ringPreAudio,
+            autoplayStreakBefore = 2,
+        )
+        assertEquals(baseRep, preAudioRes.updatedReplica)
+        assertFalse(preAudioRes.enteredRepulsionRing)
+        assertNull(preAudioRes.target)
+        assertEquals(0, preAudioRes.autoplayStreakAfter)
+
+        val ringSurf = SessionRepulsionRing()
+        val exploreSurfRes = MicroAiLearner.processOutcome(
+            localReplica = baseRep,
+            aggregated = agg,
+            event = MicroAiTrainingEvent(
+                artistKey = "moby",
+                artistSlot = 12,
+                artistAffinityBeforePlay = 0f,
+                featuresBeforePlay = null,
+                mode = OurWaveMode.PERSONAL,
+                phaseAtStart = WaveMoodPhase.EXPLORING,
+                isFocusedArtist = false,
+                endReason = PlaybackEndReason.USER_SKIP,
+                listenedMs = 900L,
+                durationMs = 200_000L,
+                completed = false,
+                liked = false,
+                isForeground = true,
+                seekBackCount = 0,
+                seekForwardCount = 0,
+                replayCount = 0,
+                timeContext = tc,
+            ),
+            repulsionRing = ringSurf,
+            autoplayStreakBefore = 0,
+            rapidSkipBurstCount = 2,
+        )
+        assertFalse(exploreSurfRes.enteredRepulsionRing, "Sub-2s EXPLORING channel-surfing must not populate repulsion ring")
+        val surfNegW = exploreSurfRes.updatedReplica.artistDeltas["moby"]?.negW ?: 0f
+        assertTrue(surfNegW < 0.05f, "Burst sub-2s EXPLORING skip should add minimal negW, got $surfNegW")
+
+        val ringLocked = SessionRepulsionRing()
+        val lockedBurstRes = MicroAiLearner.processOutcome(
+            localReplica = baseRep,
+            aggregated = agg,
+            event = MicroAiTrainingEvent(
+                artistKey = "unknown_band",
+                artistSlot = 13,
+                artistAffinityBeforePlay = 0f,
+                featuresBeforePlay = null,
+                mode = OurWaveMode.PERSONAL,
+                phaseAtStart = WaveMoodPhase.LOCKED,
+                isFocusedArtist = false,
+                endReason = PlaybackEndReason.USER_SKIP,
+                listenedMs = 4_000L,
+                durationMs = 200_000L,
+                completed = false,
+                liked = false,
+                isForeground = true,
+                seekBackCount = 0,
+                seekForwardCount = 0,
+                replayCount = 0,
+                timeContext = tc,
+            ),
+            repulsionRing = ringLocked,
+            autoplayStreakBefore = 0,
+            rapidSkipBurstCount = 3,
+        )
+        val lockedBurstNegW = lockedBurstRes.updatedReplica.artistDeltas["unknown_band"]?.negW ?: 0f
+        assertTrue(lockedBurstNegW < 0.20f, "Rapid skip burst must dampen artist negW as well, got $lockedBurstNegW")
+    }
+
+    @Test
+    fun `liked artist is protected from automatic dislikedSlots unless explicitly hidden`() {
+        val map = loadBundledMap()
+        val atbSlot = map.findSlotByName("ATB")
+        val deepForestSlot = map.findSlotByName("Deep Forest")
+        assertTrue(atbSlot >= 0 && deepForestSlot >= 0)
+
+        val agg = MicroAiCrdt.aggregate(
+            mapOf(
+                "d" to MicroAiDeviceReplica(
+                    seq = 20L,
+                    artistDeltas = mapOf(
+                        "atb" to MicroAiArtistDelta(posW = 0f, negW = 4.5f, beta = 6.0f),
+                        "deep forest" to MicroAiArtistDelta(posW = 0f, negW = 2.0f, beta = 3.0f),
+                    ),
+                )
+            )
+        )
+        val likes = listOf(
+            LikedTrackEntry(key = "atb::9 pm", title = "9 PM (Till I Come)", artist = "ATB"),
+        )
+        val snap = MicroAiCrdt.rebuildClusters(map, agg, likes)
+        assertFalse(atbSlot in snap.dislikedSlots, "Explicitly liked artist must not be auto-banned in dislikedSlots")
+        assertTrue(deepForestSlot in snap.dislikedSlots, "Unliked persistently skipped artist should enter dislikedSlots")
+
+        val snapHidden = MicroAiCrdt.rebuildClusters(map, agg, likes, hiddenArtistNames = setOf("ATB"))
+        assertTrue(atbSlot in snapHidden.dislikedSlots, "Explicitly hidden artist must still enter dislikedSlots")
+    }
+
+    @Test
+    fun `promotional album samplers and teasers are filtered out while regular releases pass`() {
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("s1", "Enya", "Dark Sky Island (Album Sampler)")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("s2", "GUNSHIP", "Dark All Day - Official Album Teaser")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("s3", "Artist", "New LP - Album Teaser #3")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("s4", "Artist", "Album Preview")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("s5", "Artist", "Official Teaser")))
+        assertTrue(OurWaveRanker.isLowQualityUpload(makeTrack("s6", "Artist", "Single (Track Sampler)")))
+
+        assertFalse(OurWaveRanker.isLowQualityUpload(makeTrack("ok1", "Enya", "Dark Sky Island")))
+        assertFalse(OurWaveRanker.isLowQualityUpload(makeTrack("ok2", "Yello", "Teaser")))
+        assertFalse(OurWaveRanker.isLowQualityUpload(makeTrack("ok3", "Enigma", "Enigma Megamix")))
+    }
 }

@@ -207,8 +207,10 @@ internal class RemoteWaveRequestBuilder(
             posW: Float,
             isLikedArtist: Boolean,
         ): Boolean {
+            if (isLikedArtist) {
+                return negW >= 3.0f && negW > posW * 2.5f
+            }
             val persistentRejection = negW >= 2.0f && negW > posW * 1.5f
-            if (isLikedArtist) return persistentRejection
             val strictZeroListenSkip = negW >= 1.5f && posW <= 0.01f
             return strictZeroListenSkip || persistentRejection
         }

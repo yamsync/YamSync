@@ -228,8 +228,11 @@ internal object WaveQueueDiversifier {
                     pickedList.isEmpty() &&
                     artist.isNotEmpty() &&
                     artist == immediatePrevPlayedArtist
+                val isAdjacentSameArtist = !isFocused &&
+                    artist.isNotEmpty() &&
+                    (artist == lastSelectedArtist || isImmediateBoundaryRepeat)
                 val satisfiesStrict = isFocused || (
-                    !isImmediateBoundaryRepeat &&
+                    !isAdjacentSameArtist &&
                         (artist.isEmpty() || (batchCount < effectiveMaxInBatch && recentOccurrences == 0)) &&
                         familiarSpacingOk
                     )
@@ -277,10 +280,6 @@ internal object WaveQueueDiversifier {
                 val familiarPenalty = if (!familiarSpacingOk) 5.0f else 0f
                 val boundaryPenalty = if (isImmediateBoundaryRepeat) 10.0f else 0f
                 val fallbackScore = effectiveBase - recentOccurrences * 8.0f - batchCount * 6.0f - familiarPenalty - boundaryPenalty
-                val isAdjacentSameArtist = !isFocused &&
-                    hardMaxPerArtist != null &&
-                    artist.isNotEmpty() &&
-                    artist == lastSelectedArtist
                 if (!satisfiesStrict &&
                     !isAdjacentSameArtist &&
                     !isImmediateBoundaryRepeat &&
@@ -315,7 +314,8 @@ internal object WaveQueueDiversifier {
                 preferStrongFallback -> bestSpacedStrongIdx
                 bestStrictIdx >= 0 -> bestStrictIdx
                 bestFallbackIdx >= 0 -> bestFallbackIdx
-                pickedList.isEmpty() && bestAdjacentFallbackIdx >= 0 -> bestAdjacentFallbackIdx
+                // Allow same-artist backfill in open-cap modes only when no other artist remains.
+                (pickedList.isEmpty() || hardMaxPerArtist == null) && bestAdjacentFallbackIdx >= 0 -> bestAdjacentFallbackIdx
                 else -> break
             }
 

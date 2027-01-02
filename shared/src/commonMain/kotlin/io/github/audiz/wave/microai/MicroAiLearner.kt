@@ -30,6 +30,7 @@ internal data class MicroAiTrainingEvent(
     val isLikedBeforePlay: Boolean = false,
     val isActiveAnchorArtist: Boolean = false,
     val updateFeatureWeights: Boolean = true,
+    val skippedBeforeAudio: Boolean = false,
 )
 
 internal data class SessionFeatureHistoryEntry(
@@ -185,6 +186,17 @@ internal object MicroAiLearner {
             )
         }
 
+        // Skips before audio starts usually reflect buffering or rapid queue navigation, not taste rejection.
+        if (event.skippedBeforeAudio && !event.liked) {
+            return MicroAiLearnResult(
+                updatedReplica = localReplica,
+                trainedWeights = false,
+                enteredRepulsionRing = false,
+                autoplayStreakAfter = nextAutoplayStreak,
+                target = null,
+            )
+        }
+
         val soft = computeSoftTarget(
             listenedMs = event.listenedMs,
             durationMs = event.durationMs,
@@ -218,23 +230,42 @@ internal object MicroAiLearner {
             else -> 1.0f
         }
 
+        // Dampen rapid consecutive skip bursts (e.g. skipping 5 tracks in 10s while changing mood)
+        // so transient channel-surfing does not collapse artist preferences or global feature weights.
+        val burstDampen = if (soft.isSkip && rapidSkipBurstCount > 0) {
+            1.0f / (1.0f + 0.75f * rapidSkipBurstCount)
+        } else {
+            1.0f
+        }
+        val exploreSkipScale = when {
+            !soft.isSkip || event.phaseAtStart != WaveMoodPhase.EXPLORING -> 1.0f
+            event.listenedMs < 2_000L -> 0.20f
+            else -> 0.35f
+        }
+        val isExploringChannelSurf = soft.isSkip &&
+            event.phaseAtStart == WaveMoodPhase.EXPLORING &&
+            (event.listenedMs < 2_000L || rapidSkipBurstCount >= 2)
+
         var replica = localReplica
         var enteredRing = false
         if (soft.isSkip) {
-            enteredRing = repulsionRing.recordSkip(
-                artistKey = event.artistKey,
-                artistSlot = event.artistSlot,
-                artistAffinity = event.artistAffinityBeforePlay,
-                explicitNotInMood = false,
-                isActiveAnchor = event.isActiveAnchorArtist,
-            )
+            if (!isExploringChannelSurf) {
+                enteredRing = repulsionRing.recordSkip(
+                    artistKey = event.artistKey,
+                    artistSlot = event.artistSlot,
+                    artistAffinity = event.artistAffinityBeforePlay,
+                    explicitNotInMood = false,
+                    isActiveAnchor = event.isActiveAnchorArtist,
+                )
+            }
             val baseNegW = if (event.listenedMs < 15_000L) 0.50f else 0.25f
             val baseBeta = if (event.listenedMs < 15_000L) 0.80f else 0.40f
+            val negScale = artistSkipScale * burstDampen * exploreSkipScale
             replica = MicroAiCrdt.updateArtistDelta(
                 localReplica = replica,
                 artistKey = event.artistKey,
-                addNegW = baseNegW * artistSkipScale,
-                addBeta = baseBeta * artistSkipScale,
+                addNegW = baseNegW * negScale,
+                addBeta = baseBeta * negScale,
                 addPlay = true,
                 addSkip = true,
             )
@@ -264,13 +295,6 @@ internal object MicroAiLearner {
         }
 
         val eta = learningRate(aggregated.totalSteps)
-        // Dampen rapid consecutive skip bursts (e.g. skipping 5 tracks in 10s while changing mood)
-        // so transient channel-surfing does not collapse global feature weights.
-        val burstDampen = if (soft.isSkip && rapidSkipBurstCount > 0) {
-            1.0f / (1.0f + 0.75f * rapidSkipBurstCount)
-        } else {
-            1.0f
-        }
         val effectiveWeight = soft.sampleWeight * burstDampen
 
         val itemVec = event.itemVector
