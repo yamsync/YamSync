@@ -126,8 +126,14 @@ internal object WaveQueueDiversifier {
     private const val FLAGSHIP_HOOK_TRACE_KEY = "popular_flagship"
     private const val FLAGSHIP_EXPLORING_PARITY_BOOST = 0.85f
 
-    internal fun lockedAnchorMaxInBatch(limit: Int): Int =
-        maxOf(2, (limit * 3) / 7)
+    internal fun lockedAnchorMaxInBatch(
+        limit: Int,
+        effectiveDiversity: Float = 0.50f,
+    ): Int = when {
+        effectiveDiversity >= 0.65f -> maxOf(1, limit / 6)
+        effectiveDiversity < 0.38f -> maxOf(2, (limit * 3) / 7)
+        else -> maxOf(2, (limit * 2) / 7)
+    }
 
     fun selectDiversified(
         candidates: List<RankedWaveCandidate>,
@@ -145,10 +151,12 @@ internal object WaveQueueDiversifier {
         safeEpsilon: Float,
         random: Random,
         primaryAnchorArtistNorm: String? = null,
+        effectiveDiversity: Float = 0.50f,
     ): List<DiversifiedWavePick> {
         val pool = candidates.toMutableList()
         val effectiveBatchSize = minOf(limit, pool.size)
-        val lockedAnchorCap = lockedAnchorMaxInBatch(effectiveBatchSize)
+        val lockedAnchorCap = lockedAnchorMaxInBatch(effectiveBatchSize, effectiveDiversity)
+        val lockedAnchorSpacing = if (effectiveDiversity >= 0.55f) LOCKED_ANCHOR_MIN_SPACING + 1 else LOCKED_ANCHOR_MIN_SPACING
         val pickedList = ArrayList<DiversifiedWavePick>(effectiveBatchSize)
         val recentWindow = ArrayDeque<String>()
         for (name in recentArtistNames.takeLast(minArtistSpacing)) {
@@ -163,8 +171,10 @@ internal object WaveQueueDiversifier {
         val immediatePrevPlayedArtist = recentArtistNames.lastOrNull()?.let(::normalizeTrackTastePart).orEmpty()
         val effectiveFamiliarSpacing = if (interleaveClusters && mode == OurWaveMode.PERSONAL) {
             EXPLORING_FAMILIAR_MIN_SPACING
-        } else {
-            FAMILIAR_MIN_SPACING
+        } else when {
+            effectiveDiversity >= 0.65f -> FAMILIAR_MIN_SPACING + 1
+            effectiveDiversity < 0.38f -> maxOf(2, FAMILIAR_MIN_SPACING - 2)
+            else -> FAMILIAR_MIN_SPACING
         }
         var tracksSinceLastFamiliar = if (startsAfterFamiliar) 0 else effectiveFamiliarSpacing
         val strictEligible = if (canExplore) ArrayList<Pair<Int, Float>>(pool.size) else null
@@ -196,7 +206,7 @@ internal object WaveQueueDiversifier {
                 val recentOccurrences = if (artist.isEmpty()) {
                     0
                 } else if (isPrimaryAnchor) {
-                    val tailSize = minOf(recentWindow.size, LOCKED_ANCHOR_MIN_SPACING)
+                    val tailSize = minOf(recentWindow.size, lockedAnchorSpacing)
                     (recentWindow.size - tailSize until recentWindow.size).count { recentWindow[it] == artist }
                 } else {
                     recentWindow.count { it == artist }

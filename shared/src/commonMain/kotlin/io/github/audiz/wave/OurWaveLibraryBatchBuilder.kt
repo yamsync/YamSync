@@ -55,6 +55,7 @@ internal class OurWaveLibraryBatchBuilder(
     private val libraryCollectorProvider: () -> UserLibraryPoolCollector,
     private val vectorCatalogCollector: VectorCatalogPoolCollector,
     private val radioCollector: OurWaveRadioCollector,
+    private val getWaveDiversityMode: () -> WaveDiversityMode = { WaveDiversityMode.AUTO },
 ) {
     fun generateOfflineBatch(
         downloaded: List<FullTrackInfo>,
@@ -128,6 +129,7 @@ internal class OurWaveLibraryBatchBuilder(
                 resolveTrackVector = remoteWaveCoordinator?.let { rc -> { id -> rc.trackVectorFor(id) } },
                 experimentLabel = "offline_local",
                 minArtistSpacingOverride = offlinePlan.dynamicMinArtistSpacing,
+                diversityMode = getWaveDiversityMode(),
             )
         } else {
             offlineOrigins = emptyMap()
@@ -145,6 +147,7 @@ internal class OurWaveLibraryBatchBuilder(
                 nowMs = now,
                 audioFeaturesByTaste = getAudioFeaturesByTaste(),
                 fallbackExperimentMode = rankerExperimentMode(),
+                diversityMode = getWaveDiversityMode(),
             )
         }
 
@@ -266,6 +269,7 @@ internal class OurWaveLibraryBatchBuilder(
                 resolveTrackVector = remoteWaveCoordinator?.let { rc -> { id -> rc.trackVectorFor(id) } },
                 experimentLabel = "library_wave",
                 minArtistSpacingOverride = libraryPlan.dynamicMinArtistSpacing,
+                diversityMode = getWaveDiversityMode(),
             )
         } else {
             coreOrigins = emptyMap()
@@ -283,6 +287,7 @@ internal class OurWaveLibraryBatchBuilder(
                 nowMs = now,
                 audioFeaturesByTaste = getAudioFeaturesByTaste(),
                 fallbackExperimentMode = rankerExperimentMode(),
+                diversityMode = getWaveDiversityMode(),
             )
         }
 
@@ -441,6 +446,7 @@ internal class OurWaveLibraryBatchBuilder(
                 resolveTrackVector = remoteWaveCoordinator?.let { rc -> { id -> rc.trackVectorFor(id) } },
                 experimentLabel = "library_plus_one",
                 fallbackExperimentMode = rankerExperimentMode(),
+                diversityMode = getWaveDiversityMode(),
             )
         } else {
             OurWaveRanker.RankedWaveResult(emptyList(), emptyList())

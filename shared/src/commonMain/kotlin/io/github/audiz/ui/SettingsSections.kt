@@ -130,7 +130,6 @@ internal enum class SettingsBlock {
 
 @Composable
 private fun WaveDiversitySettings(state: SettingsState, actions: SettingsActions) {
-    val isRemoteWaveActive = state.remoteWaveState.isConnected && state.remoteWaveState.isEnabled
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -153,7 +152,7 @@ private fun WaveDiversitySettings(state: SettingsState, actions: SettingsActions
                 modifier = Modifier.align(Alignment.CenterVertically),
             ) {
                 Text(
-                    text = "Только ИИ+",
+                    text = "ИИ+ и локально",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     maxLines = 1,
@@ -192,13 +191,6 @@ private fun WaveDiversitySettings(state: SettingsState, actions: SettingsActions
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 )
             }
-        }
-        if (!isRemoteWaveActive) {
-            Text(
-                text = "Сейчас ИИ+ не активен — выбор применится после подключения сервера рекомендаций ниже.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-            )
         }
     }
 }

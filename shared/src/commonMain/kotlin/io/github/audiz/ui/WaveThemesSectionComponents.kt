@@ -635,7 +635,7 @@ internal fun OurWaveDiversityCompactBar(
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
-                        text = "Разнообразие · ИИ+",
+                        text = "Разнообразие",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
                         color = colors.onSurfaceVariant,
@@ -651,7 +651,7 @@ internal fun OurWaveDiversityCompactBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Разнообразие · ИИ+",
+                        text = "Разнообразие",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
                         color = colors.onSurfaceVariant,

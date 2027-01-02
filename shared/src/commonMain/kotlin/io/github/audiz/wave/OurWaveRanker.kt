@@ -320,6 +320,7 @@ internal object OurWaveRanker {
         artistVectorMap: ArtistVectorMap? = null,
         experimentMode: WaveRankerExperimentMode = WaveRankerExperimentMode.BASELINE_ONLY,
         audioFeaturesByTaste: Map<String, TrackAudioFeatures> = emptyMap(),
+        effectiveDiversity: Float = 0.50f,
         random: Random = Random.Default,
     ): RankedWaveResult {
         if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
@@ -336,7 +337,7 @@ internal object OurWaveRanker {
         } else {
             null
         }
-        val limits = resolveBatchArtistLimits(mode, focusedArtist, minArtistSpacingOverride = null)
+        val limits = resolveBatchArtistLimits(mode, focusedArtist, minArtistSpacingOverride = null, effectiveDiversity = effectiveDiversity)
         val sessionCooldownArtists = recentArtistNames
             .takeLast(SESSION_COOLDOWN_WINDOW)
             .map(::normalizeTrackTastePart)
@@ -384,6 +385,7 @@ internal object OurWaveRanker {
             canExplore = canExplore,
             safeEpsilon = safeEpsilon,
             random = random,
+            effectiveDiversity = effectiveDiversity,
         )
 
         return assembleDetailedResult(
@@ -418,13 +420,14 @@ internal object OurWaveRanker {
         hookSourcesByTrackId: Map<String, String> = emptyMap(),
         shiftHookIds: Set<String> = emptySet(),
         audioFeaturesByTaste: Map<String, TrackAudioFeatures> = emptyMap(),
+        effectiveDiversity: Float = 0.50f,
         random: Random = Random.Default,
     ): RankedWaveResult {
         if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
         val sceneAnchorArtistKeys = WaveAcousticMatcher.collectSceneAcousticArtistKeys(rankingContext)
         val acousticTarget = buildAcousticTarget(sessionMood, audioFeaturesByTaste, sceneAnchorArtistKeys)
         val safeEpsilon = explorationEpsilon.coerceIn(0f, 0.5f)
-        val limits = resolveBatchArtistLimits(mode, focusedArtist, minArtistSpacingOverride)
+        val limits = resolveBatchArtistLimits(mode, focusedArtist, minArtistSpacingOverride, effectiveDiversity)
         val knownBatchArtists = buildKnownBatchArtists(candidates, recentArtistNames)
         val effectiveCandidates = filterCooledCandidates(candidates, knownBatchArtists, focusedArtist, sessionMood)
 
@@ -467,6 +470,7 @@ internal object OurWaveRanker {
             focusedArtist = focusedArtist,
             primaryAnchorArtistNorm = primaryAnchorArtistNorm,
             maxPerArtistInBatch = limits.maxPerArtistInBatch,
+            effectiveDiversity = effectiveDiversity,
         )
         val picks = if (
             sessionMood.phase == WaveMoodPhase.SHIFTING &&
@@ -486,6 +490,7 @@ internal object OurWaveRanker {
                 canExplore = canExplore,
                 safeEpsilon = safeEpsilon,
                 primaryAnchorArtistNorm = primaryAnchorArtistNorm,
+                effectiveDiversity = effectiveDiversity,
                 random = random,
             )
         } else {
@@ -505,6 +510,7 @@ internal object OurWaveRanker {
                 safeEpsilon = safeEpsilon,
                 random = random,
                 primaryAnchorArtistNorm = primaryAnchorArtistNorm,
+                effectiveDiversity = effectiveDiversity,
             )
         }
 
@@ -561,6 +567,7 @@ internal object OurWaveRanker {
         focusedArtist: String?,
         primaryAnchorArtistNorm: String?,
         maxPerArtistInBatch: Int,
+        effectiveDiversity: Float = 0.50f,
     ): Pair<List<RankedWaveCandidate>, Int> {
         if (phase != WaveMoodPhase.LOCKED ||
             mode == OurWaveMode.DISCOVER ||
@@ -579,7 +586,7 @@ internal object OurWaveRanker {
                 cand.baseScore >= LOCKED_TAIL_MIN_SCORE
         }
         if (eligible.size < minKeep || eligible.size == scored.size) return scored to limit
-        val anchorCap = WaveQueueDiversifier.lockedAnchorMaxInBatch(limit)
+        val anchorCap = WaveQueueDiversifier.lockedAnchorMaxInBatch(limit, effectiveDiversity)
         val counts = HashMap<String, Int>(eligible.size * 2)
         var selectable = 0
         var nonAnchorSelectable = 0
@@ -611,18 +618,56 @@ internal object OurWaveRanker {
     private const val LOCKED_TAIL_MIN_SCORE = -1.20f
     private const val MIN_LOCKED_LOCAL_BATCH = 5
 
+    internal fun resolveEffectiveDiversity(
+        diversityMode: WaveDiversityMode,
+        learnedPref: Float?,
+        candidates: List<FullTrackInfo>,
+        anchorArtistKeys: Set<String>,
+    ): Float = when (diversityMode) {
+        WaveDiversityMode.FOCUSED -> 0.15f
+        WaveDiversityMode.WIDE -> 0.85f
+        WaveDiversityMode.AUTO -> {
+            val distinctFresh = HashSet<String>()
+            for (cand in candidates) {
+                val key = normalizeTrackTastePart(cand.artists.firstOrNull()?.name.orEmpty())
+                if (key.isNotEmpty() && key !in anchorArtistKeys) {
+                    distinctFresh.add(key)
+                }
+            }
+            val densityPrior = (0.25f + 0.50f * ((distinctFresh.size - 2f) / 10f).coerceIn(0f, 1f))
+            if (learnedPref != null && learnedPref.isFinite()) {
+                (0.70f * learnedPref.coerceIn(0.12f, 0.88f) + 0.30f * densityPrior).coerceIn(0.12f, 0.90f)
+            } else {
+                densityPrior
+            }
+        }
+    }
+
     private fun resolveBatchArtistLimits(
         mode: OurWaveMode,
         focusedArtist: String?,
         minArtistSpacingOverride: Int?,
+        effectiveDiversity: Float = 0.50f,
     ): BatchArtistLimits {
-        val maxPerArtist = if (mode == OurWaveMode.DISCOVER) 1 else 2
+        val maxPerArtist = if (mode == OurWaveMode.DISCOVER) {
+            1
+        } else when {
+            effectiveDiversity >= 0.65f -> 1
+            effectiveDiversity < 0.38f -> 3
+            else -> 2
+        }
         val hardMax = if (focusedArtist != null || mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY) {
             null
         } else {
             maxPerArtist
         }
-        val minSpacing = minArtistSpacingOverride ?: if (mode == OurWaveMode.DISCOVER) 10 else 6
+        val minSpacing = minArtistSpacingOverride ?: if (mode == OurWaveMode.DISCOVER) {
+            10
+        } else when {
+            effectiveDiversity >= 0.65f -> 8
+            effectiveDiversity < 0.38f -> 4
+            else -> 6
+        }
         return BatchArtistLimits(maxPerArtist, hardMax, minSpacing)
     }
 
@@ -1010,6 +1055,7 @@ internal object OurWaveRanker {
         canExplore: Boolean,
         safeEpsilon: Float,
         primaryAnchorArtistNorm: String?,
+        effectiveDiversity: Float = 0.50f,
         random: Random,
     ): List<DiversifiedWavePick> {
         val anchorScored = scored.filter { normalizeCanonicalTrackId(it.track.id) !in shiftHookIds }
@@ -1034,6 +1080,7 @@ internal object OurWaveRanker {
             safeEpsilon = safeEpsilon,
             random = random,
             primaryAnchorArtistNorm = primaryAnchorArtistNorm,
+            effectiveDiversity = effectiveDiversity,
         )
         // Proportional cross-fade accumulator blends fading anchor picks with curated alternative hooks.
         val merged = ArrayList<DiversifiedWavePick>(limit)

@@ -38,7 +38,6 @@ internal data class WaveThemesUiState(
     val activeWaveSource: WaveEngineSource = WaveEngineSource.YANDEX,
     val isYouTubeEnabled: Boolean = false,
     val hasYandexAccessToken: Boolean = false,
-    val isRemoteWaveActive: Boolean = false,
     val waveDiversityMode: WaveDiversityMode = WaveDiversityMode.AUTO,
     val isWaveMode: Boolean,
     val isWaveLoading: Boolean,
@@ -322,7 +321,7 @@ private fun LazyListScope.waveQuickStreamsSection(
                 },
             )
         }
-        if (!isSearching && state.isRemoteWaveActive) {
+        if (!isSearching) {
             item(key = "our_wave_diversity_bar") {
                 OurWaveDiversityCompactBar(
                     selectedMode = state.waveDiversityMode,

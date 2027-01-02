@@ -155,6 +155,7 @@ class OurWaveEngine internal constructor(
         libraryCollectorProvider = { effectiveLibraryCollector },
         vectorCatalogCollector = vectorCatalogCollector,
         radioCollector = radioCollector,
+        getWaveDiversityMode = getWaveDiversityMode,
     )
     private val remoteBatchBuilder = OurWaveRemoteBatchBuilder(
         catalogGateway = catalogGateway,
@@ -594,6 +595,7 @@ class OurWaveEngine internal constructor(
             },
             hookSourcesByTrackId = hooksResult.hookSourcesByTrackId,
             shiftHookIds = hooksResult.shiftHookIds,
+            diversityMode = getWaveDiversityMode(),
         )
 
         val finalTracks = anchorTracks + tailResult.tracks

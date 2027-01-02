@@ -822,9 +822,13 @@ class WaveHelpersTest {
 
     @Test
     fun diversifierScalesLockedAnchorCapAndAvoidsTwoRecentArtistsAtSlotZero() {
-        assertEquals(2, WaveQueueDiversifier.lockedAnchorMaxInBatch(5))
-        assertEquals(3, WaveQueueDiversifier.lockedAnchorMaxInBatch(7))
-        assertEquals(5, WaveQueueDiversifier.lockedAnchorMaxInBatch(12))
+        assertEquals(2, WaveQueueDiversifier.lockedAnchorMaxInBatch(5, effectiveDiversity = 0.25f))
+        assertEquals(3, WaveQueueDiversifier.lockedAnchorMaxInBatch(7, effectiveDiversity = 0.25f))
+        assertEquals(5, WaveQueueDiversifier.lockedAnchorMaxInBatch(12, effectiveDiversity = 0.25f))
+        assertEquals(2, WaveQueueDiversifier.lockedAnchorMaxInBatch(7, effectiveDiversity = 0.50f))
+        assertEquals(3, WaveQueueDiversifier.lockedAnchorMaxInBatch(12, effectiveDiversity = 0.50f))
+        assertEquals(1, WaveQueueDiversifier.lockedAnchorMaxInBatch(7, effectiveDiversity = 0.85f))
+        assertEquals(2, WaveQueueDiversifier.lockedAnchorMaxInBatch(12, effectiveDiversity = 0.85f))
 
         fun cand(id: String, artist: String, score: Float) = RankedWaveCandidate(
             track = track(id, artist),
@@ -875,6 +879,7 @@ class WaveHelpersTest {
             safeEpsilon = 0f,
             random = Random(7),
             primaryAnchorArtistNorm = "gregorian",
+            effectiveDiversity = 0.25f,
         )
         assertEquals(7, picks.size)
         assertTrue(picks.first().candidate.primaryArtist !in setOf("gregorian", "enigma"))
@@ -922,6 +927,7 @@ class WaveHelpersTest {
             focusedArtist = null,
             primaryAnchorArtistNorm = "gregorian",
             maxPerArtistInBatch = 2,
+            effectiveDiversity = 0.25f,
         )
         assertEquals(5, trimmed.size)
         assertEquals(5, effLimit)

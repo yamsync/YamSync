@@ -550,7 +550,7 @@ internal class WaveRuntimeGraph(
         waveManager: WaveManager,
     ) {
         persistSetting(mode)
-        waveManager.onRemoteWaveModeChanged("разнообразие волны: ${mode.title}")
+        waveManager.onWaveDiversityModeChanged("разнообразие волны: ${mode.title}")
     }
 
     fun disconnectRemoteWave(waveManager: WaveManager) {

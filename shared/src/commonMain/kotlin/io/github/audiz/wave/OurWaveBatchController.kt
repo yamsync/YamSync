@@ -145,6 +145,17 @@ internal class OurWaveBatchController(
         )
     }
 
+    fun onWaveDiversityModeChanged(reason: String) {
+        if (!host.isWaveMode || !host.isOurWaveActive) return
+        val current = host.currentWaveTrack ?: return
+        AppLogger.i("WaveManager", "🌊 Настройки разнообразия волны изменены ($reason) — обновляем хвост очереди")
+        rebuildTail(
+            triggerTrack = current,
+            currentPlayingTrack = current,
+            reason = reason,
+        )
+    }
+
     fun startBatch(
         title: String?,
         seeds: List<String>,

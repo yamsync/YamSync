@@ -524,6 +524,8 @@ class WaveManager(
 
     fun onRemoteWaveModeChanged(reason: String) = ourWaveBatchController.onRemoteWaveModeChanged(reason)
 
+    fun onWaveDiversityModeChanged(reason: String) = ourWaveBatchController.onWaveDiversityModeChanged(reason)
+
     val isOurWaveActive: Boolean
         get() = OurWaveSeeds.isOurWaveSeeds(currentWaveSeeds)
 

@@ -391,7 +391,6 @@ internal fun AppDialogsHost(
                     activeWaveSource = searchViewModel.activeWaveSource,
                     isYouTubeEnabled = searchViewModel.isYouTubeEnabled,
                     hasYandexAccessToken = searchViewModel.currentAccessToken.isNotBlank(),
-                    isRemoteWaveActive = searchViewModel.remoteWaveConnectionState.let { it.isConnected && it.isEnabled },
                     waveDiversityMode = searchViewModel.waveDiversityMode,
                     isWaveMode = searchViewModel.isWaveMode,
                     isWaveLoading = searchViewModel.isWaveLoading,

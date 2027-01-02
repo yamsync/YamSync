@@ -3,6 +3,7 @@ package io.github.audiz.wave
 import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.external.normalizeCanonicalTrackId
 import io.github.audiz.generateRandomSessionToken
+import io.github.audiz.likes.normalizeTrackTastePart
 import io.github.audiz.localTimezoneOffsetMs
 import io.github.audiz.models.FullTrackInfo
 import io.github.audiz.player.TrackPlayStatsView
@@ -111,7 +112,44 @@ internal object OurWaveBatchSupport {
         minArtistSpacingOverride: Int? = null,
         hookSourcesByTrackId: Map<String, String> = emptyMap(),
         shiftHookIds: Set<String> = emptySet(),
+        diversityMode: WaveDiversityMode = WaveDiversityMode.AUTO,
     ): OurWaveRanker.RankedWaveResult {
+        val activeFamilyId = if (vectorMap != null) {
+            val seedTrack = seedAnchorTracks.firstOrNull() ?: sessionMood.positiveAnchors.firstOrNull()
+            val slot = seedTrack?.let { t ->
+                val rawArtist = t.artists.firstOrNull()?.name.orEmpty()
+                vectorMap.resolveTrackSlots(t.artists, rawArtist)?.primarySlot
+            } ?: -1
+            if (slot >= 0) vectorMap.familyId(slot) else 0
+        } else {
+            0
+        }
+        val learnedDiversityPref = aggregatedTaste?.resolvedDiversityPreference(activeFamilyId)
+        val anchorArtistKeys = buildSet {
+            for (t in seedAnchorTracks) {
+                val key = normalizeTrackTastePart(t.artists.firstOrNull()?.name.orEmpty())
+                if (key.isNotEmpty()) add(key)
+            }
+            for (t in sessionMood.positiveAnchors) {
+                val key = normalizeTrackTastePart(t.artists.firstOrNull()?.name.orEmpty())
+                if (key.isNotEmpty()) add(key)
+            }
+        }
+        val effectiveDiversity = OurWaveRanker.resolveEffectiveDiversity(
+            diversityMode = diversityMode,
+            learnedPref = learnedDiversityPref,
+            candidates = candidates,
+            anchorArtistKeys = anchorArtistKeys,
+        )
+        val explorationEpsilon = when (diversityMode) {
+            WaveDiversityMode.FOCUSED -> 0.02f
+            WaveDiversityMode.WIDE -> 0.16f
+            WaveDiversityMode.AUTO -> when {
+                effectiveDiversity >= 0.70f -> 0.12f
+                effectiveDiversity <= 0.30f -> 0.02f
+                else -> DEFAULT_EXPLORATION_EPSILON
+            }
+        }
         if (useModelRanker &&
             vectorMap != null &&
             aggregatedTaste != null &&
@@ -148,12 +186,13 @@ internal object OurWaveBatchSupport {
                 trackStats = trackStats,
                 focusedArtist = null,
                 nowMs = nowMs,
-                explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+                explorationEpsilon = explorationEpsilon,
                 experimentLabel = experimentLabel,
                 minArtistSpacingOverride = minArtistSpacingOverride,
                 hookSourcesByTrackId = hookSourcesByTrackId,
                 shiftHookIds = shiftHookIds,
                 audioFeaturesByTaste = audioFeaturesByTaste,
+                effectiveDiversity = effectiveDiversity,
             )
         }
         return OurWaveRanker.rankAndDiversifyDetailed(
@@ -171,10 +210,11 @@ internal object OurWaveBatchSupport {
             trackStats = trackStats,
             focusedArtist = null,
             nowMs = nowMs,
-            explorationEpsilon = DEFAULT_EXPLORATION_EPSILON,
+            explorationEpsilon = explorationEpsilon,
             artistVectorMap = vectorMap,
             experimentMode = fallbackExperimentMode,
             audioFeaturesByTaste = audioFeaturesByTaste,
+            effectiveDiversity = effectiveDiversity,
         )
     }
 
