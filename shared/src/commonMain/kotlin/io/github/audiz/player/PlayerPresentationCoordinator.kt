@@ -33,7 +33,6 @@ internal class PlayerPresentationCoordinator(
     private val downloadManager: DownloadManager,
     private val waveManager: WaveManager,
     private val trackPlayStatsStore: TrackPlayStatsStore,
-    private val getLoadedTracks: () -> List<FullTrackInfo>,
     private val getTrackStatsVersion: () -> Int,
     private val getCurrentWaveDisplay: () -> WaveDisplayInfo?,
     private val isMobileUi: () -> Boolean,
@@ -68,19 +67,21 @@ internal class PlayerPresentationCoordinator(
     }
 
     val playerCoverUri: String?
-        get() {
-            val id = playbackManager.trackId
-            val isLocal = isLocalTrackId(id)
-            if (isLocal) {
-                return playbackManager.coverUri
-                    ?: getLoadedTracks().firstOrNull { it.id == id }?.coverUri
-                    ?: if (waveManager.isWaveMode) waveManager.currentWaveTrack?.takeIf { it.id == id }?.coverUri else null
-            }
+        get() = resolvePlayerCoverUri(getCurrentPlayingTrackInfo())
+
+    private fun resolvePlayerCoverUri(currentTrack: FullTrackInfo?): String? {
+        val id = playbackManager.trackId
+        val isLocal = isLocalTrackId(id)
+        if (isLocal) {
             return playbackManager.coverUri
-                ?: getCurrentPlayingTrackInfo()?.coverUri
-                ?: (if (waveManager.isWaveMode) waveManager.currentWaveTrack?.coverUri else null)
-                ?: defaultYouTubeCoverUrl(id ?: if (waveManager.isWaveMode) waveManager.currentWaveTrack?.id else null)
+                ?: currentTrack?.coverUri
+                ?: if (waveManager.isWaveMode) waveManager.currentWaveTrack?.takeIf { it.id == id }?.coverUri else null
         }
+        return playbackManager.coverUri
+            ?: currentTrack?.coverUri
+            ?: (if (waveManager.isWaveMode) waveManager.currentWaveTrack?.coverUri else null)
+            ?: defaultYouTubeCoverUrl(id ?: if (waveManager.isWaveMode) waveManager.currentWaveTrack?.id else null)
+    }
 
     val isCurrentTrackLocal: Boolean
         get() {
@@ -89,23 +90,24 @@ internal class PlayerPresentationCoordinator(
         }
 
     val isCurrentTrackLiked: Boolean
-        get() {
-            playlistManager.likesRevision
-            val actionTrack = playerActionTrack()
-            if (actionTrack != null && playlistManager.isTrackLiked(actionTrack)) return true
-            val currentWave = waveManager.currentWaveTrack
-            val id = playbackManager.trackId ?: currentWave?.id
-            val title = playbackManager.trackTitle.ifBlank { currentWave?.title.orEmpty() }
-            val artist = playbackManager.artistName.ifBlank { currentWave?.artists?.joinToString { it.name }.orEmpty() }
-            val artistNames = playerTrackArtists.map { it.name }.ifEmpty { currentWave?.artists?.map { it.name }.orEmpty() }
-            return playlistManager.isTrackLiked(
-                trackId = id,
-                title = title,
-                artist = artist,
-                artists = artistNames,
-                version = actionTrack?.version ?: currentWave?.version,
-            )
-        }
+        get() = isTrackLikedState(playerActionTrack())
+
+    private fun isTrackLikedState(actionTrack: FullTrackInfo?): Boolean {
+        playlistManager.likesRevision
+        if (actionTrack != null && playlistManager.isTrackLiked(actionTrack)) return true
+        val currentWave = waveManager.currentWaveTrack
+        val id = playbackManager.trackId ?: currentWave?.id
+        val title = playbackManager.trackTitle.ifBlank { currentWave?.title.orEmpty() }
+        val artist = playbackManager.artistName.ifBlank { currentWave?.artists?.joinToString { it.name }.orEmpty() }
+        val artistNames = playerTrackArtists.map { it.name }.ifEmpty { currentWave?.artists?.map { it.name }.orEmpty() }
+        return playlistManager.isTrackLiked(
+            trackId = id,
+            title = title,
+            artist = artist,
+            artists = artistNames,
+            version = actionTrack?.version ?: currentWave?.version,
+        )
+    }
 
     val isCurrentTrackDisliked: Boolean
         get() {
@@ -139,7 +141,6 @@ internal class PlayerPresentationCoordinator(
         val id = playbackManager.trackId
         if (id != null) {
             val loaded = playbackManager.findTrackInfo(id)
-                ?: getLoadedTracks().firstOrNull { it.id == id || it.realId == id }
             if (loaded != null) return loaded
             if (waveManager.currentWaveTrack?.id == id) return waveManager.currentWaveTrack
             val cleanArtist = playbackManager.artistName.ifBlank { "Unknown Artist" }
@@ -171,15 +172,17 @@ internal class PlayerPresentationCoordinator(
         val isLocal = isLocalTrackId(trackId ?: currentWave?.id)
         val isWave = waveManager.isWaveMode || (trackId == null && preview != null)
         val wave = getCurrentWaveDisplay().takeIf { isWave }
-        val target = playerActionTrack()
+        val currentPlaying = getCurrentPlayingTrackInfo()
+        val target = currentPlaying ?: currentWave
         val library = playerLibraryState.takeIf { it.trackId == target?.id }
-        val likedNow = isCurrentTrackLiked
+        val likedNow = isTrackLikedState(target)
+        val resolvedCover = resolvePlayerCoverUri(currentPlaying)
         return PlayerUiState(
             trackId = trackId ?: currentWave?.id,
             trackArtists = playerTrackArtists,
             trackTitle = playbackManager.trackTitle.ifEmpty { preview?.title ?: "Выберите трек" },
             artistName = playbackManager.artistName.ifEmpty { preview?.artists?.joinToString { it.name }.orEmpty() },
-            coverUri = playerCoverUri ?: currentWave?.coverUri.takeIf { isWave },
+            coverUri = resolvedCover ?: currentWave?.coverUri.takeIf { isWave },
             isPlaying = playbackManager.isPlaying,
             isPaused = playbackManager.isPaused,
             durationMs = playbackManager.durationMs,
@@ -233,22 +236,25 @@ internal class PlayerPresentationCoordinator(
         val title = playbackManager.trackTitle.ifBlank { currentWave?.title ?: "" }
         val artist = playbackManager.artistName.ifBlank { currentWave?.artists?.joinToString { it.name } ?: "" }
         val albumId = playbackManager.albumId ?: currentWave?.albums?.firstOrNull()?.id
+        val playingFilePath = playbackManager.currentPlayingFilePath
 
-        // Если файл уже есть на диске — передаём его путь; иначе отправляем ссылку без скачивания.
-        val existingFilePath = playbackManager.currentPlayingFilePath?.takeIf { localFileExists(it) }
-            ?: downloadManager.getDownloadedTrackPath(artist, title)
-
-        try {
-            shareTrackFile(
-                filePath = existingFilePath ?: "",
-                title = title,
-                artist = artist,
-                trackId = trackId,
-                albumId = albumId,
-            )
-            onShowMessage("📋 Ссылка на трек скопирована в буфер обмена")
-        } catch (e: Exception) {
-            onError("Ошибка при отправке трека: ${e.message}")
+        launchSafe {
+            val existingFilePath = withContext(DispatcherIO) {
+                playingFilePath?.takeIf { localFileExists(it) }
+                    ?: downloadManager.getDownloadedTrackPath(artist, title)
+            }
+            try {
+                shareTrackFile(
+                    filePath = existingFilePath ?: "",
+                    title = title,
+                    artist = artist,
+                    trackId = trackId,
+                    albumId = albumId,
+                )
+                onShowMessage("📋 Ссылка на трек скопирована в буфер обмена")
+            } catch (e: Exception) {
+                onError("Ошибка при отправке трека: ${e.message}")
+            }
         }
     }
 

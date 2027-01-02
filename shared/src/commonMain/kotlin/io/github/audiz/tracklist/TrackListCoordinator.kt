@@ -99,18 +99,92 @@ class TrackListCoordinator(
 
     val loadedTracks = mutableStateListOf<FullTrackInfo>()
 
+    var loadedTracksSnapshot by mutableStateOf<List<FullTrackInfo>>(emptyList())
+        private set
+
     var sortOrder by mutableStateOf(TrackListSort())
         private set
 
     private val originalLoadedTracks = mutableListOf<FullTrackInfo>()
+    private val loadedTracksById = HashMap<String, FullTrackInfo>()
+    private val loadedTrackIndexById = HashMap<String, Int>()
+    private var sortJob: Job? = null
+
+    fun findTrackById(trackId: String): FullTrackInfo? {
+        loadedTracksById[trackId]?.let { return it }
+        val clean = trackId.removePrefix("local:")
+        return loadedTracksById[clean]
+    }
+
+    fun findTrackIndexById(trackId: String): Int {
+        loadedTrackIndexById[trackId]?.let { return it }
+        val clean = trackId.removePrefix("local:")
+        return loadedTrackIndexById[clean] ?: -1
+    }
+
+    private fun applyTracksToUiState(tracks: List<FullTrackInfo>) {
+        val snapshot = if (tracks.isEmpty()) emptyList() else ArrayList(tracks)
+        loadedTracks.clear()
+        if (snapshot.isNotEmpty()) {
+            loadedTracks.addAll(snapshot)
+        }
+        loadedTracksSnapshot = snapshot
+        rebuildTrackIndices(snapshot)
+    }
+
+    private fun rebuildTrackIndices(tracks: List<FullTrackInfo>) {
+        loadedTracksById.clear()
+        loadedTrackIndexById.clear()
+        for (i in tracks.indices) {
+            val track = tracks[i]
+            val id = track.id
+            if (id !in loadedTracksById) {
+                loadedTracksById[id] = track
+                loadedTrackIndexById[id] = i
+            }
+            val cleanId = id.removePrefix("local:")
+            if (cleanId != id && cleanId !in loadedTracksById) {
+                loadedTracksById[cleanId] = track
+                loadedTrackIndexById[cleanId] = i
+            }
+            val realId = track.realId
+            if (!realId.isNullOrEmpty()) {
+                if (realId !in loadedTracksById) {
+                    loadedTracksById[realId] = track
+                    loadedTrackIndexById[realId] = i
+                }
+                val cleanReal = realId.removePrefix("local:")
+                if (cleanReal != realId && cleanReal !in loadedTracksById) {
+                    loadedTracksById[cleanReal] = track
+                    loadedTrackIndexById[cleanReal] = i
+                }
+            }
+        }
+    }
 
     private fun syncLoadedTracksFromOriginal() {
-        val sorted = sortOrder.applyTo(originalLoadedTracks)
-        loadedTracks.clear()
-        loadedTracks.addAll(sorted)
+        sortJob?.cancel()
+        sortJob = null
+        val targetSort = sortOrder
+        if (targetSort.field == TrackListSortField.DEFAULT || originalLoadedTracks.size <= ASYNC_SORT_THRESHOLD) {
+            val sorted = targetSort.applyTo(originalLoadedTracks)
+            applyTracksToUiState(sorted)
+            return
+        }
+        val sourceSnapshot = originalLoadedTracks.toList()
+        sortJob = launchCoordinatorJob {
+            val sorted = withContext(Dispatchers.Default) {
+                targetSort.applyTo(sourceSnapshot)
+            }
+            if (sortOrder == targetSort) {
+                applyTracksToUiState(sorted)
+            }
+        }
     }
 
     private fun replaceTracks(tracks: List<FullTrackInfo>) {
+        sortJob?.cancel()
+        sortJob = null
         originalLoadedTracks.clear()
         originalLoadedTracks.addAll(tracks)
         syncLoadedTracksFromOriginal()
@@ -207,8 +281,12 @@ class TrackListCoordinator(
     }
 
     internal fun prependTrackIfMissing(trackInfo: FullTrackInfo) {
-        if (loadedTracks.none { it.id == trackInfo.id }) {
-            loadedTracks.add(0, trackInfo)
+        if (findTrackById(trackInfo.id) == null) {
+            originalLoadedTracks.add(0, trackInfo)
+            val updated = ArrayList<FullTrackInfo>(loadedTracks.size + 1)
+            updated.add(trackInfo)
+            updated.addAll(loadedTracks)
+            applyTracksToUiState(updated)
         }
         if (!allTrackIds.contains(trackInfo.id)) {
             allTrackIds = listOf(trackInfo.id) + allTrackIds
@@ -266,8 +344,10 @@ class TrackListCoordinator(
     }
 
     fun resetPagination() {
-        loadedTracks.clear()
+        sortJob?.cancel()
+        sortJob = null
         originalLoadedTracks.clear()
+        applyTracksToUiState(emptyList())
         sortOrder = TrackListSort()
         allTrackIds = emptyList()
         chartTrackPositions = emptyMap()
@@ -277,8 +357,10 @@ class TrackListCoordinator(
     }
 
     fun clearAll() {
-        loadedTracks.clear()
+        sortJob?.cancel()
+        sortJob = null
         originalLoadedTracks.clear()
+        applyTracksToUiState(emptyList())
         sortOrder = TrackListSort()
         allTrackIds = emptyList()
     }
@@ -312,7 +394,8 @@ class TrackListCoordinator(
                 it.realId?.removePrefix("local:") == cleanId
         }
         originalLoadedTracks.removeAll(matcher)
-        loadedTracks.removeAll(matcher)
+        val remaining = loadedTracks.filterNot(matcher)
+        applyTracksToUiState(remaining)
         allTrackIds = allTrackIds.filter {
             it != trackId && it.removePrefix("local:") != cleanId
         }
@@ -320,11 +403,12 @@ class TrackListCoordinator(
 
     fun removeTrackFromLoaded(predicate: (FullTrackInfo) -> Boolean) {
         originalLoadedTracks.removeAll(predicate)
-        loadedTracks.removeAll(predicate)
+        val remaining = loadedTracks.filterNot(predicate)
+        applyTracksToUiState(remaining)
         allTrackIds = if (originalLoadedTracks.isNotEmpty()) {
             originalLoadedTracks.map { it.id }
         } else {
-            loadedTracks.map { it.id }
+            remaining.map { it.id }
         }
     }
 
@@ -453,7 +537,7 @@ class TrackListCoordinator(
                 }
 
                 if (restoreTrackId != null && loadedTracks.isNotEmpty()) {
-                    val target = loadedTracks.firstOrNull { it.id == restoreTrackId || it.realId == restoreTrackId }
+                    val target = findTrackById(restoreTrackId)
                     if (target != null) {
                         playbackManager.setInitialTrack(target)
                     } else {
@@ -672,7 +756,10 @@ class TrackListCoordinator(
         if (isWaveMode && waveTracks.isNotEmpty()) {
             // Очередь Волны отображается напрямую из waveTracks через displayedTracks;
             // не копируем её в loadedTracks, чтобы при выходе из Волны не остался статичный клон.
-            loadedTracks.clear()
+            sortJob?.cancel()
+            sortJob = null
+            originalLoadedTracks.clear()
+            applyTracksToUiState(emptyList())
             chartTrackPositions = emptyMap()
             currentScreenTitle = if (!waveTitle.isNullOrBlank()) {
                 waveTitle
@@ -712,5 +799,9 @@ class TrackListCoordinator(
             tracksListOrigin = TracksListOrigin.HOME
             setTracksListVisible(true)
         }
+    }
+
+    companion object {
+        private const val ASYNC_SORT_THRESHOLD = 500
     }
 }

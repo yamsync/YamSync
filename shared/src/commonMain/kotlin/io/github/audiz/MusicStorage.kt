@@ -45,8 +45,13 @@ expect fun readTextFile(path: String): String?
 
 expect fun scanDownloadedTracks(basePath: String): List<io.github.audiz.models.FullTrackInfo>
 
-/** Быстро получить список всех существующих путей к скачанным аудиофайлам (без чтения метаданных и длительности) */
 expect fun scanDownloadedTrackPaths(basePath: String): List<String>
+
+expect fun hasDownloadedTracks(basePath: String): Boolean
+
+fun invalidateLocalTrackScanCache(basePath: String? = null) {
+    io.github.audiz.local.LocalTrackIndexCache.invalidateFolderSnapshots(basePath)
+}
 
 /**
  * Примитивы файлового ввода-вывода для общего кода (кеши, локальные плейлисты).

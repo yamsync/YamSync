@@ -81,7 +81,7 @@ class SearchCoordinator(
     fun getCachedLocalTracks(): List<FullTrackInfo> {
         val storagePath = getMusicStoragePath().trim()
         val sourcesSnapshot = localMediaManager.customSources.toList()
-        val currentVersion = LocalTrackResolver.globalCacheVersion
+        val currentVersion = LocalTrackResolver.globalSavedEpoch
         val currentKey = buildString {
             append(storagePath).append(";")
             for (src in sourcesSnapshot) {

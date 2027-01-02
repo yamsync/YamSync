@@ -153,15 +153,22 @@ internal object WaveQueueDiversifier {
         primaryAnchorArtistNorm: String? = null,
         effectiveDiversity: Float = 0.50f,
     ): List<DiversifiedWavePick> {
-        val pool = candidates.toMutableList()
-        val effectiveBatchSize = minOf(limit, pool.size)
+        val poolSize = candidates.size
+        if (poolSize == 0 || limit <= 0) return emptyList()
+        val pickedMask = BooleanArray(poolSize)
+        var remaining = poolSize
+        val effectiveBatchSize = minOf(limit, poolSize)
         val lockedAnchorCap = lockedAnchorMaxInBatch(effectiveBatchSize, effectiveDiversity)
         val lockedAnchorSpacing = if (effectiveDiversity >= 0.55f) LOCKED_ANCHOR_MIN_SPACING + 1 else LOCKED_ANCHOR_MIN_SPACING
         val pickedList = ArrayList<DiversifiedWavePick>(effectiveBatchSize)
         val recentWindow = ArrayDeque<String>()
+        val recentWindowCounts = HashMap<String, Int>(minArtistSpacing.coerceAtLeast(1) * 2)
         for (name in recentArtistNames.takeLast(minArtistSpacing)) {
             val norm = normalizeTrackTastePart(name)
-            if (norm.isNotEmpty()) recentWindow.addLast(norm)
+            if (norm.isNotEmpty()) {
+                recentWindow.addLast(norm)
+                recentWindowCounts[norm] = (recentWindowCounts[norm] ?: 0) + 1
+            }
         }
         val artistCountsInBatch = HashMap<String, Int>()
         val originCountsInBatch = HashMap<String, Int>()
@@ -177,10 +184,12 @@ internal object WaveQueueDiversifier {
             else -> FAMILIAR_MIN_SPACING
         }
         var tracksSinceLastFamiliar = if (startsAfterFamiliar) 0 else effectiveFamiliarSpacing
-        val strictEligible = if (canExplore) ArrayList<Pair<Int, Float>>(pool.size) else null
-        val fallbackEligible = if (canExplore) ArrayList<Pair<Int, Float>>(pool.size) else null
+        val strictTopIdx = if (canExplore) IntArray(EXPLORATION_TOP_K) else null
+        val strictTopScore = if (canExplore) FloatArray(EXPLORATION_TOP_K) else null
+        val fallbackTopIdx = if (canExplore) IntArray(EXPLORATION_TOP_K) else null
+        val fallbackTopScore = if (canExplore) FloatArray(EXPLORATION_TOP_K) else null
 
-        while (pickedList.size < limit && pool.isNotEmpty()) {
+        while (pickedList.size < limit && remaining > 0) {
             var bestStrictIdx = -1
             var bestStrictScore = Float.NEGATIVE_INFINITY
             var bestFallbackIdx = -1
@@ -189,11 +198,12 @@ internal object WaveQueueDiversifier {
             var bestSpacedStrongBase = Float.NEGATIVE_INFINITY
             var bestAdjacentFallbackIdx = -1
             var bestAdjacentFallbackScore = Float.NEGATIVE_INFINITY
-            strictEligible?.clear()
-            fallbackEligible?.clear()
+            var strictTopCount = 0
+            var fallbackTopCount = 0
 
-            for (i in pool.indices) {
-                val cand = pool[i]
+            for (i in 0 until poolSize) {
+                if (pickedMask[i]) continue
+                val cand = candidates[i]
                 val artist = cand.primaryArtist
                 val isFocused = focusedArtist != null && artist == focusedArtist
                 val isPrimaryAnchor = primaryAnchorArtistNorm != null && artist == primaryAnchorArtistNorm
@@ -209,7 +219,7 @@ internal object WaveQueueDiversifier {
                     val tailSize = minOf(recentWindow.size, lockedAnchorSpacing)
                     (recentWindow.size - tailSize until recentWindow.size).count { recentWindow[it] == artist }
                 } else {
-                    recentWindow.count { it == artist }
+                    recentWindowCounts[artist] ?: 0
                 }
                 val familiarSpacingOk = isFocused || !(cand.isFamiliar || cand.isHook) ||
                     mode == OurWaveMode.OFFLINE || mode == OurWaveMode.LIBRARY ||
@@ -255,7 +265,9 @@ internal object WaveQueueDiversifier {
                 val effectiveBase = candScore + clusterBonus + hookBonus
 
                 if (satisfiesStrict) {
-                    strictEligible?.add(i to effectiveBase)
+                    if (strictTopIdx != null && strictTopScore != null) {
+                        strictTopCount = insertTopK(strictTopIdx, strictTopScore, strictTopCount, i, effectiveBase)
+                    }
                     if (effectiveBase > bestStrictScore) {
                         bestStrictScore = effectiveBase
                         bestStrictIdx = i
@@ -284,7 +296,9 @@ internal object WaveQueueDiversifier {
                         bestAdjacentFallbackIdx = i
                     }
                 } else {
-                    fallbackEligible?.add(i to fallbackScore)
+                    if (fallbackTopIdx != null && fallbackTopScore != null) {
+                        fallbackTopCount = insertTopK(fallbackTopIdx, fallbackTopScore, fallbackTopCount, i, fallbackScore)
+                    }
                     if (fallbackScore > bestFallbackScore) {
                         bestFallbackScore = fallbackScore
                         bestFallbackIdx = i
@@ -309,17 +323,27 @@ internal object WaveQueueDiversifier {
             var propensity = 1f
             var explored = false
             if (canExplore && !preferStrongFallback) {
-                val activePool = when {
-                    bestStrictIdx >= 0 -> strictEligible
-                    bestFallbackIdx >= 0 -> fallbackEligible
-                    else -> null
+                val activeTopIdx: IntArray?
+                val activeCount: Int
+                when {
+                    bestStrictIdx >= 0 -> {
+                        activeTopIdx = strictTopIdx
+                        activeCount = strictTopCount
+                    }
+                    bestFallbackIdx >= 0 -> {
+                        activeTopIdx = fallbackTopIdx
+                        activeCount = fallbackTopCount
+                    }
+                    else -> {
+                        activeTopIdx = null
+                        activeCount = 0
+                    }
                 }
-                if (activePool != null && activePool.size >= 2) {
-                    activePool.sortByDescending { it.second }
-                    val k = minOf(EXPLORATION_TOP_K, activePool.size)
+                if (activeTopIdx != null && activeCount >= 2) {
+                    val k = activeCount
                     if (random.nextFloat() < safeEpsilon) {
                         val slot = random.nextInt(k)
-                        chosenIdx = activePool[slot].first
+                        chosenIdx = activeTopIdx[slot]
                         explored = chosenIdx != greedyIdx
                     }
                     propensity = if (chosenIdx == greedyIdx) {
@@ -330,7 +354,9 @@ internal object WaveQueueDiversifier {
                 }
             }
 
-            val picked = pool.removeAt(chosenIdx)
+            pickedMask[chosenIdx] = true
+            remaining--
+            val picked = candidates[chosenIdx]
             val chosenScore = if (useVectorScore) picked.vecScore else picked.baseScore
             pickedList.add(
                 DiversifiedWavePick(
@@ -351,13 +377,44 @@ internal object WaveQueueDiversifier {
             if (picked.primaryArtist.isNotEmpty()) {
                 lastSelectedArtist = picked.primaryArtist
                 artistCountsInBatch[picked.primaryArtist] = (artistCountsInBatch[picked.primaryArtist] ?: 0) + 1
-                if (recentWindow.size >= minArtistSpacing) recentWindow.removeFirst()
-                recentWindow.addLast(picked.primaryArtist)
+                if (minArtistSpacing > 0) {
+                    if (recentWindow.size >= minArtistSpacing) {
+                        val evicted = recentWindow.removeFirst()
+                        val prevCount = recentWindowCounts[evicted] ?: 0
+                        if (prevCount <= 1) recentWindowCounts.remove(evicted) else recentWindowCounts[evicted] = prevCount - 1
+                    }
+                    recentWindow.addLast(picked.primaryArtist)
+                    recentWindowCounts[picked.primaryArtist] = (recentWindowCounts[picked.primaryArtist] ?: 0) + 1
+                }
             } else {
                 lastSelectedArtist = null
             }
         }
         return pickedList
+    }
+
+    private fun insertTopK(
+        indices: IntArray,
+        scores: FloatArray,
+        currentCount: Int,
+        candIdx: Int,
+        score: Float,
+    ): Int {
+        val maxK = indices.size
+        if (currentCount >= maxK && !(score > scores[maxK - 1])) {
+            return currentCount
+        }
+        val newCount = if (currentCount < maxK) currentCount + 1 else maxK
+        var pos = newCount - 1
+        // Strict `>` keeps earlier indices ahead on equal scores, matching stable descending sort.
+        while (pos > 0 && score > scores[pos - 1]) {
+            indices[pos] = indices[pos - 1]
+            scores[pos] = scores[pos - 1]
+            pos--
+        }
+        indices[pos] = candIdx
+        scores[pos] = score
+        return newCount
     }
 
     private fun round4(value: Float): Float = round(value * 10_000f) / 10_000f

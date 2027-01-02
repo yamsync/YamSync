@@ -528,9 +528,7 @@ internal object OurWaveRanker {
             )
             pickedMetaByTrackId[dp.candidate.track.id] = Triple(pos, dp.propensity, dp.explored)
         }
-        val topPoolCandidates = scored
-            .sortedByDescending { it.vecScore }
-            .take(ML_POOL_LOG_LIMIT)
+        val topPoolCandidates = topKByScore(scored, ML_POOL_LOG_LIMIT) { it.vecScore }
             .map { cand ->
                 val pickedMeta = pickedMetaByTrackId[cand.track.id]
                 cand.toMlPoolItem(
@@ -992,8 +990,8 @@ internal object OurWaveRanker {
                         tdiRankB = pick.rankB,
                     )
                 }
-                val topA = scored.sortedByDescending { it.baseScore }.take(ML_POOL_LOG_LIMIT)
-                val topB = scored.sortedByDescending { it.vecScore }.take(ML_POOL_LOG_LIMIT)
+                val topA = topKByScore(scored, ML_POOL_LOG_LIMIT) { it.baseScore }
+                val topB = topKByScore(scored, ML_POOL_LOG_LIMIT) { it.vecScore }
                 val merged = LinkedHashMap<String, RankedWaveCandidate>(ML_POOL_LOG_LIMIT * 2)
                 for (c in topB) if (merged.size < ML_POOL_LOG_LIMIT) merged[c.track.id] = c
                 for (c in topA) if (merged.size < ML_POOL_LOG_LIMIT && c.track.id !in merged) merged[c.track.id] = c
@@ -1007,7 +1005,7 @@ internal object OurWaveRanker {
                     traceItems.add(dp.candidate.toTraceItem(dp.effectiveScore, dp.propensity, dp.explored))
                     pickedMetaByTrackId[dp.candidate.track.id] = PickedLogMeta(pos, dp.propensity, dp.explored, null, -1, pos)
                 }
-                topPoolSnapshot = scored.sortedByDescending { it.vecScore }.take(ML_POOL_LOG_LIMIT)
+                topPoolSnapshot = topKByScore(scored, ML_POOL_LOG_LIMIT) { it.vecScore }
             }
             WaveRankerExperimentMode.BASELINE_ONLY -> {
                 experimentName = null
@@ -1017,7 +1015,7 @@ internal object OurWaveRanker {
                     traceItems.add(dp.candidate.toTraceItem(dp.effectiveScore, dp.propensity, dp.explored))
                     pickedMetaByTrackId[dp.candidate.track.id] = PickedLogMeta(pos, dp.propensity, dp.explored, null, pos, -1)
                 }
-                topPoolSnapshot = scored.sortedByDescending { it.baseScore }.take(ML_POOL_LOG_LIMIT)
+                topPoolSnapshot = topKByScore(scored, ML_POOL_LOG_LIMIT) { it.baseScore }
             }
         }
 
@@ -1040,6 +1038,37 @@ internal object OurWaveRanker {
             explorationEpsilon = safeEpsilon,
             experimentName = experimentName,
         )
+    }
+
+    private inline fun topKByScore(
+        list: List<RankedWaveCandidate>,
+        k: Int,
+        crossinline scoreOf: (RankedWaveCandidate) -> Float,
+    ): List<RankedWaveCandidate> {
+        if (list.isEmpty() || k <= 0) return emptyList()
+        if (list.size <= k) return list.sortedByDescending(scoreOf)
+        val topItems = arrayOfNulls<RankedWaveCandidate>(k)
+        val topScores = FloatArray(k)
+        var count = 0
+        for (item in list) {
+            val score = scoreOf(item)
+            if (count >= k && !(score > topScores[k - 1])) continue
+            val newCount = if (count < k) count + 1 else k
+            var pos = newCount - 1
+            while (pos > 0 && score > topScores[pos - 1]) {
+                topItems[pos] = topItems[pos - 1]
+                topScores[pos] = topScores[pos - 1]
+                pos--
+            }
+            topItems[pos] = item
+            topScores[pos] = score
+            count = newCount
+        }
+        val out = ArrayList<RankedWaveCandidate>(count)
+        for (i in 0 until count) {
+            topItems[i]?.let(out::add)
+        }
+        return out
     }
 
     private fun blendShiftingPicks(

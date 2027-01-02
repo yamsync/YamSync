@@ -43,48 +43,71 @@ data class TrackListSort(
         if (originalTracks.size <= 1) return originalTracks
         return when (field) {
             TrackListSortField.DEFAULT -> if (ascending) originalTracks else originalTracks.asReversed()
-            TrackListSortField.TITLE -> {
-                val primaryCmp = Comparator<FullTrackInfo> { a, b ->
-                    compareTrackSortKeys(a.title, b.title)
-                }
-                val directedPrimary = if (ascending) primaryCmp else primaryCmp.reversed()
-                val cmp = directedPrimary
-                    .thenComparator { a, b -> compareTrackSortKeys(a.version.orEmpty(), b.version.orEmpty()) }
-                    .thenComparator { a, b ->
-                        compareTrackSortKeys(
-                            a.artists.firstOrNull()?.name.orEmpty(),
-                            b.artists.firstOrNull()?.name.orEmpty()
-                        )
-                    }
-                originalTracks.sortedWith(cmp)
-            }
-            TrackListSortField.ARTIST -> {
-                val primaryCmp = Comparator<FullTrackInfo> { a, b ->
-                    compareTrackSortKeys(
-                        a.artists.firstOrNull()?.name.orEmpty(),
-                        b.artists.firstOrNull()?.name.orEmpty()
-                    )
-                }
-                val directedPrimary = if (ascending) primaryCmp else primaryCmp.reversed()
-                val cmp = directedPrimary
-                    .thenComparator { a, b -> compareTrackSortKeys(a.title, b.title) }
-                    .thenComparator { a, b -> compareTrackSortKeys(a.version.orEmpty(), b.version.orEmpty()) }
-                originalTracks.sortedWith(cmp)
-            }
+            TrackListSortField.TITLE -> sortWithPrecomputedKeys(originalTracks, byArtistFirst = false, ascending = ascending)
+            TrackListSortField.ARTIST -> sortWithPrecomputedKeys(originalTracks, byArtistFirst = true, ascending = ascending)
         }
     }
 }
 
-internal fun compareTrackSortKeys(a: String, b: String): Int {
-    val normA = normalizeSortKey(a)
-    val normB = normalizeSortKey(b)
-    val naturalCmp = compareNaturalStrings(normA, normB)
-    if (naturalCmp != 0) return naturalCmp
-    return a.trim().lowercase().compareTo(b.trim().lowercase())
+private class SortKeyEntry(
+    val track: FullTrackInfo,
+    val titleNorm: String,
+    val titleLower: String,
+    val artistNorm: String,
+    val artistLower: String,
+)
+
+private fun sortWithPrecomputedKeys(
+    tracks: List<FullTrackInfo>,
+    byArtistFirst: Boolean,
+    ascending: Boolean,
+): List<FullTrackInfo> {
+    val entries = Array(tracks.size) { i ->
+        val t = tracks[i]
+        val titleLower = t.title.trim().lowercase()
+        val artistLower = t.artists.firstOrNull()?.name.orEmpty().trim().lowercase()
+        SortKeyEntry(
+            track = t,
+            titleNorm = normalizeSortKeyFromLower(titleLower),
+            titleLower = titleLower,
+            artistNorm = normalizeSortKeyFromLower(artistLower),
+            artistLower = artistLower,
+        )
+    }
+    val dir = if (ascending) 1 else -1
+    entries.sortWith { a, b ->
+        if (byArtistFirst) {
+            val primary = comparePrecomputed(a.artistNorm, a.artistLower, b.artistNorm, b.artistLower)
+            if (primary != 0) return@sortWith primary * dir
+            val secondary = comparePrecomputed(a.titleNorm, a.titleLower, b.titleNorm, b.titleLower)
+            if (secondary != 0) return@sortWith secondary
+            compareTrackSortKeys(a.track.version.orEmpty(), b.track.version.orEmpty())
+        } else {
+            val primary = comparePrecomputed(a.titleNorm, a.titleLower, b.titleNorm, b.titleLower)
+            if (primary != 0) return@sortWith primary * dir
+            val secondary = compareTrackSortKeys(a.track.version.orEmpty(), b.track.version.orEmpty())
+            if (secondary != 0) return@sortWith secondary
+            comparePrecomputed(a.artistNorm, a.artistLower, b.artistNorm, b.artistLower)
+        }
+    }
+    return List(entries.size) { entries[it].track }
 }
 
-internal fun normalizeSortKey(raw: String): String {
-    val trimmed = raw.trim().lowercase()
+private fun comparePrecomputed(normA: String, lowerA: String, normB: String, lowerB: String): Int {
+    val naturalCmp = compareNaturalStrings(normA, normB)
+    if (naturalCmp != 0) return naturalCmp
+    return lowerA.compareTo(lowerB)
+}
+
+internal fun compareTrackSortKeys(a: String, b: String): Int {
+    val lowerA = a.trim().lowercase()
+    val lowerB = b.trim().lowercase()
+    return comparePrecomputed(normalizeSortKeyFromLower(lowerA), lowerA, normalizeSortKeyFromLower(lowerB), lowerB)
+}
+
+internal fun normalizeSortKey(raw: String): String = normalizeSortKeyFromLower(raw.trim().lowercase())
+
+private fun normalizeSortKeyFromLower(trimmed: String): String {
     if (trimmed.isEmpty()) return ""
 
     // Пропускаем ведущие знаки препинания/скобки/подчёркивания, если после них есть буквы или цифры

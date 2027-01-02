@@ -1104,9 +1104,11 @@ class PlaybackManager(
                 it.id.removePrefix("local:") == cleanTarget ||
                 it.realId?.removePrefix("local:") == cleanTarget
         }
+        val bridge = waveBridge
         return upNextQueue.findTrack(targetTrackId)
-            ?: queueSource.getLoadedTracks().firstOrNull(::matches)
-            ?: waveBridge?.waveTracks?.firstOrNull(::matches)
+            ?: (if (bridge?.isWaveMode == true) bridge.waveTracks.firstOrNull(::matches) else null)
+            ?: queueSource.findLoadedTrack(targetTrackId)
+            ?: (if (bridge?.isWaveMode != true) bridge?.waveTracks?.firstOrNull(::matches) else null)
             ?: queueSource.getSearchTracks().firstOrNull(::matches)
             ?: standaloneTrack?.takeIf(::matches)
     }

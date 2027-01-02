@@ -684,7 +684,7 @@ fun App(
                                                 },
                                                 onOpenCustomSource = searchViewModel::openCustomSource,
                                                 onOpenLocalPlaylist = searchViewModel::openLocalPlaylist,
-                                                onAddCustomSource = { path -> searchViewModel.addCustomSource(path) },
+                                                onAddCustomSource = { path -> searchViewModel.addCustomSourceInBackground(path) },
                                                 onStartTasteSceneWave = searchViewModel::startTasteSceneWave,
                                             ),
                                             scrollState = homeScrollState,
@@ -856,6 +856,9 @@ fun App(
                             title = searchViewModel.currentScreenTitle,
                             onRefresh = if (!isWaveQueue && searchViewModel.isDownloadedTracksScreen) {
                                 {
+                                    invalidateLocalTrackScanCache(
+                                        searchViewModel.activeQueueFolderPath ?: searchViewModel.musicStoragePath
+                                    )
                                     val currentLocal = searchViewModel.localPlaylists.firstOrNull { it.title == searchViewModel.currentScreenTitle }
                                     if (currentLocal != null) {
                                         searchViewModel.openLocalPlaylist(currentLocal)

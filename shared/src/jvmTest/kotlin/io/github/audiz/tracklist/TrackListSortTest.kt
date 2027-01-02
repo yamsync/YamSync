@@ -104,4 +104,37 @@ class TrackListSortTest {
             byArtist.applyTo(tracks).map { it.id }
         )
     }
+
+    @Test
+    fun largeLibraryPrecomputedSortMatchesExpectedOrdering() {
+        val tracks = List(5_000) { i ->
+            FullTrackInfo(
+                id = "id_$i",
+                title = "Song ${(5_000 - i) % 100}",
+                version = if (i % 3 == 0) "Remix" else null,
+                artists = listOf(FullArtistInfo(i.toLong(), "Artist ${(i * 37) % 250}")),
+            )
+        }
+        val byTitle = TrackListSort(TrackListSortField.TITLE, ascending = true).applyTo(tracks)
+        assertEquals(5_000, byTitle.size)
+        for (i in 1 until byTitle.size) {
+            val prev = byTitle[i - 1]
+            val cur = byTitle[i]
+            val titleCmp = compareTrackSortKeys(prev.title, cur.title)
+            if (titleCmp == 0) {
+                val verCmp = compareTrackSortKeys(prev.version.orEmpty(), cur.version.orEmpty())
+                if (verCmp == 0) {
+                    val artCmp = compareTrackSortKeys(
+                        prev.artists.firstOrNull()?.name.orEmpty(),
+                        cur.artists.firstOrNull()?.name.orEmpty()
+                    )
+                    kotlin.test.assertTrue(artCmp <= 0)
+                } else {
+                    kotlin.test.assertTrue(verCmp <= 0)
+                }
+            } else {
+                kotlin.test.assertTrue(titleCmp < 0)
+            }
+        }
+    }
 }

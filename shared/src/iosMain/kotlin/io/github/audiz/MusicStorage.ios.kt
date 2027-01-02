@@ -2,6 +2,9 @@
 
 package io.github.audiz
 
+import io.github.audiz.local.AudioFileStat
+import io.github.audiz.local.CachedAudioMeta
+import io.github.audiz.local.LocalTrackIndexCache
 import io.github.audiz.models.EditorialShowcaseData
 import io.github.audiz.models.FolderItem
 import io.github.audiz.models.WavePersonalCatalog
@@ -171,7 +174,8 @@ actual fun openTrackFileWriter(basePath: String, artist: String, fileName: Strin
         }
         override fun close() {
             platform.posix.fclose(file)
-            io.github.audiz.player.LocalTrackResolver.invalidateAllCaches()
+            LocalTrackIndexCache.invalidateFolderSnapshots(basePath)
+            io.github.audiz.player.LocalTrackResolver.registerSavedFile(filePath)
             // Исключаем из резервной копии iCloud, как и при обычном сохранении трека
             try {
                 NSURL.fileURLWithPath(filePath).setResourceValue(NSNumber(bool = true), forKey = NSURLIsExcludedFromBackupKey, error = null)
@@ -200,7 +204,8 @@ actual fun saveTrackFile(basePath: String, artist: String, fileName: String, byt
         val data = NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
         data.writeToFile(filePath, atomically = true)
     }
-    io.github.audiz.player.LocalTrackResolver.invalidateAllCaches()
+    LocalTrackIndexCache.invalidateFolderSnapshots(basePath)
+    io.github.audiz.player.LocalTrackResolver.registerSavedFile(filePath)
 
     // Исключаем из резервной копии iCloud, чтобы не заполнять облачный лимит пользователя
     try {
@@ -224,6 +229,8 @@ actual fun saveTrackToFolder(targetDir: String, fileName: String, bytes: ByteArr
             val data = NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
             data.writeToFile(filePath, atomically = true)
         }
+        LocalTrackIndexCache.invalidateFolderSnapshots(targetDir)
+        io.github.audiz.player.LocalTrackResolver.registerSavedFile(filePath)
         filePath
     } catch (_: Throwable) {
         null
@@ -243,6 +250,8 @@ actual fun copyFileToFolder(sourceFilePath: String, targetDir: String, destFileN
             fileManager.removeItemAtPath(destPath, error = null)
         }
         fileManager.copyItemAtPath(sourceFilePath, toPath = destPath, error = null)
+        LocalTrackIndexCache.invalidateFolderSnapshots(targetDir)
+        io.github.audiz.player.LocalTrackResolver.registerSavedFile(destPath)
         destPath
     } catch (_: Throwable) {
         null
@@ -328,18 +337,43 @@ actual fun readTextFile(path: String): String? {
     }
 }
 
+private val IOS_SUPPORTED_AUDIO_EXTENSIONS = setOf("m4a", "flac", "mp3", "aac", "opus", "wav", "ogg")
+
+actual fun hasDownloadedTracks(basePath: String): Boolean {
+    if (basePath.isBlank()) return false
+    LocalTrackIndexCache.getCachedHasTracks(basePath)?.let { return it }
+    val fileManager = NSFileManager.defaultManager
+    if (!fileManager.fileExistsAtPath(basePath)) return false
+    var found = false
+    try {
+        val enumerator = fileManager.enumeratorAtPath(basePath)
+        while (enumerator != null) {
+            val relPath = enumerator.nextObject() as? String ?: break
+            if (relPath.startsWith(".track_index_cache/") || relPath.startsWith(".covers_cache/")) continue
+            val ext = relPath.substringAfterLast('.', "").lowercase()
+            if (ext in IOS_SUPPORTED_AUDIO_EXTENSIONS) {
+                found = true
+                break
+            }
+        }
+    } catch (_: Throwable) {}
+    LocalTrackIndexCache.putCachedHasTracks(basePath, found)
+    return found
+}
+
 actual fun scanDownloadedTrackPaths(basePath: String): List<String> {
+    if (basePath.isBlank()) return emptyList()
     val fileManager = NSFileManager.defaultManager
     if (!fileManager.fileExistsAtPath(basePath)) {
         return emptyList()
     }
-    val supportedExtensions = setOf("m4a", "flac", "mp3", "aac", "opus", "wav", "ogg")
     val result = mutableListOf<String>()
     try {
         val subpaths = fileManager.subpathsOfDirectoryAtPath(basePath, error = null) as? List<String> ?: emptyList()
         for (relPath in subpaths) {
+            if (relPath.startsWith(".track_index_cache/") || relPath.startsWith(".covers_cache/")) continue
             val ext = relPath.substringAfterLast('.', "").lowercase()
-            if (ext in supportedExtensions) {
+            if (ext in IOS_SUPPORTED_AUDIO_EXTENSIONS) {
                 result.add("$basePath/$relPath")
             }
         }
@@ -348,25 +382,59 @@ actual fun scanDownloadedTrackPaths(basePath: String): List<String> {
 }
 
 actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
+    if (basePath.isBlank()) return emptyList()
     val fileManager = NSFileManager.defaultManager
     if (!fileManager.fileExistsAtPath(basePath)) {
         return emptyList()
     }
 
-    val supportedExtensions = setOf("m4a", "flac", "mp3", "aac", "opus", "wav", "ogg")
-    val foundTracks = mutableListOf<FullTrackInfo>()
-    val fileModifiedTimes = mutableMapOf<String, Double>()
+    LocalTrackIndexCache.getCachedFolderTracks(basePath)?.let { return it }
+
+    val foundTracks = ArrayList<FullTrackInfo>()
+    val fileModifiedTimes = HashMap<String, Long>()
     val delimiters = listOf(" — ", " – ", " - ", "_—_", "_-_", "-")
 
     try {
         val subpaths = fileManager.subpathsOfDirectoryAtPath(basePath, error = null) as? List<String> ?: emptyList()
+        val stats = ArrayList<AudioFileStat>()
+        val relPathByFull = HashMap<String, String>()
         for (relPath in subpaths) {
+            if (relPath.startsWith(".track_index_cache/") || relPath.startsWith(".covers_cache/")) continue
             val ext = relPath.substringAfterLast('.', "").lowercase()
-            if (ext !in supportedExtensions) continue
+            if (ext !in IOS_SUPPORTED_AUDIO_EXTENSIONS) continue
 
             val fullPath = "$basePath/$relPath"
-            val modDate = fileManager.attributesOfItemAtPath(fullPath, error = null)?.get(NSFileModificationDate) as? NSDate
-            fileModifiedTimes[fullPath] = modDate?.timeIntervalSince1970 ?: 0.0
+            val attrs = fileManager.attributesOfItemAtPath(fullPath, error = null)
+            val modDate = attrs?.get(NSFileModificationDate) as? NSDate
+            val modMs = ((modDate?.timeIntervalSince1970 ?: 0.0) * 1000.0).toLong()
+            val sizeBytes = (attrs?.get(NSFileSize) as? NSNumber)?.longLongValue ?: 0L
+            fileModifiedTimes[fullPath] = modMs
+            relPathByFull[fullPath] = relPath
+            stats.add(
+                AudioFileStat(
+                    nativePath = fullPath,
+                    normalizedPath = fullPath,
+                    sizeBytes = sizeBytes,
+                    lastModifiedMs = modMs,
+                )
+            )
+        }
+
+        val metadataByPath = LocalTrackIndexCache.resolveBatch(basePath, stats) { stat ->
+            CachedAudioMeta(
+                sizeBytes = stat.sizeBytes,
+                lastModifiedMs = stat.lastModifiedMs,
+                title = "",
+                artist = "",
+                album = "",
+                durationMs = readIosAudioDurationMs(stat.nativePath),
+            )
+        }
+
+        for (stat in stats) {
+            val fullPath = stat.nativePath
+            val relPath = relPathByFull[fullPath] ?: continue
+            val ext = relPath.substringAfterLast('.', "").lowercase()
             val fileName = relPath.substringAfterLast('/')
             val rawName = fileName.substringBeforeLast('.')
 
@@ -406,7 +474,7 @@ actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
                 else -> "На диске (${ext.uppercase()})"
             }
 
-            val durationMs = readIosAudioDurationMs(fullPath)
+            val durationMs = metadataByPath[stat.normalizedPath]?.durationMs ?: 0L
 
             foundTracks.add(
                 FullTrackInfo(
@@ -425,7 +493,6 @@ actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
         println("iOS Storage: Ошибка при сканировании $basePath: ${e.message}")
     }
 
-    // Дедупликация: при наличии и в HQ, и в LQ выбираем версию HQ
     val deduplicated = foundTracks.groupBy { track ->
         val artistKey = track.artists.firstOrNull()?.name?.trim()?.lowercase() ?: ""
         val titleKey = track.title.trim().lowercase()
@@ -438,11 +505,13 @@ actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
         }
     }
 
-    return deduplicated.sortedWith(
-        compareByDescending<FullTrackInfo> { fileModifiedTimes[it.realId ?: ""] ?: 0.0 }
+    val result = deduplicated.sortedWith(
+        compareByDescending<FullTrackInfo> { fileModifiedTimes[it.realId ?: ""] ?: 0L }
             .thenBy { it.artists.firstOrNull()?.name?.trim()?.lowercase() ?: "" }
             .thenBy { it.title.trim().lowercase() }
     )
+    LocalTrackIndexCache.putCachedFolderTracks(basePath, result)
+    return result
 }
 
 @OptIn(BetaInteropApi::class)
@@ -492,16 +561,12 @@ actual fun getTracksFromLocalPaths(paths: List<String>): List<FullTrackInfo> {
                 } else {
                     if (cachedNameIndex == null) {
                         val baseMusic = loadMusicStoragePath() ?: getDefaultMusicDir()
-                        val scanned = scanDownloadedTracks(baseMusic)
-                        val index = mutableMapOf<String, String>()
-                        for (item in scanned) {
-                            val real = item.realId ?: item.id.removePrefix("local:")
-                            val name = real.substringAfterLast('/').substringAfterLast('\\').lowercase()
-                            val path = item.realId?.ifBlank { item.id.removePrefix("local:") } ?: item.id.removePrefix("local:")
-                            if (fileManager.fileExistsAtPath(path)) {
-                                if (!index.containsKey(name)) {
-                                    index[name] = path
-                                }
+                        val scannedPaths = scanDownloadedTrackPaths(baseMusic)
+                        val index = HashMap<String, String>(scannedPaths.size * 2)
+                        for (path in scannedPaths) {
+                            val name = path.substringAfterLast('/').substringAfterLast('\\').lowercase()
+                            if (!index.containsKey(name)) {
+                                index[name] = path
                             }
                         }
                         cachedNameIndex = index
@@ -533,7 +598,25 @@ actual fun getTracksFromLocalPaths(paths: List<String>): List<FullTrackInfo> {
         }
         val isHQ = fullPath.contains("/HQ/", ignoreCase = true) || fullPath.endsWith("/HQ", ignoreCase = true)
         val albumQuality = if (isHQ) "Локальный (HQ)" else "Локальный"
-        val durationMs = readIosAudioDurationMs(fullPath)
+        val attrs = fileManager.attributesOfItemAtPath(fullPath, error = null)
+        val modMs = (((attrs?.get(NSFileModificationDate) as? NSDate)?.timeIntervalSince1970 ?: 0.0) * 1000.0).toLong()
+        val sizeBytes = (attrs?.get(NSFileSize) as? NSNumber)?.longLongValue ?: 0L
+        val stat = AudioFileStat(
+            nativePath = fullPath,
+            normalizedPath = fullPath,
+            sizeBytes = sizeBytes,
+            lastModifiedMs = modMs,
+        )
+        val durationMs = LocalTrackIndexCache.resolveSingle(stat) {
+            CachedAudioMeta(
+                sizeBytes = stat.sizeBytes,
+                lastModifiedMs = stat.lastModifiedMs,
+                title = "",
+                artist = "",
+                album = "",
+                durationMs = readIosAudioDurationMs(fullPath),
+            )
+        }.durationMs
         foundTracks.add(
             FullTrackInfo(
                 id = "local:$fullPath",
@@ -562,13 +645,23 @@ actual fun deleteTrackFile(basePath: String, artist: String, trackTitle: String,
         if (!cleanLocal.isNullOrBlank()) {
             val resolved = resolveIosLocalPath(cleanLocal)
             if (fileManager.fileExistsAtPath(resolved)) {
-                return fileManager.removeItemAtPath(resolved, error = null)
+                val removed = fileManager.removeItemAtPath(resolved, error = null)
+                if (removed) {
+                    LocalTrackIndexCache.invalidateFolderSnapshots()
+                    io.github.audiz.player.LocalTrackResolver.invalidateAllCaches()
+                }
+                return removed
             }
             if (basePath.isNotBlank()) {
                 val relPath = "$basePath/$cleanLocal"
                 val resolvedRel = resolveIosLocalPath(relPath)
                 if (fileManager.fileExistsAtPath(resolvedRel)) {
-                    return fileManager.removeItemAtPath(resolvedRel, error = null)
+                    val removed = fileManager.removeItemAtPath(resolvedRel, error = null)
+                    if (removed) {
+                        LocalTrackIndexCache.invalidateFolderSnapshots(basePath)
+                        io.github.audiz.player.LocalTrackResolver.invalidateAllCaches()
+                    }
+                    return removed
                 }
             }
         }
@@ -594,7 +687,11 @@ actual fun deleteTrackFile(basePath: String, artist: String, trackTitle: String,
                         if (remaining.isNullOrEmpty()) {
                             fileManager.removeItemAtPath(artistDir, error = null)
                         }
-                        if (deleted) return true
+                        if (deleted) {
+                            LocalTrackIndexCache.invalidateFolderSnapshots(basePath)
+                            io.github.audiz.player.LocalTrackResolver.invalidateAllCaches()
+                            return true
+                        }
                     }
                 }
             }
@@ -621,6 +718,10 @@ actual fun clearAllDownloadedMusic(basePath: String): Int {
             }
         }
         fileManager.removeItemAtPath(dir, error = null)
+    }
+    if (count > 0) {
+        LocalTrackIndexCache.invalidateFolderSnapshots(basePath)
+        io.github.audiz.player.LocalTrackResolver.invalidateAllCaches()
     }
     return count
 }
@@ -725,7 +826,7 @@ actual fun listFolderContents(folderPath: String, rootPath: String?): FolderList
         val isDirectoryItem = isDirectory(fullPath)
         if (isDirectoryItem) {
             val audioCount = try {
-                scanDownloadedTracks(fullPath).size
+                scanDownloadedTrackPaths(fullPath).size
             } catch (_: Exception) { 0 }
 
             subfolders.add(

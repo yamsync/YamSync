@@ -143,9 +143,10 @@ class PlaybackQueueManager {
     fun popNextFromForwardHistory(
         activeId: String?,
         loadedTracks: List<FullTrackInfo>,
-        searchTracks: List<FullTrackInfo>
+        searchTracks: List<FullTrackInfo>,
+        findLoadedTrack: ((String) -> FullTrackInfo?)? = null,
     ): FullTrackInfo? {
-        val track = popHistoryTrack(forwardHistory, activeId, loadedTracks, searchTracks)
+        val track = popHistoryTrack(forwardHistory, activeId, loadedTracks, searchTracks, findLoadedTrack)
         if (track != null && activeId != null) recordPlayed(activeId)
         return track
     }
@@ -153,9 +154,10 @@ class PlaybackQueueManager {
     fun popPrevFromPlaybackHistory(
         activeId: String?,
         loadedTracks: List<FullTrackInfo>,
-        searchTracks: List<FullTrackInfo>
+        searchTracks: List<FullTrackInfo>,
+        findLoadedTrack: ((String) -> FullTrackInfo?)? = null,
     ): FullTrackInfo? {
-        val track = popHistoryTrack(playbackHistory, activeId, loadedTracks, searchTracks)
+        val track = popHistoryTrack(playbackHistory, activeId, loadedTracks, searchTracks, findLoadedTrack)
         if (track != null && activeId != null) recordForward(activeId)
         return track
     }
@@ -165,8 +167,9 @@ class PlaybackQueueManager {
         activeId: String?,
         loadedTracks: List<FullTrackInfo>,
         searchTracks: List<FullTrackInfo>,
+        findLoadedTrack: ((String) -> FullTrackInfo?)? = null,
     ): FullTrackInfo? = synchronized(history) {
-        val tracks = historyTrackIndex(history, loadedTracks, searchTracks)
+        val tracks = historyTrackIndex(history, loadedTracks, searchTracks, findLoadedTrack)
         while (history.isNotEmpty()) {
             val id = history.removeAt(history.lastIndex)
             if (!isSameTrackId(id, activeId)) {
@@ -280,8 +283,9 @@ class PlaybackQueueManager {
         activeId: String?,
         loadedTracks: List<FullTrackInfo>,
         searchTracks: List<FullTrackInfo>,
+        findLoadedTrack: ((String) -> FullTrackInfo?)? = null,
     ): FullTrackInfo? = synchronized(history) {
-        val tracks = historyTrackIndex(history, loadedTracks, searchTracks)
+        val tracks = historyTrackIndex(history, loadedTracks, searchTracks, findLoadedTrack)
         history.asReversed().firstNotNullOfOrNull { id ->
             if (isSameTrackId(id, activeId)) null else tracks[id.removePrefix("local:")]
         }
@@ -291,8 +295,9 @@ class PlaybackQueueManager {
         history: List<String>,
         loadedTracks: List<FullTrackInfo>,
         searchTracks: List<FullTrackInfo>,
+        findLoadedTrack: ((String) -> FullTrackInfo?)? = null,
     ): List<FullTrackInfo> = synchronized(history) {
-        val tracks = historyTrackIndex(history, loadedTracks, searchTracks)
+        val tracks = historyTrackIndex(history, loadedTracks, searchTracks, findLoadedTrack)
         history.mapNotNull { tracks[it.removePrefix("local:")] }
     }
 
@@ -300,9 +305,32 @@ class PlaybackQueueManager {
         history: List<String>,
         loadedTracks: List<FullTrackInfo>,
         searchTracks: List<FullTrackInfo>,
+        findLoadedTrack: ((String) -> FullTrackInfo?)? = null,
     ): Map<String, FullTrackInfo> {
         if (history.isEmpty()) return emptyMap()
         val ids = history.mapTo(mutableSetOf()) { it.removePrefix("local:") }
+        if (findLoadedTrack != null) {
+            return buildMap(ids.size) {
+                var unresolved = false
+                for (id in ids) {
+                    val found = findLoadedTrack(id)
+                    if (found != null) {
+                        put(id, found)
+                    } else {
+                        unresolved = true
+                    }
+                }
+                if (unresolved && searchTracks.isNotEmpty()) {
+                    for (track in searchTracks) {
+                        val id = track.id.removePrefix("local:")
+                        if (id in ids) getOrPut(id) { track }
+                        val realId = track.realId?.removePrefix("local:")
+                        if (realId != null && realId in ids) getOrPut(realId) { track }
+                        if (size == ids.size) break
+                    }
+                }
+            }
+        }
         return buildMap {
             for (track in loadedTracks.asSequence() + searchTracks.asSequence()) {
                 val id = track.id.removePrefix("local:")

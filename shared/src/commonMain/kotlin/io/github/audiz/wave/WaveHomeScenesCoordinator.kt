@@ -19,7 +19,7 @@ import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.models.WaveThemeOption
 import io.github.audiz.models.isLocal
-import io.github.audiz.scanDownloadedTrackPaths
+import io.github.audiz.hasDownloadedTracks
 import io.github.audiz.wave.microai.ArtistVectorMap
 import io.github.audiz.wave.microai.LocalTimeContext
 import io.github.audiz.wave.microai.TasteModelStore
@@ -65,7 +65,7 @@ internal class WaveHomeScenesCoordinator(
                     localPlaylistsSnap.any { !it.sourceKey.equals("history", ignoreCase = true) && it.trackPaths.isNotEmpty() } ||
                     userPlaylistsSnap.any { it.trackCount > 0 } ||
                     customSourcesSnap.any { it.trackCount > 0 } ||
-                    (storagePath.isNotBlank() && scanDownloadedTrackPaths(storagePath).isNotEmpty())
+                    (storagePath.isNotBlank() && hasDownloadedTracks(storagePath))
                 val libraryVibes = TasteSceneCatalog.buildLibraryVibes(hasLibraryTracks)
                 val dynamicScenes = if (map != null) {
                     val hidden = hiddenRecommendationsStore.allHiddenArtists().mapTo(HashSet()) { it.name }.apply {

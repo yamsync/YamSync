@@ -20,6 +20,7 @@ import io.github.audiz.models.LocalSourceType
 import io.github.audiz.readTextFile
 import io.github.audiz.resolveLocalPath
 import io.github.audiz.saveAppConfig
+import io.github.audiz.scanDownloadedTrackPaths
 import io.github.audiz.scanDownloadedTracks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
@@ -87,24 +88,70 @@ class LocalMediaManager {
             return null
         }
 
-        if (!localFileExists(cleanPath)) {
-            statusMessage = "❌ Файл или папка не найдены на устройстве"
+        val (source, error) = buildSourceFromDisk(cleanPath, customName)
+        if (source == null) {
+            statusMessage = error
             return null
+        }
+
+        customSources.add(0, source)
+        saveCustomSources()
+        statusMessage = "✅ Источник '${source.name}' успешно добавлен!"
+        return source
+    }
+
+    suspend fun addSourceAsync(rawPath: String, customName: String? = null): CustomMediaSource? {
+        val cleanPath = normalizePath(rawPath)
+        if (cleanPath.isBlank()) {
+            statusMessage = "❌ Укажите путь к файлу или папке"
+            return null
+        }
+
+        if (customSources.any { it.path.equals(cleanPath, ignoreCase = true) }) {
+            statusMessage = "⚠️ Этот источник уже добавлен в список"
+            return null
+        }
+
+        val (source, error) = withContext(DispatcherIO) {
+            buildSourceFromDisk(cleanPath, customName)
+        }
+        if (source == null) {
+            statusMessage = error
+            return null
+        }
+
+        if (customSources.any { it.path.equals(cleanPath, ignoreCase = true) }) {
+            statusMessage = "⚠️ Этот источник уже добавлен в список"
+            return null
+        }
+
+        customSources.add(0, source)
+        saveCustomSources()
+        statusMessage = "✅ Источник '${source.name}' успешно добавлен!"
+        return source
+    }
+
+    private fun buildSourceFromDisk(
+        cleanPath: String,
+        customName: String?,
+    ): Pair<CustomMediaSource?, String?> {
+        if (!localFileExists(cleanPath)) {
+            return null to "❌ Файл или папка не найдены на устройстве"
         }
 
         val source: CustomMediaSource = when {
             isDirectory(cleanPath) -> {
-                val tracks = scanDownloadedTracks(cleanPath)
+                val trackCount = scanDownloadedTrackPaths(cleanPath).size
                 val folderName = customName?.trim()?.ifBlank { null }
                     ?: cleanPath.trimEnd('/').substringAfterLast('/')
-                    .ifBlank { "Папка с музыкой" }
+                        .ifBlank { "Папка с музыкой" }
 
                 CustomMediaSource(
                     id = generatePlayUuid(),
                     type = LocalSourceType.FOLDER,
                     name = folderName,
                     path = cleanPath,
-                    trackCount = tracks.size,
+                    trackCount = trackCount,
                     addedAt = currentTimeMillis()
                 )
             }
@@ -113,7 +160,7 @@ class LocalMediaManager {
                 val paths = parseM3uFile(cleanPath)
                 val playlistName = customName?.trim()?.ifBlank { null }
                     ?: cleanPath.substringAfterLast('/').substringBeforeLast('.')
-                    .ifBlank { "Плейлист M3U" }
+                        .ifBlank { "Плейлист M3U" }
 
                 CustomMediaSource(
                     id = generatePlayUuid(),
@@ -128,7 +175,7 @@ class LocalMediaManager {
             isAudioFile(cleanPath) -> {
                 val fileName = customName?.trim()?.ifBlank { null }
                     ?: cleanPath.substringAfterLast('/')
-                    .ifBlank { "Аудиофайл" }
+                        .ifBlank { "Аудиофайл" }
 
                 CustomMediaSource(
                     id = generatePlayUuid(),
@@ -141,15 +188,10 @@ class LocalMediaManager {
             }
 
             else -> {
-                statusMessage = "❌ Неподдерживаемый формат (поддерживаются папки, аудиофайлы и M3U)"
-                return null
+                return null to "❌ Неподдерживаемый формат (поддерживаются папки, аудиофайлы и M3U)"
             }
         }
-
-        customSources.add(0, source)
-        saveCustomSources()
-        statusMessage = "✅ Источник '${source.name}' успешно добавлен!"
-        return source
+        return source to null
     }
 
     fun removeSource(id: String) {

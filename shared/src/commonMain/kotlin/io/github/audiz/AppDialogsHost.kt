@@ -332,7 +332,7 @@ internal fun AppDialogsHost(
                     )
                 },
                 onAddToUpNext = { track -> searchViewModel.addToUpNext(track) },
-                onAddCustomSource = searchViewModel::addCustomSource,
+                onAddCustomSource = searchViewModel::addCustomSourceAsync,
                 onRemoveCustomSource = searchViewModel::removeCustomSource,
                 onOpenCustomSource = searchViewModel::openCustomSource,
                 onCountAvailableTracks = searchViewModel.localMediaManager::countAvailableTracks,

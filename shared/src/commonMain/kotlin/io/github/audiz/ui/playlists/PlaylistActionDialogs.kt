@@ -26,16 +26,20 @@ import io.github.audiz.models.CustomMediaSource
 import io.github.audiz.models.LocalPlaylist
 import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.ui.focusOnlyOnTap
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun AddSourceDialog(
     statusMessage: String?,
-    onAddSource: (path: String, customName: String?) -> CustomMediaSource?,
+    onAddSource: suspend (path: String, customName: String?) -> CustomMediaSource?,
     onDismiss: () -> Unit,
 ) {
     var sourcePathInput by remember { mutableStateOf("") }
     var sourceCustomName by remember { mutableStateOf("") }
     var sourceError by remember { mutableStateOf<String?>(null) }
+    var isAdding by remember { mutableStateOf(false) }
+    val latestStatusMessage by rememberUpdatedState(statusMessage)
+    val scope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
 
     AlertDialog(
@@ -188,25 +192,39 @@ internal fun AddSourceDialog(
             Button(
                 onClick = {
                     val path = sourcePathInput.trim()
-                    if (path.isNotBlank()) {
-                        val added = onAddSource(
-                            path,
-                            sourceCustomName.trim().ifBlank { null }
-                        )
-                        if (added != null) {
-                            onDismiss()
-                        } else {
-                            sourceError = statusMessage ?: "Не удалось добавить источник"
+                    if (path.isNotBlank() && !isAdding) {
+                        isAdding = true
+                        sourceError = null
+                        val customName = sourceCustomName.trim().ifBlank { null }
+                        scope.launch {
+                            try {
+                                val added = onAddSource(path, customName)
+                                if (added != null) {
+                                    onDismiss()
+                                } else {
+                                    sourceError = latestStatusMessage ?: "Не удалось добавить источник"
+                                }
+                            } finally {
+                                isAdding = false
+                            }
                         }
                     }
                 },
-                enabled = sourcePathInput.isNotBlank()
+                enabled = sourcePathInput.isNotBlank() && !isAdding,
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
             ) {
-                Text("Добавить")
+                if (isAdding) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(if (isAdding) "Добавление…" else "Добавить", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !isAdding) {
                 Text("Отмена")
             }
         }

@@ -624,6 +624,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             refreshPlusSubscription()
         },
         onStoragePathUpdated = { _ ->
+            localTrackResolver.invalidateCache()
+            viewModelScope.launch(DispatcherIO) { localTrackResolver.preloadIndex() }
             launchSafe {
                 userCollectionStore.loadFromDisk(force = true)
                 playlistManager.likedTracksStore.loadFromDisk(force = true)
@@ -919,6 +921,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             trackListNavigation.active.clearAll()
             if (trackListNavigation.isPreview) trackListCoordinator.clearAll()
             stopPlayback()
+            waveRuntime.refreshLocalAudioPresence()
         },
         onError = { errorMessage = it },
         onStatusMessage = ::showMessage,
@@ -970,6 +973,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         localTrackResolver = localTrackResolver,
         queueSource = object : PlaybackQueueSource {
             override fun getLoadedTracks(): List<FullTrackInfo> = trackListNavigation.active.loadedTracks
+            override fun findLoadedTrack(trackId: String): FullTrackInfo? = trackListNavigation.active.findTrackById(trackId)
+            override fun findLoadedTrackIndex(trackId: String): Int = trackListNavigation.active.findTrackIndexById(trackId)
             override fun getSearchTracks(): List<FullTrackInfo> =
                 searchResult?.items?.filter { it.type == "track" }?.mapNotNull { it.track?.toFullTrackInfo() } ?: emptyList()
             override fun canLoadMoreTracks(): Boolean = trackListNavigation.active.canLoadMore
@@ -978,7 +983,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         waveBridge = waveManager,
         getSelectedQuality = { settingsManager.selectedQuality },
         isRecordToDisk = { downloadManager.isRecordToDiskActive },
-        onTrackSavedToDisk = { downloadManager.incrementDownloadVersion() },
+        onTrackSavedToDisk = {
+            downloadManager.incrementDownloadVersion()
+            waveRuntime.refreshLocalAudioPresence()
+        },
         onPlaybackConfirmed = playbackAnalyticsRecorder::onPlaybackConfirmed,
         onPlaybackOutcomeDetails = playbackAnalyticsRecorder::onPlaybackOutcomeDetails,
         onTrackStarted = { trackId, title, artist, cover, isWave, source ->
@@ -1114,8 +1122,12 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     private fun requestScrollToPlayingTrack(trackId: String? = playerTrackId ?: currentWaveTrack?.id) {
         if (trackId == null) return
-        val isInQueue = displayedTracks.any { PlaybackQueueManager.isSameTrack(it, trackId) } ||
-            (!isShowingWaveQueue && allTrackIds.any { PlaybackQueueManager.isSameTrackId(it, trackId) })
+        val isInQueue = if (isShowingWaveQueue) {
+            waveTracks.any { PlaybackQueueManager.isSameTrack(it, trackId) }
+        } else {
+            trackListCoordinator.findTrackById(trackId) != null ||
+                allTrackIds.any { PlaybackQueueManager.isSameTrackId(it, trackId) }
+        }
         if (isInQueue) {
             requestScrollToTrack(trackId)
         }
@@ -1128,7 +1140,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val isPreviewingTrackList: Boolean get() = trackListNavigation.isPreview
     val isShowingWaveQueue: Boolean get() = isWaveMode && !isPreviewingTrackList
     val displayedTracks: List<FullTrackInfo>
-        get() = if (isShowingWaveQueue) waveTracks.toList() else loadedTracks.toList()
+        get() = if (isShowingWaveQueue) waveTracks.toList() else trackListCoordinator.loadedTracksSnapshot
 
     private fun browseTrackList(session: LastPlaybackSession, load: (TrackListCoordinator) -> Unit) {
         queueScrollRequest = null
@@ -1169,7 +1181,6 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         downloadManager = downloadManager,
         waveManager = waveManager,
         trackPlayStatsStore = trackPlayStatsStore,
-        getLoadedTracks = { loadedTracks },
         getTrackStatsVersion = { trackStatsVersion },
         getCurrentWaveDisplay = { currentWaveDisplay },
         isMobileUi = { isMobileUi },
@@ -1277,6 +1288,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     init {
         wallpaperCoordinator.loadInitial()
         playerPresentation.startObservingLibraryState()
+        viewModelScope.launch(DispatcherIO) { localTrackResolver.preloadIndex() }
         waveLoopProtectionStore.loadInitialConfig()
         userCollectionStore.preload()
         aiFilterCoordinator.loadBundledBlacklist()
@@ -1866,10 +1878,32 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun exportLocalPlaylist(playlistId: String): String = playlistManager.exportLocalPlaylist(playlistId)
 
     fun addCustomSource(path: String, customName: String? = null): CustomMediaSource? =
-        localMediaManager.addSource(path, customName)?.also { refreshDailyTasteScenes() }
+        localMediaManager.addSource(path, customName)?.also {
+            waveRuntime.refreshLocalAudioPresence()
+            refreshDailyTasteScenes()
+        }
+
+    suspend fun addCustomSourceAsync(path: String, customName: String? = null): CustomMediaSource? =
+        localMediaManager.addSourceAsync(path, customName)?.also {
+            waveRuntime.refreshLocalAudioPresence()
+            refreshDailyTasteScenes()
+        }
+
+    fun addCustomSourceInBackground(path: String, customName: String? = null) {
+        launchSafe {
+            val added = addCustomSourceAsync(path, customName)
+            val msg = localMediaManager.statusMessage
+            if (added != null && !msg.isNullOrBlank()) {
+                showMessage(msg)
+            } else if (added == null && !msg.isNullOrBlank()) {
+                errorMessage = msg
+            }
+        }
+    }
 
     fun removeCustomSource(id: String) {
         localMediaManager.removeSource(id)
+        waveRuntime.refreshLocalAudioPresence()
         refreshDailyTasteScenes()
     }
 
@@ -2088,8 +2122,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
                 return
             }
         }
-        val activeTracks = trackListNavigation.active.loadedTracks
-        val track = activeTracks.firstOrNull { PlaybackQueueManager.isSameTrack(it, trackId) } ?: return
+        val track = trackListNavigation.active.findTrackById(trackId) ?: return
         playTrack(
             trackId = track.id,
             trackTitle = track.title,
@@ -2143,10 +2176,11 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
             return combined to before.size
         }
 
-        val activeTracks = trackListNavigation.active.loadedTracks.toList()
+        val activeCoordinator = trackListNavigation.active
+        val activeTracks = activeCoordinator.loadedTracksSnapshot
         if (activeTracks.isNotEmpty()) {
             val curIdx = if (currentId != null) {
-                activeTracks.indexOfFirst { PlaybackQueueManager.isSameTrack(it, currentId) }
+                activeCoordinator.findTrackIndexById(currentId)
             } else {
                 -1
             }

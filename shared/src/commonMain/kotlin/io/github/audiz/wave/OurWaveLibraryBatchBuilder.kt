@@ -135,7 +135,7 @@ internal class OurWaveLibraryBatchBuilder(
             offlineOrigins = emptyMap()
             offlineAnchorOriginKeys = emptySet()
             OurWaveBatchSupport.rankPool(
-                candidates = filtered,
+                candidates = OfflineWaveEngine32d.capLargeCandidatePool(filtered),
                 profile = profile,
                 mode = OurWaveMode.OFFLINE,
                 limit = batchSize,
@@ -275,7 +275,7 @@ internal class OurWaveLibraryBatchBuilder(
             coreOrigins = emptyMap()
             coreAnchorOriginKeys = emptySet()
             OurWaveBatchSupport.rankPool(
-                candidates = eligibleLibrary,
+                candidates = OfflineWaveEngine32d.capLargeCandidatePool(eligibleLibrary),
                 profile = profile,
                 mode = OurWaveMode.LIBRARY,
                 limit = batchSize,

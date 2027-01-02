@@ -35,6 +35,7 @@ import io.github.audiz.wave.microai.WaveRankerExperimentMode
 import io.github.audiz.wave.microai.WaveSwitchbackController
 import io.github.audiz.wave.remote.RemoteWaveCoordinator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.round
 
@@ -241,6 +242,28 @@ class OurWaveEngine internal constructor(
         allowCalibrationAnchor: Boolean = false,
         batchSize: Int = ADAPTIVE_BATCH_SIZE,
         isBackgroundPrefetch: Boolean = false,
+    ): OurWaveBatchResult = withContext(Dispatchers.Default) {
+        generateBatchWithMetaInternal(
+            seeds = seeds,
+            anchorTrack = anchorTrack,
+            excludedIds = excludedIds,
+            recentPastTracks = recentPastTracks,
+            sessionMood = sessionMood,
+            allowCalibrationAnchor = allowCalibrationAnchor,
+            batchSize = batchSize,
+            isBackgroundPrefetch = isBackgroundPrefetch,
+        )
+    }
+
+    private suspend fun generateBatchWithMetaInternal(
+        seeds: List<String>,
+        anchorTrack: FullTrackInfo?,
+        excludedIds: Set<String>,
+        recentPastTracks: List<FullTrackInfo>,
+        sessionMood: OurWaveSessionSnapshot,
+        allowCalibrationAnchor: Boolean,
+        batchSize: Int,
+        isBackgroundPrefetch: Boolean,
     ): OurWaveBatchResult {
         likedTracksStore.awaitLoaded()
         recentPlaybackHistory.awaitLoaded()
@@ -306,21 +329,29 @@ class OurWaveEngine internal constructor(
             )
         }
 
-        val downloaded = withContext(DispatcherIO) {
-            try {
-                getDownloadedTracks()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                AppLogger.w(TAG, "Не удалось просканировать офлайн-библиотеку: ${e.message}")
-                emptyList()
+        var downloadedLoaded = false
+        var downloadedCache: List<FullTrackInfo> = emptyList()
+        suspend fun loadDownloaded(): List<FullTrackInfo> {
+            if (!downloadedLoaded) {
+                downloadedLoaded = true
+                downloadedCache = withContext(DispatcherIO) {
+                    try {
+                        getDownloadedTracks()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        AppLogger.w(TAG, "Не удалось просканировать офлайн-библиотеку: ${e.message}")
+                        emptyList()
+                    }
+                }
             }
+            return downloadedCache
         }
 
         if (mode == OurWaveMode.OFFLINE) {
             val offlineBatchSize = resolveBatchSize(batchSize, mode, sessionMood.phase, WaveEngineSource.OUR_OFFLINE)
             return libraryBatchBuilder.generateOfflineBatch(
-                downloaded = downloaded,
+                downloaded = loadDownloaded(),
                 likes = likes,
                 profile = profile,
                 excludedNormalized = excludedNormalized,
@@ -332,17 +363,20 @@ class OurWaveEngine internal constructor(
             )
         }
 
-        if (likes.size + collectionSignals.protectedArtistKeys.size < 10 && downloaded.isNotEmpty()) {
-            collectionSignals = getCollectionSignals(likes.size, downloaded)
-            profile = OurWaveRanker.buildTasteProfile(
-                likes = likes,
-                implicitArtistScores = implicitArtistScores,
-                nowMs = now,
-                softLikedEntries = softLikedEntries,
-                recentHighSkipArtists = recentHighSkipArtists,
-                explicitPositiveArtists = explicitPositiveArtists,
-                collectionSignals = collectionSignals,
-            )
+        if (likes.size + collectionSignals.protectedArtistKeys.size < 10) {
+            val downloadedFallback = loadDownloaded()
+            if (downloadedFallback.isNotEmpty()) {
+                collectionSignals = getCollectionSignals(likes.size, downloadedFallback)
+                profile = OurWaveRanker.buildTasteProfile(
+                    likes = likes,
+                    implicitArtistScores = implicitArtistScores,
+                    nowMs = now,
+                    softLikedEntries = softLikedEntries,
+                    recentHighSkipArtists = recentHighSkipArtists,
+                    explicitPositiveArtists = explicitPositiveArtists,
+                    collectionSignals = collectionSignals,
+                )
+            }
         }
 
         val (userLikesCyrillicRatio, _) = OurWaveRanker.computeScriptRatios(
@@ -351,21 +385,6 @@ class OurWaveEngine internal constructor(
         )
         val isExploringRotation = sessionMood.phase == WaveMoodPhase.EXPLORING && mode != OurWaveMode.TRACK
         val onlineSimilarityGraph = artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY
-        val seedTracks = OurWaveSeedPlanner.selectSeedTracks(
-            mode = mode,
-            anchorTrack = anchorTrack,
-            likes = likes,
-            historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst(onlyMeaningfulListens = true),
-            downloaded = downloaded,
-            softLikedEntries = softLikedEntries,
-            profile = profile,
-            recentPastTracks = recentPastTracks,
-            sessionMood = sessionMood,
-            similarityGraph = onlineSimilarityGraph,
-            isTrackDisliked = isTrackDisliked,
-            now = now,
-            collectionSignals = collectionSignals,
-        )
 
         val vectorMap = getArtistVectorMap()
         val youtubeAvailable = checkYouTubeAvailable()
@@ -421,6 +440,23 @@ class OurWaveEngine internal constructor(
             remoteServerFailedFallback = true
         }
         val remoteUnavailableFallback = remoteServerFailedFallback || (remoteConfigured && !remoteAvailable)
+
+        val downloaded = loadDownloaded()
+        val seedTracks = OurWaveSeedPlanner.selectSeedTracks(
+            mode = mode,
+            anchorTrack = anchorTrack,
+            likes = likes,
+            historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst(onlyMeaningfulListens = true),
+            downloaded = downloaded,
+            softLikedEntries = softLikedEntries,
+            profile = profile,
+            recentPastTracks = recentPastTracks,
+            sessionMood = sessionMood,
+            similarityGraph = onlineSimilarityGraph,
+            isTrackDisliked = isTrackDisliked,
+            now = now,
+            collectionSignals = collectionSignals,
+        )
 
         val wantVectorCatalog = vectorMap != null &&
             (forceYandexLocalOnly || remoteUnavailableFallback || expAssignment?.arm == WavePoolArm.VECTOR_CATALOG)

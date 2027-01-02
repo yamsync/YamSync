@@ -86,9 +86,21 @@ internal object OurWaveSeedPlanner {
         }
 
         if (moodSeeds.isNotEmpty()) return moodSeeds
-        val downloadedFallback = downloaded.shuffled().take(2)
+        val downloadedFallback = pickRandomTracks(downloaded, 2)
         if (downloadedFallback.isNotEmpty()) return downloadedFallback
         return buildSyntheticCollectionArtistSeeds(collectionSignals, avoidArtists)
+    }
+
+    private fun pickRandomTracks(source: List<FullTrackInfo>, count: Int): List<FullTrackInfo> {
+        if (source.isEmpty() || count <= 0) return emptyList()
+        if (source.size <= count) return source.shuffled()
+        val pickedIndices = HashSet<Int>(count * 2)
+        val out = ArrayList<FullTrackInfo>(count)
+        while (out.size < count) {
+            val idx = kotlin.random.Random.nextInt(source.size)
+            if (pickedIndices.add(idx)) out.add(source[idx])
+        }
+        return out
     }
 
     private fun buildSyntheticCollectionArtistSeeds(

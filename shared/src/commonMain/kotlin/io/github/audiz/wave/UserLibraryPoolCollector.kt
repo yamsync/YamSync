@@ -52,6 +52,7 @@ internal class UserLibraryPoolCollector(
     private val fetchPlaylistTrackIdsByUuid: (suspend (uuid: String) -> List<String>)? = null,
     private val fetchTracksDetails: (suspend (trackIds: List<String>) -> List<FullTrackInfo>)? = null,
     private val getLibraryVersionSignature: () -> String = { "" },
+    private val getLocalLibraryVersionSignature: () -> String = { "" },
     private val backgroundScope: CoroutineScope? = null,
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
@@ -65,6 +66,7 @@ internal class UserLibraryPoolCollector(
         getUserPlaylists: () -> List<PlaylistInfo> = { emptyList() },
         getUserPlaylistTrackIds: () -> Map<Long, Set<String>> = { emptyMap() },
         getLibraryVersionSignature: () -> String = { "" },
+        getLocalLibraryVersionSignature: () -> String = { "" },
         backgroundScope: CoroutineScope? = null,
         nowMs: () -> Long = ::currentTimeMillis,
     ) : this(
@@ -82,6 +84,7 @@ internal class UserLibraryPoolCollector(
         fetchPlaylistTrackIdsByUuid = { uuid -> repository.getPlaylistTrackIdsByUuid(uuid) },
         fetchTracksDetails = { ids -> repository.getTracksDetails(ids).result },
         getLibraryVersionSignature = getLibraryVersionSignature,
+        getLocalLibraryVersionSignature = getLocalLibraryVersionSignature,
         backgroundScope = backgroundScope,
         nowMs = nowMs,
     )
@@ -100,14 +103,22 @@ internal class UserLibraryPoolCollector(
         val uncachedPlaylists: List<PlaylistInfo>,
     )
 
+    private data class CachedLocalTracks(
+        val signature: String,
+        val builtAtMs: Long,
+        val tracksByPath: Map<String, FullTrackInfo>,
+    )
+
     private val lock = Any()
     private var cached: CachedSnapshot? = null
+    private var cachedLocal: CachedLocalTracks? = null
     private var hydrationEpoch: Long = 0L
     private var hydrationJob: Job? = null
     private val failedPlaylistUntil = HashMap<String, Long>()
 
     fun invalidate() = synchronized(lock) {
         cached = null
+        cachedLocal = null
     }
 
     suspend fun collectSnapshot(
@@ -182,56 +193,82 @@ internal class UserLibraryPoolCollector(
             emptyMap()
         }
 
-        val localTracksByPath = LinkedHashMap<String, FullTrackInfo>()
-        fun addLocalTrack(track: FullTrackInfo) {
-            val pathKey = normalizedLocalPath(track.id)
-            if (pathKey.isNotEmpty() && pathKey !in localTracksByPath) {
-                localTracksByPath[pathKey] = track
+        val localSig = getLocalLibraryVersionSignature()
+        val cachedLocalHit = if (localSig.isNotEmpty()) {
+            synchronized(lock) {
+                cachedLocal?.takeIf {
+                    it.signature == localSig && (now - it.builtAtMs) in 0L..SNAPSHOT_CACHE_TTL_MS
+                }?.tracksByPath
             }
+        } else {
+            null
         }
 
-        val downloaded = try {
-            getDownloadedTracks()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            AppLogger.w(TAG, "Не удалось просканировать загруженные треки: ${e.message}")
-            emptyList()
-        }
-        for (track in downloaded) addLocalTrack(track)
-
-        for (source in customSources) {
-            val sourceTracks = try {
-                getCustomSourceTracks(source)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                AppLogger.w(TAG, "Не удалось просканировать источник '${source.name}': ${e.message}")
-                emptyList()
-            }
-            for (track in sourceTracks) addLocalTrack(track)
-        }
-
-        // Resolve local playlist paths located outside the main music storage folder in one batch.
-        val missingLocalPaths = LinkedHashSet<String>()
-        for (playlist in localPlaylists) {
-            for (path in playlist.trackPaths) {
-                val pathKey = normalizedLocalPath(path)
-                if (pathKey.isNotEmpty() && pathKey !in localTracksByPath) {
-                    missingLocalPaths.add(path)
+        val localTracksByPath: Map<String, FullTrackInfo> = if (cachedLocalHit != null) {
+            cachedLocalHit
+        } else {
+            val collectedLocals = LinkedHashMap<String, FullTrackInfo>()
+            fun addLocalTrack(track: FullTrackInfo) {
+                val pathKey = normalizedLocalPath(track.id)
+                if (pathKey.isNotEmpty() && pathKey !in collectedLocals) {
+                    collectedLocals[pathKey] = track
                 }
             }
-        }
-        if (missingLocalPaths.isNotEmpty()) {
-            val resolvedExtra = try {
-                getLocalPlaylistTracks(missingLocalPaths.toList())
+
+            val downloaded = try {
+                getDownloadedTracks()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                AppLogger.w(TAG, "Не удалось прочитать треки из локальных плейлистов: ${e.message}")
+                AppLogger.w(TAG, "Не удалось просканировать загруженные треки: ${e.message}")
                 emptyList()
             }
-            for (track in resolvedExtra) addLocalTrack(track)
+            for (track in downloaded) addLocalTrack(track)
+
+            for (source in customSources) {
+                val sourceTracks = try {
+                    getCustomSourceTracks(source)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLogger.w(TAG, "Не удалось просканировать источник '${source.name}': ${e.message}")
+                    emptyList()
+                }
+                for (track in sourceTracks) addLocalTrack(track)
+            }
+
+            // Resolve local playlist paths located outside the main music storage folder in one batch.
+            val missingLocalPaths = LinkedHashSet<String>()
+            for (playlist in localPlaylists) {
+                for (path in playlist.trackPaths) {
+                    val pathKey = normalizedLocalPath(path)
+                    if (pathKey.isNotEmpty() && pathKey !in collectedLocals) {
+                        missingLocalPaths.add(path)
+                    }
+                }
+            }
+            if (missingLocalPaths.isNotEmpty()) {
+                val resolvedExtra = try {
+                    getLocalPlaylistTracks(missingLocalPaths.toList())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLogger.w(TAG, "Не удалось прочитать треки из локальных плейлистов: ${e.message}")
+                    emptyList()
+                }
+                for (track in resolvedExtra) addLocalTrack(track)
+            }
+
+            if (localSig.isNotEmpty()) {
+                synchronized(lock) {
+                    cachedLocal = CachedLocalTracks(
+                        signature = localSig,
+                        builtAtMs = now,
+                        tracksByPath = collectedLocals,
+                    )
+                }
+            }
+            collectedLocals
         }
 
         val enrichedLocals = OfflineWaveMetadataTools.enrichLocalTracksMetadata(

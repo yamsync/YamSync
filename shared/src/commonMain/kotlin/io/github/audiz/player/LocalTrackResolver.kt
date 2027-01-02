@@ -43,19 +43,57 @@ class LocalTrackResolver(
         }
 
         private val versionLock = Any()
+        private const val MAX_INCREMENTAL_SAVED_PATHS = 256
+        private val incrementalSavedPaths = ArrayList<String>()
 
         @kotlin.concurrent.Volatile
         var globalCacheVersion: Long = 0L
             private set
 
+        @kotlin.concurrent.Volatile
+        var globalSavedEpoch: Long = 0L
+            private set
+
         fun invalidateAllCaches() {
             synchronized(versionLock) {
+                incrementalSavedPaths.clear()
                 globalCacheVersion++
+                globalSavedEpoch++
+            }
+        }
+
+        fun registerSavedFile(filePath: String) {
+            val normalized = filePath.trim().replace('\\', '/')
+            if (normalized.isEmpty()) {
+                invalidateAllCaches()
+                return
+            }
+            synchronized(versionLock) {
+                if (incrementalSavedPaths.size >= MAX_INCREMENTAL_SAVED_PATHS) {
+                    incrementalSavedPaths.clear()
+                    globalCacheVersion++
+                } else {
+                    incrementalSavedPaths.add(normalized)
+                }
+                globalSavedEpoch++
+            }
+        }
+
+        private fun snapshotSavedPathsSince(sinceIndex: Int): Pair<Long, List<String>> = synchronized(versionLock) {
+            val epoch = globalSavedEpoch
+            if (sinceIndex < 0 || sinceIndex > incrementalSavedPaths.size) {
+                epoch to incrementalSavedPaths.toList()
+            } else if (sinceIndex == incrementalSavedPaths.size) {
+                epoch to emptyList()
+            } else {
+                epoch to incrementalSavedPaths.subList(sinceIndex, incrementalSavedPaths.size).toList()
             }
         }
     }
 
     private var localCacheVersion: Long = -1L
+    private var localSavedEpoch: Long = -1L
+    private var consumedIncrementalCount: Int = 0
     private val downloadedPathCache = mutableMapOf<String, String>()
     private val downloadedIndex = mutableMapOf<String, String>()
     private val downloadedByTrackId = mutableMapOf<String, String>()
@@ -67,75 +105,102 @@ class LocalTrackResolver(
             downloadedIndex.clear()
             downloadedByTrackId.clear()
             localCacheVersion = -1L
+            localSavedEpoch = -1L
+            consumedIncrementalCount = 0
         }
     }
 
-    /**
-     * Быстрая загрузка карты всех локальных аудиофайлов в память (занимает ~1мс для сотен треков).
-     * Предотвращает системные вызовы stat/access во время анимации скролла списка.
-     */
+    fun preloadIndex() {
+        ensureIndexLoaded()
+    }
+
+    private fun indexFilePath(normalizedPath: String) {
+        val delimiters = listOf(" — ", " – ", " - ", "_—_", "_-_")
+        val fileName = normalizedPath.substringAfterLast('/')
+        val rawName = fileName.substringBeforeLast('.')
+
+        extractTrackIdSuffix(rawName)?.let { suffixTrackId ->
+            downloadedByTrackId[suffixTrackId] = normalizedPath
+        }
+
+        var artist = ""
+        var title = rawName
+        for (delim in delimiters) {
+            if (rawName.contains(delim)) {
+                val parts = rawName.split(delim, limit = 2)
+                artist = parts[0].trim()
+                title = parts[1].trim()
+                break
+            }
+        }
+
+        if (artist.isBlank()) {
+            val parent = normalizedPath.substringBeforeLast('/').substringAfterLast('/')
+            val ignoreParents = setOf("hq", "lq", "youtube", "soundcloud", "yamsync", "music", "yandexdownloader", "download", "downloads")
+            if (parent.lowercase() !in ignoreParents) {
+                artist = parent
+            }
+        }
+
+        val cleanTitle = title.trim().lowercase()
+        val cleanArtist = artist.trim().lowercase()
+        val cleanRaw = rawName.trim().lowercase()
+
+        if (cleanTitle.isNotBlank()) {
+            downloadedIndex["$cleanArtist::$cleanTitle"] = normalizedPath
+            downloadedIndex["file:$cleanRaw"] = normalizedPath
+        }
+    }
+
     private fun ensureIndexLoaded() {
         synchronized(cacheLock) {
-            if (localCacheVersion == globalCacheVersion) return
+            if (localCacheVersion == globalCacheVersion) {
+                if (localSavedEpoch == globalSavedEpoch) return
+                val (epoch, addedPaths) = snapshotSavedPathsSince(consumedIncrementalCount)
+                val storagePrefix = getMusicStoragePath().trim().replace('\\', '/').trimEnd('/').lowercase()
+                if (addedPaths.isNotEmpty() && storagePrefix.isNotEmpty()) {
+                    var anyAdded = false
+                    for (p in addedPaths) {
+                        val lower = p.lowercase()
+                        if (lower.startsWith("$storagePrefix/")) {
+                            indexFilePath(p)
+                            anyAdded = true
+                        }
+                    }
+                    if (anyAdded) {
+                        downloadedPathCache.clear()
+                    }
+                }
+                consumedIncrementalCount += addedPaths.size
+                localSavedEpoch = epoch
+                return
+            }
+
             downloadedPathCache.clear()
             downloadedIndex.clear()
             downloadedByTrackId.clear()
+            val (epoch, currentIncremental) = snapshotSavedPathsSince(0)
             localCacheVersion = globalCacheVersion
+            localSavedEpoch = epoch
+            consumedIncrementalCount = currentIncremental.size
 
             val storagePath = getMusicStoragePath().trim()
             if (storagePath.isBlank()) return
 
             try {
                 val paths = scanDownloadedTrackPaths(storagePath)
-                val delimiters = listOf(" — ", " – ", " - ", "_—_", "_-_")
                 for (p in paths) {
-                    val fileName = p.substringAfterLast('/')
-                    val rawName = fileName.substringBeforeLast('.')
-
-                    extractTrackIdSuffix(rawName)?.let { suffixTrackId ->
-                        downloadedByTrackId[suffixTrackId] = p
-                    }
-
-                    var artist = ""
-                    var title = rawName
-                    for (delim in delimiters) {
-                        if (rawName.contains(delim)) {
-                            val parts = rawName.split(delim, limit = 2)
-                            artist = parts[0].trim()
-                            title = parts[1].trim()
-                            break
-                        }
-                    }
-
-                    if (artist.isBlank()) {
-                        val parent = p.substringBeforeLast('/').substringAfterLast('/')
-                        val ignoreParents = setOf("hq", "lq", "youtube", "soundcloud", "yamsync", "music", "yandexdownloader", "download", "downloads")
-                        if (parent.lowercase() !in ignoreParents) {
-                            artist = parent
-                        }
-                    }
-
-                    val cleanTitle = title.trim().lowercase()
-                    val cleanArtist = artist.trim().lowercase()
-                    val cleanRaw = rawName.trim().lowercase()
-
-                    if (cleanTitle.isNotBlank()) {
-                        downloadedIndex["$cleanArtist::$cleanTitle"] = p
-                        downloadedIndex["file:$cleanRaw"] = p
-                    }
+                    indexFilePath(p)
                 }
             } catch (_: Throwable) {}
         }
     }
 
-    /**
-     * Быстрый O(1) поиск скачанного файла по суффиксу `[trackId]` в имени файла.
-     */
     fun getDownloadedTrackPathById(trackId: String): String? {
         val cleanId = trackId.trim().removePrefix("local:").substringBefore(":")
         if (cleanId.isBlank() || !cleanId.all(Char::isDigit)) return null
         synchronized(cacheLock) {
-            if (localCacheVersion != globalCacheVersion) {
+            if (localCacheVersion != globalCacheVersion || localSavedEpoch != globalSavedEpoch) {
                 ensureIndexLoaded()
             }
             val found = downloadedByTrackId[cleanId] ?: return null
@@ -221,7 +286,7 @@ class LocalTrackResolver(
         }
 
         synchronized(cacheLock) {
-            if (localCacheVersion != globalCacheVersion) {
+            if (localCacheVersion != globalCacheVersion || localSavedEpoch != globalSavedEpoch) {
                 ensureIndexLoaded()
             }
             downloadedPathCache[cacheKey]?.let { cached ->

@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import io.github.audiz.DispatcherIO
+import io.github.audiz.hasDownloadedTracks
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.api.MusicRepository
 import io.github.audiz.dsp.TrackAudioFeatures
@@ -98,6 +99,9 @@ internal class WaveRuntimeGraph(
     var seedCatalog: SeedCatalog? = null
         private set
 
+    @Volatile
+    private var hasLocalAudioCached: Boolean = false
+
     val traceLogger: OurWaveTraceLogger = OurWaveTraceLogger(
         scope = scope,
         getMusicStoragePath = getMusicStoragePath,
@@ -173,7 +177,7 @@ internal class WaveRuntimeGraph(
             WaveTelemetrySchema.buildSourceMask(
                 hasYandex = hasYandexAccessToken(),
                 hasYouTube = isYouTubeEnabled(),
-                hasLocal = getDownloadedTracks().isNotEmpty(),
+                hasLocal = hasLocalAudioCached,
             )
         },
         onEventRecorded = { queuedCount ->
@@ -246,6 +250,10 @@ internal class WaveRuntimeGraph(
                 val customSig = getCustomMediaSources().joinToString(",") { "${it.id}:${it.path}:${it.trackCount}" }
                 val userPlSig = getUserPlaylists().joinToString(",") { "${it.uid}:${it.kind}:${it.trackCount}" }
                 "${getLikedTracksStore().currentMutationVersion}|${getPlaylistsVersion()}|${getDownloadVersion()}|${getMusicStoragePath()}|$customSig|$userPlSig"
+            },
+            getLocalLibraryVersionSignature = {
+                val customSig = getCustomMediaSources().joinToString(",") { "${it.id}:${it.path}:${it.trackCount}" }
+                "${getPlaylistsVersion()}|${getDownloadVersion()}|${getMusicStoragePath()}|$customSig"
             },
             backgroundScope = scope,
         )
@@ -388,8 +396,26 @@ internal class WaveRuntimeGraph(
         }
     }
 
+    fun refreshLocalAudioPresence() {
+        scope.launch(DispatcherIO) {
+            hasLocalAudioCached = try {
+                if (getCustomMediaSources().any { it.trackCount > 0 }) {
+                    true
+                } else {
+                    val storagePath = getMusicStoragePath()
+                    storagePath.isNotBlank() && hasDownloadedTracks(storagePath)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
     suspend fun reloadOnStoragePathChanged() {
         try {
+            refreshLocalAudioPresence()
             artistSimilarityStore.loadFromDisk(force = true)
             tasteModelStore.reloadFromDisk()
             ingestBehavioralGraph()
@@ -425,6 +451,7 @@ internal class WaveRuntimeGraph(
     ) {
         tasteModelStore.preload()
         deadTrackIdsStore.preload()
+        refreshLocalAudioPresence()
         repository.setManagedYouTubeGatewayAuthProvider(remoteWaveCoordinator.createManagedYouTubeAuthProvider())
         repository.setRemoteAudioStreamResolver(remoteWaveCoordinator.createRemoteAudioStreamResolver())
         remoteWaveCoordinator.preloadPersonalPack()

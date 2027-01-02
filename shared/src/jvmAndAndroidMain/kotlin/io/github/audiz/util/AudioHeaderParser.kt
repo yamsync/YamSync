@@ -16,20 +16,32 @@ object AudioHeaderParser {
     fun extractAudioMetadata(file: File): AudioMetadata {
         if (!file.exists() || file.length() <= 0L) return AudioMetadata()
 
-        val ext = file.extension.lowercase()
-        val duration = extractAudioDuration(file)
-
-        return when {
-            ext == "mp3" || isMp3File(file) -> {
-                val id3 = readId3v2Metadata(file)
-                AudioMetadata(
-                    title = id3.title,
-                    artist = id3.artist,
-                    album = id3.album,
-                    durationMs = if (id3.durationMs > 0L) id3.durationMs else duration
-                )
+        return when (val ext = file.extension.lowercase()) {
+            "mp3" -> {
+                val mp3 = readMp3MetadataAndDuration(file)
+                if (mp3.durationMs > 0L || mp3.title != null || mp3.artist != null || mp3.album != null) {
+                    mp3
+                } else {
+                    extractMetadataByMagic(file, skipFormat = "mp3")
+                }
             }
-            else -> AudioMetadata(durationMs = duration)
+            "flac" -> {
+                val dur = getExactFlacDurationMs(file)
+                if (dur > 0L) AudioMetadata(durationMs = dur) else extractMetadataByMagic(file, skipFormat = "flac")
+            }
+            "m4a", "aac", "mp4" -> {
+                val dur = getExactM4aDurationMs(file)
+                if (dur > 0L) AudioMetadata(durationMs = dur) else extractMetadataByMagic(file, skipFormat = "m4a")
+            }
+            "wav" -> {
+                val dur = getExactWavDurationMs(file)
+                if (dur > 0L) AudioMetadata(durationMs = dur) else extractMetadataByMagic(file, skipFormat = "wav")
+            }
+            "ogg", "opus" -> {
+                val dur = getExactOggDurationMs(file)
+                if (dur > 0L) AudioMetadata(durationMs = dur) else extractMetadataByMagic(file, skipFormat = "ogg")
+            }
+            else -> extractMetadataByMagic(file, skipFormat = ext)
         }
     }
 
@@ -47,13 +59,103 @@ object AudioHeaderParser {
         }
         if (dur > 0L) return dur
 
-        return when {
-            isMp3File(file) -> getExactMp3DurationMs(file)
-            isFlacFile(file) -> getExactFlacDurationMs(file)
-            isMp4Container(file) -> getExactM4aDurationMs(file)
-            isWavFile(file) -> getExactWavDurationMs(file)
-            isOggFile(file) -> getExactOggDurationMs(file)
+        val skipFormat = when (ext) {
+            "m4a", "aac", "mp4" -> "m4a"
+            "ogg", "opus" -> "ogg"
+            else -> ext
+        }
+        return extractDurationByMagic(file, skipFormat = skipFormat)
+    }
+
+    private fun detectMagicFormat(file: File): String? {
+        return try {
+            FileInputStream(file).use { input ->
+                val buf = ByteArray(12)
+                val r = input.read(buf)
+                when {
+                    r >= 3 && buf[0] == 'I'.code.toByte() && buf[1] == 'D'.code.toByte() && buf[2] == '3'.code.toByte() -> "mp3"
+                    r >= 2 && buf[0] == 0xFF.toByte() && (buf[1].toInt() and 0xE0) == 0xE0 -> "mp3"
+                    r >= 4 && buf[0] == 'f'.code.toByte() && buf[1] == 'L'.code.toByte() &&
+                        buf[2] == 'a'.code.toByte() && buf[3] == 'C'.code.toByte() -> "flac"
+                    r >= 8 && buf[4] == 'f'.code.toByte() && buf[5] == 't'.code.toByte() &&
+                        buf[6] == 'y'.code.toByte() && buf[7] == 'p'.code.toByte() -> "m4a"
+                    r >= 12 && buf[0] == 'R'.code.toByte() && buf[1] == 'I'.code.toByte() &&
+                        buf[2] == 'F'.code.toByte() && buf[3] == 'F'.code.toByte() &&
+                        buf[8] == 'W'.code.toByte() && buf[9] == 'A'.code.toByte() &&
+                        buf[10] == 'V'.code.toByte() && buf[11] == 'E'.code.toByte() -> "wav"
+                    r >= 4 && buf[0] == 'O'.code.toByte() && buf[1] == 'g'.code.toByte() &&
+                        buf[2] == 'g'.code.toByte() && buf[3] == 'S'.code.toByte() -> "ogg"
+                    else -> null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractMetadataByMagic(file: File, skipFormat: String): AudioMetadata {
+        val detected = detectMagicFormat(file) ?: return AudioMetadata()
+        if (detected == skipFormat) return AudioMetadata()
+        return when (detected) {
+            "mp3" -> readMp3MetadataAndDuration(file)
+            "flac" -> AudioMetadata(durationMs = getExactFlacDurationMs(file))
+            "m4a" -> AudioMetadata(durationMs = getExactM4aDurationMs(file))
+            "wav" -> AudioMetadata(durationMs = getExactWavDurationMs(file))
+            "ogg" -> AudioMetadata(durationMs = getExactOggDurationMs(file))
+            else -> AudioMetadata()
+        }
+    }
+
+    private fun extractDurationByMagic(file: File, skipFormat: String): Long {
+        val detected = detectMagicFormat(file) ?: return 0L
+        if (detected == skipFormat) return 0L
+        return when (detected) {
+            "mp3" -> getExactMp3DurationMs(file)
+            "flac" -> getExactFlacDurationMs(file)
+            "m4a" -> getExactM4aDurationMs(file)
+            "wav" -> getExactWavDurationMs(file)
+            "ogg" -> getExactOggDurationMs(file)
             else -> 0L
+        }
+    }
+
+    private fun readMp3MetadataAndDuration(file: File): AudioMetadata {
+        if (!file.exists() || file.length() < 10) return AudioMetadata()
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                val fileLen = raf.length()
+                val header = ByteArray(10)
+                if (raf.read(header) < 10) return AudioMetadata()
+
+                var audioStartOffset = 0L
+                var id3 = AudioMetadata()
+                if (header[0] == 'I'.code.toByte() && header[1] == 'D'.code.toByte() && header[2] == '3'.code.toByte()) {
+                    val flags = header[5].toInt()
+                    val tagSize = ((header[6].toInt() and 0x7F) shl 21) or
+                        ((header[7].toInt() and 0x7F) shl 14) or
+                        ((header[8].toInt() and 0x7F) shl 7) or
+                        (header[9].toInt() and 0x7F)
+                    audioStartOffset = 10L + tagSize + (if ((flags and 0x10) != 0) 10L else 0L)
+                    id3 = parseId3v2Body(raf, header, tagSize, fileLen)
+                }
+
+                val durationMs = if (id3.durationMs > 0L) {
+                    id3.durationMs
+                } else if (fileLen >= 128) {
+                    computeMp3DurationFromRaf(raf, fileLen, audioStartOffset)
+                } else {
+                    0L
+                }
+
+                AudioMetadata(
+                    title = id3.title,
+                    artist = id3.artist,
+                    album = id3.album,
+                    durationMs = durationMs,
+                )
+            }
+        } catch (_: Exception) {
+            AudioMetadata()
         }
     }
 
@@ -148,133 +250,140 @@ object AudioHeaderParser {
                 if (raf.read(id3Header) == 10 && id3Header[0] == 'I'.code.toByte() && id3Header[1] == 'D'.code.toByte() && id3Header[2] == '3'.code.toByte()) {
                     val flags = id3Header[5].toInt()
                     val tagDataSize = ((id3Header[6].toInt() and 0x7F) shl 21) or
-                            ((id3Header[7].toInt() and 0x7F) shl 14) or
-                            ((id3Header[8].toInt() and 0x7F) shl 7) or
-                            (id3Header[9].toInt() and 0x7F)
+                        ((id3Header[7].toInt() and 0x7F) shl 14) or
+                        ((id3Header[8].toInt() and 0x7F) shl 7) or
+                        (id3Header[9].toInt() and 0x7F)
                     audioStartOffset = 10L + tagDataSize + (if ((flags and 0x10) != 0) 10L else 0L)
                 }
 
-                // 2. Ищем первый валидный MPEG аудио фрейм в пределах первых 64 КБ аудиопотока
-                raf.seek(audioStartOffset)
-                val scanBufSize = minOf(65536, (fileLen - audioStartOffset).toInt()).coerceAtLeast(0)
-                if (scanBufSize < 4) return 0L
-                val scanBuf = ByteArray(scanBufSize)
-                raf.readFully(scanBuf)
-
-                var syncIdx = -1
-                for (i in 0 until (scanBufSize - 4)) {
-                    if (scanBuf[i] == 0xFF.toByte() && (scanBuf[i + 1].toInt() and 0xE0) == 0xE0) {
-                        val b1 = scanBuf[i + 1].toInt() and 0xFF
-                        val b2 = scanBuf[i + 2].toInt() and 0xFF
-                        val ver = (b1 ushr 3) and 3
-                        val layer = (b1 ushr 1) and 3
-                        val brIdx = (b2 ushr 4) and 15
-                        val srIdx = (b2 ushr 2) and 3
-                        if (ver != 1 && layer != 0 && brIdx != 0 && brIdx != 15 && srIdx != 3) {
-                            syncIdx = i
-                            break
-                        }
-                    }
-                }
-
-                if (syncIdx == -1) return 0L
-
-                val frameStartInRaf = audioStartOffset + syncIdx
-                val b1 = scanBuf[syncIdx + 1].toInt() and 0xFF
-                val b2 = scanBuf[syncIdx + 2].toInt() and 0xFF
-                val b3 = scanBuf[syncIdx + 3].toInt() and 0xFF
-
-                val ver = (b1 ushr 3) and 3 // 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5
-                val layer = (b1 ushr 1) and 3 // 3 = Layer I, 2 = Layer II, 1 = Layer III
-                val brIdx = (b2 ushr 4) and 15
-                val srIdx = (b2 ushr 2) and 3
-                val channel = (b3 ushr 6) and 3 // 3 = Mono, others = Stereo
-
-                val sampleRate = when (ver) {
-                    3 -> when (srIdx) { 0 -> 44100; 1 -> 48000; 2 -> 32000; else -> 0 }
-                    2 -> when (srIdx) { 0 -> 22050; 1 -> 24000; 2 -> 16000; else -> 0 }
-                    0 -> when (srIdx) { 0 -> 11025; 1 -> 12000; 2 -> 8000; else -> 0 }
-                    else -> 0
-                }
-                if (sampleRate <= 0) return 0L
-
-                val bitrateKbps = when {
-                    ver == 3 && layer == 1 -> when (brIdx) {
-                        1 -> 32; 2 -> 40; 3 -> 48; 4 -> 56; 5 -> 64; 6 -> 80; 7 -> 96; 8 -> 112; 9 -> 128;
-                        10 -> 160; 11 -> 192; 12 -> 224; 13 -> 256; 14 -> 320; else -> 0
-                    }
-                    ver == 3 && layer == 2 -> when (brIdx) {
-                        1 -> 32; 2 -> 48; 3 -> 56; 4 -> 64; 5 -> 80; 6 -> 96; 7 -> 112; 8 -> 128; 9 -> 160;
-                        10 -> 192; 11 -> 224; 12 -> 256; 13 -> 320; 14 -> 384; else -> 0
-                    }
-                    ver == 3 && layer == 3 -> when (brIdx) {
-                        1 -> 32; 2 -> 64; 3 -> 96; 4 -> 128; 5 -> 160; 6 -> 192; 7 -> 224; 8 -> 256; 9 -> 288;
-                        10 -> 320; 11 -> 352; 12 -> 384; 13 -> 416; 14 -> 448; else -> 0
-                    }
-                    else -> when (brIdx) {
-                        1 -> 8; 2 -> 16; 3 -> 24; 4 -> 32; 5 -> 40; 6 -> 48; 7 -> 56; 8 -> 64; 9 -> 80;
-                        10 -> 96; 11 -> 112; 12 -> 128; 13 -> 144; 14 -> 160; else -> 0
-                    }
-                }
-
-                val samplesPerFrame = when (layer) {
-                    1 -> if (ver == 3) 1152 else 576 // Layer III (MP3)
-                    2 -> 1152 // Layer II
-                    3 -> 384  // Layer I
-                    else -> 1152
-                }
-
-                val xingOffset = when {
-                    ver == 3 -> if (channel == 3) 21 else 36
-                    else -> if (channel == 3) 13 else 21
-                }
-
-                raf.seek(frameStartInRaf + xingOffset)
-                val xingTag = ByteArray(4)
-                if (raf.read(xingTag) == 4) {
-                    val tagStr = String(xingTag, Charsets.US_ASCII)
-                    if (tagStr == "Xing" || tagStr == "Info") {
-                        val flags = raf.readInt()
-                        if ((flags and 0x01) != 0) {
-                            val totalFrames = raf.readInt().toLong() and 0xFFFFFFFFL
-                            if (totalFrames > 0L) {
-                                return (totalFrames * samplesPerFrame * 1000L) / sampleRate
-                            }
-                        }
-                    }
-                }
-
-                // 4. Проверяем заголовок VBRI (всегда смещение 36 от начала фрейма)
-                raf.seek(frameStartInRaf + 36)
-                val vbriTag = ByteArray(4)
-                if (raf.read(vbriTag) == 4 && String(vbriTag, Charsets.US_ASCII) == "VBRI") {
-                    raf.skipBytes(10) // version(2), delay(2), quality(2), streamBytes(4)
-                    val totalFrames = raf.readInt().toLong() and 0xFFFFFFFFL
-                    if (totalFrames > 0L) {
-                        return (totalFrames * samplesPerFrame * 1000L) / sampleRate
-                    }
-                }
-
-                if (bitrateKbps > 0) {
-                    var audioDataLen = fileLen - frameStartInRaf
-                    if (fileLen >= 128) {
-                        raf.seek(fileLen - 128)
-                        val id3v1 = ByteArray(3)
-                        if (raf.read(id3v1) == 3 && id3v1[0] == 'T'.code.toByte() && id3v1[1] == 'A'.code.toByte() && id3v1[2] == 'G'.code.toByte()) {
-                            audioDataLen -= 128
-                        }
-                    }
-                    if (audioDataLen > 0) {
-                        val bitrateBps = bitrateKbps * 1000L
-                        return (audioDataLen * 8L * 1000L) / bitrateBps
-                    }
-                }
-
-                0L
+                computeMp3DurationFromRaf(raf, fileLen, audioStartOffset)
             }
         } catch (_: Exception) {
             0L
         }
+    }
+
+    private fun computeMp3DurationFromRaf(raf: RandomAccessFile, fileLen: Long, audioStartOffset: Long): Long {
+        if (audioStartOffset >= fileLen) return 0L
+        raf.seek(audioStartOffset)
+        val scanBufSize = minOf(65536, (fileLen - audioStartOffset).toInt()).coerceAtLeast(0)
+        if (scanBufSize < 4) return 0L
+        val scanBuf = ByteArray(scanBufSize)
+        raf.readFully(scanBuf)
+
+        var syncIdx = -1
+        for (i in 0 until (scanBufSize - 4)) {
+            if (scanBuf[i] == 0xFF.toByte() && (scanBuf[i + 1].toInt() and 0xE0) == 0xE0) {
+                val b1 = scanBuf[i + 1].toInt() and 0xFF
+                val b2 = scanBuf[i + 2].toInt() and 0xFF
+                val ver = (b1 ushr 3) and 3
+                val layer = (b1 ushr 1) and 3
+                val brIdx = (b2 ushr 4) and 15
+                val srIdx = (b2 ushr 2) and 3
+                if (ver != 1 && layer != 0 && brIdx != 0 && brIdx != 15 && srIdx != 3) {
+                    syncIdx = i
+                    break
+                }
+            }
+        }
+
+        if (syncIdx == -1) return 0L
+
+        val frameStartInRaf = audioStartOffset + syncIdx
+        val b1 = scanBuf[syncIdx + 1].toInt() and 0xFF
+        val b2 = scanBuf[syncIdx + 2].toInt() and 0xFF
+        val b3 = scanBuf[syncIdx + 3].toInt() and 0xFF
+
+        val ver = (b1 ushr 3) and 3
+        val layer = (b1 ushr 1) and 3
+        val brIdx = (b2 ushr 4) and 15
+        val srIdx = (b2 ushr 2) and 3
+        val channel = (b3 ushr 6) and 3
+
+        val sampleRate = when (ver) {
+            3 -> when (srIdx) { 0 -> 44100; 1 -> 48000; 2 -> 32000; else -> 0 }
+            2 -> when (srIdx) { 0 -> 22050; 1 -> 24000; 2 -> 16000; else -> 0 }
+            0 -> when (srIdx) { 0 -> 11025; 1 -> 12000; 2 -> 8000; else -> 0 }
+            else -> 0
+        }
+        if (sampleRate <= 0) return 0L
+
+        val bitrateKbps = when {
+            ver == 3 && layer == 1 -> when (brIdx) {
+                1 -> 32; 2 -> 40; 3 -> 48; 4 -> 56; 5 -> 64; 6 -> 80; 7 -> 96; 8 -> 112; 9 -> 128;
+                10 -> 160; 11 -> 192; 12 -> 224; 13 -> 256; 14 -> 320; else -> 0
+            }
+            ver == 3 && layer == 2 -> when (brIdx) {
+                1 -> 32; 2 -> 48; 3 -> 56; 4 -> 64; 5 -> 80; 6 -> 96; 7 -> 112; 8 -> 128; 9 -> 160;
+                10 -> 192; 11 -> 224; 12 -> 256; 13 -> 320; 14 -> 384; else -> 0
+            }
+            ver == 3 && layer == 3 -> when (brIdx) {
+                1 -> 32; 2 -> 64; 3 -> 96; 4 -> 128; 5 -> 160; 6 -> 192; 7 -> 224; 8 -> 256; 9 -> 288;
+                10 -> 320; 11 -> 352; 12 -> 384; 13 -> 416; 14 -> 448; else -> 0
+            }
+            else -> when (brIdx) {
+                1 -> 8; 2 -> 16; 3 -> 24; 4 -> 32; 5 -> 40; 6 -> 48; 7 -> 56; 8 -> 64; 9 -> 80;
+                10 -> 96; 11 -> 112; 12 -> 128; 13 -> 144; 14 -> 160; else -> 0
+            }
+        }
+
+        val samplesPerFrame = when (layer) {
+            1 -> if (ver == 3) 1152 else 576
+            2 -> 1152
+            3 -> 384
+            else -> 1152
+        }
+
+        val xingOffset = when {
+            ver == 3 -> if (channel == 3) 21 else 36
+            else -> if (channel == 3) 13 else 21
+        }
+
+        if (frameStartInRaf + xingOffset + 12 <= fileLen) {
+            raf.seek(frameStartInRaf + xingOffset)
+            val xingTag = ByteArray(4)
+            if (raf.read(xingTag) == 4) {
+                val tagStr = String(xingTag, Charsets.US_ASCII)
+                if (tagStr == "Xing" || tagStr == "Info") {
+                    val flags = raf.readInt()
+                    if ((flags and 0x01) != 0) {
+                        val totalFrames = raf.readInt().toLong() and 0xFFFFFFFFL
+                        if (totalFrames > 0L) {
+                            return (totalFrames * samplesPerFrame * 1000L) / sampleRate
+                        }
+                    }
+                }
+            }
+        }
+
+        if (frameStartInRaf + 36 + 18 <= fileLen) {
+            raf.seek(frameStartInRaf + 36)
+            val vbriTag = ByteArray(4)
+            if (raf.read(vbriTag) == 4 && String(vbriTag, Charsets.US_ASCII) == "VBRI") {
+                raf.skipBytes(10)
+                val totalFrames = raf.readInt().toLong() and 0xFFFFFFFFL
+                if (totalFrames > 0L) {
+                    return (totalFrames * samplesPerFrame * 1000L) / sampleRate
+                }
+            }
+        }
+
+        if (bitrateKbps > 0) {
+            var audioDataLen = fileLen - frameStartInRaf
+            if (fileLen >= 128) {
+                raf.seek(fileLen - 128)
+                val id3v1 = ByteArray(3)
+                if (raf.read(id3v1) == 3 && id3v1[0] == 'T'.code.toByte() && id3v1[1] == 'A'.code.toByte() && id3v1[2] == 'G'.code.toByte()) {
+                    audioDataLen -= 128
+                }
+            }
+            if (audioDataLen > 0) {
+                val bitrateBps = bitrateKbps * 1000L
+                return (audioDataLen * 8L * 1000L) / bitrateBps
+            }
+        }
+
+        return 0L
     }
 
     /**
@@ -458,67 +567,78 @@ object AudioHeaderParser {
                 if (raf.read(header) < 10 || header[0] != 'I'.code.toByte() || header[1] != 'D'.code.toByte() || header[2] != '3'.code.toByte()) {
                     return AudioMetadata()
                 }
-
-                val ver = header[3].toInt() and 0xFF
                 val tagSize = ((header[6].toInt() and 0x7F) shl 21) or
-                        ((header[7].toInt() and 0x7F) shl 14) or
-                        ((header[8].toInt() and 0x7F) shl 7) or
-                        (header[9].toInt() and 0x7F)
-
-                val readLimit = minOf(tagSize, 262144)
-                val data = ByteArray(readLimit)
-                raf.readFully(data)
-
-                var title: String? = null
-                var artist: String? = null
-                var album: String? = null
-                var tlenMs = 0L
-
-                var pos = 0
-                while (pos + 10 <= readLimit) {
-                    val frameId = String(data, pos, 4, Charsets.ISO_8859_1)
-                    if (frameId.isBlank() || frameId[0] == '\u0000') break
-
-                    val frameSize = if (ver == 4) {
-                        ((data[pos + 4].toInt() and 0x7F) shl 21) or
-                                ((data[pos + 5].toInt() and 0x7F) shl 14) or
-                                ((data[pos + 6].toInt() and 0x7F) shl 7) or
-                                (data[pos + 7].toInt() and 0x7F)
-                    } else {
-                        ((data[pos + 4].toInt() and 0xFF) shl 24) or
-                                ((data[pos + 5].toInt() and 0xFF) shl 16) or
-                                ((data[pos + 6].toInt() and 0xFF) shl 8) or
-                                (data[pos + 7].toInt() and 0xFF)
-                    }
-
-                    pos += 10
-                    if (pos + frameSize > readLimit || frameSize <= 1) {
-                        pos += frameSize.coerceAtLeast(0)
-                        continue
-                    }
-
-                    val enc = data[pos].toInt() and 0xFF
-                    val rawTextBytes = data.copyOfRange(pos + 1, pos + frameSize)
-                    pos += frameSize
-
-                    val text = decodeId3String(rawTextBytes, enc)
-
-                    when (frameId) {
-                        "TIT2" -> if (title == null && text.isNotBlank()) title = text
-                        "TPE1" -> if (artist == null && text.isNotBlank()) artist = text
-                        "TALB" -> if (album == null && text.isNotBlank()) album = text
-                        "TLEN" -> {
-                            val parsed = text.toLongOrNull()
-                            if (parsed != null && parsed > 0L) tlenMs = parsed
-                        }
-                    }
-                }
-
-                AudioMetadata(title = title, artist = artist, album = album, durationMs = tlenMs)
+                    ((header[7].toInt() and 0x7F) shl 14) or
+                    ((header[8].toInt() and 0x7F) shl 7) or
+                    (header[9].toInt() and 0x7F)
+                parseId3v2Body(raf, header, tagSize, raf.length())
             }
         } catch (_: Exception) {
             AudioMetadata()
         }
+    }
+
+    private fun parseId3v2Body(
+        raf: RandomAccessFile,
+        header: ByteArray,
+        tagSize: Int,
+        fileLen: Long,
+    ): AudioMetadata {
+        val ver = header[3].toInt() and 0xFF
+        val available = (fileLen - 10L).coerceAtLeast(0L)
+        val readLimit = minOf(tagSize.toLong().coerceAtLeast(0L), 262144L, available).toInt()
+        if (readLimit <= 10) return AudioMetadata()
+
+        val data = ByteArray(readLimit)
+        raf.readFully(data)
+
+        var title: String? = null
+        var artist: String? = null
+        var album: String? = null
+        var tlenMs = 0L
+
+        var pos = 0
+        while (pos + 10 <= readLimit) {
+            val frameId = String(data, pos, 4, Charsets.ISO_8859_1)
+            if (frameId.isBlank() || frameId[0] == '\u0000') break
+
+            val frameSize = if (ver == 4) {
+                ((data[pos + 4].toInt() and 0x7F) shl 21) or
+                    ((data[pos + 5].toInt() and 0x7F) shl 14) or
+                    ((data[pos + 6].toInt() and 0x7F) shl 7) or
+                    (data[pos + 7].toInt() and 0x7F)
+            } else {
+                ((data[pos + 4].toInt() and 0xFF) shl 24) or
+                    ((data[pos + 5].toInt() and 0xFF) shl 16) or
+                    ((data[pos + 6].toInt() and 0xFF) shl 8) or
+                    (data[pos + 7].toInt() and 0xFF)
+            }
+
+            pos += 10
+            if (frameSize <= 1 || pos + frameSize > readLimit) {
+                if (frameSize <= 0) break
+                pos += frameSize
+                continue
+            }
+
+            if (frameId == "TIT2" || frameId == "TPE1" || frameId == "TALB" || frameId == "TLEN") {
+                val enc = data[pos].toInt() and 0xFF
+                val rawTextBytes = data.copyOfRange(pos + 1, pos + frameSize)
+                val text = decodeId3String(rawTextBytes, enc)
+                when (frameId) {
+                    "TIT2" -> if (title == null && text.isNotBlank()) title = text
+                    "TPE1" -> if (artist == null && text.isNotBlank()) artist = text
+                    "TALB" -> if (album == null && text.isNotBlank()) album = text
+                    "TLEN" -> {
+                        val parsed = text.toLongOrNull()
+                        if (parsed != null && parsed > 0L) tlenMs = parsed
+                    }
+                }
+            }
+            pos += frameSize
+        }
+
+        return AudioMetadata(title = title, artist = artist, album = album, durationMs = tlenMs)
     }
 
     private fun decodeId3String(bytes: ByteArray, encoding: Int): String {

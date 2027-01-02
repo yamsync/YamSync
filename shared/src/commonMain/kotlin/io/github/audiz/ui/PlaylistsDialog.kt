@@ -53,7 +53,7 @@ data class PlaylistsDialogActions(
     val onTogglePlayPause: () -> Unit,
     val onPlaySingleLocalTrack: (track: FullTrackInfo, folderTracks: List<FullTrackInfo>, folderName: String, folderPath: String, source: CustomMediaSource) -> Unit,
     val onAddToUpNext: (FullTrackInfo) -> Unit,
-    val onAddCustomSource: (path: String, customName: String?) -> CustomMediaSource?,
+    val onAddCustomSource: suspend (path: String, customName: String?) -> CustomMediaSource?,
     val onRemoveCustomSource: (String) -> Unit,
     val onOpenCustomSource: (CustomMediaSource) -> Unit,
     val onCountAvailableTracks: suspend (List<String>) -> Int,

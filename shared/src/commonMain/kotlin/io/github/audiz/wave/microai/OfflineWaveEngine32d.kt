@@ -227,7 +227,7 @@ internal object OfflineWaveEngine32d {
                         originByTrackId[normalizeCanonicalTrackId(item.track.id)] = "anchor:${item.bestAnchorSlot}"
                     }
                 }
-                val finalCandidates = coneTracks.map { it.track }
+                val finalCandidates = capLargeCandidatePool(coneTracks.map { it.track }, random)
                 val uniqueArtists = countUniqueArtists(finalCandidates)
                 return OfflineWavePlan32d(
                     candidates = finalCandidates,
@@ -290,7 +290,8 @@ internal object OfflineWaveEngine32d {
                     clusterTracks.add(track)
                 }
             }
-            val finalCandidates = if (clusterTracks.size >= 8) clusterTracks else eligibleTracks
+            val rawCandidates = if (clusterTracks.size >= 8) clusterTracks else eligibleTracks
+            val finalCandidates = capLargeCandidatePool(rawCandidates, random)
             val uniqueArtists = countUniqueArtists(finalCandidates)
             return OfflineWavePlan32d(
                 candidates = finalCandidates,
@@ -301,14 +302,63 @@ internal object OfflineWaveEngine32d {
             )
         }
 
-        val uniqueArtists = countUniqueArtists(eligibleTracks)
+        val cappedEligible = capLargeCandidatePool(eligibleTracks, random)
+        val uniqueArtists = countUniqueArtists(cappedEligible)
         return OfflineWavePlan32d(
-            candidates = eligibleTracks,
+            candidates = cappedEligible,
             originSeedsByTrackId = emptyMap(),
             anchorOriginSeedKeys = emptySet(),
             dynamicMinArtistSpacing = minOf(6, maxOf(1, uniqueArtists - 1)),
             effectiveClusters = effectiveSnapshot,
         )
+    }
+
+    internal const val MAX_RANKING_POOL_SIZE: Int = 2_400
+    private const val MIN_PER_ARTIST_BUDGET: Int = 8
+
+    internal fun capLargeCandidatePool(
+        candidates: List<FullTrackInfo>,
+        random: Random = Random.Default,
+        maxPoolSize: Int = MAX_RANKING_POOL_SIZE,
+    ): List<FullTrackInfo> {
+        if (candidates.size <= maxPoolSize) return candidates
+        val byArtist = LinkedHashMap<String, MutableList<FullTrackInfo>>()
+        for (track in candidates) {
+            val key = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
+            byArtist.getOrPut(key) { ArrayList() }.add(track)
+        }
+        val artistCount = byArtist.size.coerceAtLeast(1)
+        val perArtistBudget = maxOf(MIN_PER_ARTIST_BUDGET, (maxPoolSize + artistCount - 1) / artistCount)
+        val sampledBuckets = ArrayList<List<FullTrackInfo>>(artistCount)
+        for (bucket in byArtist.values) {
+            if (bucket.size <= perArtistBudget) {
+                sampledBuckets.add(bucket)
+            } else {
+                val picked = ArrayList<FullTrackInfo>(perArtistBudget)
+                val used = HashSet<Int>(perArtistBudget * 2)
+                while (picked.size < perArtistBudget) {
+                    val idx = random.nextInt(bucket.size)
+                    if (used.add(idx)) picked.add(bucket[idx])
+                }
+                sampledBuckets.add(picked)
+            }
+        }
+        sampledBuckets.shuffle(random)
+        val out = ArrayList<FullTrackInfo>(maxPoolSize)
+        var layer = 0
+        while (out.size < maxPoolSize) {
+            var addedInLayer = false
+            for (bucket in sampledBuckets) {
+                if (layer < bucket.size) {
+                    out.add(bucket[layer])
+                    addedInLayer = true
+                    if (out.size >= maxPoolSize) break
+                }
+            }
+            if (!addedInLayer) break
+            layer++
+        }
+        return out
     }
 
     private fun buildDiskBackedClusters(

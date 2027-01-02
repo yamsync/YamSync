@@ -1,5 +1,8 @@
 package io.github.audiz
 
+import io.github.audiz.local.AudioFileStat
+import io.github.audiz.local.CachedAudioMeta
+import io.github.audiz.local.LocalTrackIndexCache
 import io.github.audiz.models.EditorialShowcaseData
 import io.github.audiz.models.FolderItem
 import io.github.audiz.models.WavePersonalCatalog
@@ -205,7 +208,8 @@ actual fun saveTrackFile(basePath: String, artist: String, fileName: String, byt
 
     val outputFile = File(artistDir, sanitizeKeepSpaces(fileName))
     outputFile.writeBytes(bytes)
-    io.github.audiz.player.LocalTrackResolver.invalidateAllCaches()
+    LocalTrackIndexCache.invalidateFolderSnapshots(basePath)
+    io.github.audiz.player.LocalTrackResolver.registerSavedFile(outputFile.absolutePath)
     println("MusicStorage: Сохранён файл: ${outputFile.absolutePath}")
 }
 
@@ -218,7 +222,8 @@ actual fun openTrackFileWriter(basePath: String, artist: String, fileName: Strin
         override fun write(buffer: ByteArray, length: Int) = stream.write(buffer, 0, length)
         override fun close() {
             stream.close()
-            io.github.audiz.player.LocalTrackResolver.invalidateAllCaches()
+            LocalTrackIndexCache.invalidateFolderSnapshots(basePath)
+            io.github.audiz.player.LocalTrackResolver.registerSavedFile(outputFile.absolutePath)
         }
         override fun abort() {
             runCatching { stream.close() }
@@ -233,7 +238,8 @@ actual fun saveTrackToFolder(targetDir: String, fileName: String, bytes: ByteArr
         if (!dir.exists()) dir.mkdirs()
         val destFile = File(dir, sanitizeKeepSpaces(fileName))
         destFile.writeBytes(bytes)
-        io.github.audiz.player.LocalTrackResolver.invalidateAllCaches()
+        LocalTrackIndexCache.invalidateFolderSnapshots(targetDir)
+        io.github.audiz.player.LocalTrackResolver.registerSavedFile(destFile.absolutePath)
         println("MusicStorage: Файл сохранён напрямую в папку: ${destFile.absolutePath}")
         destFile.absolutePath
     } catch (e: Exception) {
@@ -251,6 +257,8 @@ actual fun copyFileToFolder(sourceFilePath: String, targetDir: String, destFileN
         val finalName = sanitizeKeepSpaces(destFileName ?: src.name)
         val destFile = File(dir, finalName)
         src.copyTo(destFile, overwrite = true)
+        LocalTrackIndexCache.invalidateFolderSnapshots(targetDir)
+        io.github.audiz.player.LocalTrackResolver.registerSavedFile(destFile.absolutePath)
         println("MusicStorage: Файл скопирован в папку: ${destFile.absolutePath}")
         destFile.absolutePath
     } catch (e: Exception) {
@@ -264,6 +272,8 @@ actual fun saveFileToDirectPath(destFilePath: String, bytes: ByteArray): String?
         val destFile = File(destFilePath)
         destFile.parentFile?.mkdirs()
         destFile.writeBytes(bytes)
+        LocalTrackIndexCache.invalidateFolderSnapshots(destFile.parent)
+        io.github.audiz.player.LocalTrackResolver.registerSavedFile(destFile.absolutePath)
         println("MusicStorage: Файл сохранён по пути: ${destFile.absolutePath}")
         destFile.absolutePath
     } catch (e: Exception) {
@@ -279,6 +289,8 @@ actual fun copyFileToDirectPath(sourceFilePath: String, destFilePath: String): S
         val destFile = File(destFilePath)
         destFile.parentFile?.mkdirs()
         src.copyTo(destFile, overwrite = true)
+        LocalTrackIndexCache.invalidateFolderSnapshots(destFile.parent)
+        io.github.audiz.player.LocalTrackResolver.registerSavedFile(destFile.absolutePath)
         println("MusicStorage: Файл скопирован по прямому пути: ${destFile.absolutePath}")
         destFile.absolutePath
     } catch (e: Exception) {
@@ -425,13 +437,245 @@ actual fun readTextFile(path: String): String? {
     }
 }
 
-actual fun scanDownloadedTrackPaths(basePath: String): List<String> {
-    val rootDir = File(basePath)
-    if (!rootDir.exists() || !rootDir.isDirectory) return emptyList()
-    val supportedExtensions = setOf("m4a", "flac", "mp3", "aac", "opus", "wav", "ogg")
+private val SUPPORTED_AUDIO_EXTENSIONS = setOf("m4a", "flac", "mp3", "aac", "opus", "wav", "ogg")
+private val SKIPPED_SCAN_DIRS = setOf(".track_index_cache", ".covers_cache")
+
+private fun isSupportedAudioFileName(fileName: String): Boolean {
+    val dot = fileName.lastIndexOf('.')
+    if (dot <= 0 || dot >= fileName.length - 1) return false
+    return fileName.substring(dot + 1).lowercase() in SUPPORTED_AUDIO_EXTENSIONS
+}
+
+private fun walkAudioFileStats(rootDir: File): List<AudioFileStat> {
+    val out = ArrayList<AudioFileStat>()
+    try {
+        java.nio.file.Files.walkFileTree(
+            rootDir.toPath(),
+            object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                override fun preVisitDirectory(
+                    dir: java.nio.file.Path,
+                    attrs: java.nio.file.attribute.BasicFileAttributes,
+                ): java.nio.file.FileVisitResult {
+                    val name = dir.fileName?.toString()
+                    if (name != null && name in SKIPPED_SCAN_DIRS) {
+                        return java.nio.file.FileVisitResult.SKIP_SUBTREE
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(
+                    file: java.nio.file.Path,
+                    attrs: java.nio.file.attribute.BasicFileAttributes,
+                ): java.nio.file.FileVisitResult {
+                    val name = file.fileName?.toString() ?: return java.nio.file.FileVisitResult.CONTINUE
+                    if (attrs.isRegularFile && isSupportedAudioFileName(name)) {
+                        val nativePath = file.toAbsolutePath().toString()
+                        out.add(
+                            AudioFileStat(
+                                nativePath = nativePath,
+                                normalizedPath = nativePath.replace('\\', '/'),
+                                sizeBytes = attrs.size(),
+                                lastModifiedMs = attrs.lastModifiedTime().toMillis(),
+                            )
+                        )
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+
+                override fun visitFileFailed(
+                    file: java.nio.file.Path,
+                    exc: java.io.IOException?,
+                ): java.nio.file.FileVisitResult = java.nio.file.FileVisitResult.CONTINUE
+            }
+        )
+        return out
+    } catch (_: LinkageError) {
+        // java.nio.file.Files is unavailable on Android 7 (API 24-25)
+    } catch (_: Throwable) {
+        return out
+    }
+
     return try {
         rootDir.walkTopDown()
-            .filter { it.isFile && it.extension.lowercase() in supportedExtensions }
+            .onEnter { it.name !in SKIPPED_SCAN_DIRS }
+            .filter { it.isFile && isSupportedAudioFileName(it.name) }
+            .map { file ->
+                val nativePath = file.absolutePath
+                AudioFileStat(
+                    nativePath = nativePath,
+                    normalizedPath = nativePath.replace('\\', '/'),
+                    sizeBytes = file.length(),
+                    lastModifiedMs = file.lastModified(),
+                )
+            }
+            .toList()
+    } catch (_: Throwable) {
+        emptyList()
+    }
+}
+
+private fun hasAnyAudioFile(rootDir: File): Boolean {
+    var found = false
+    try {
+        java.nio.file.Files.walkFileTree(
+            rootDir.toPath(),
+            object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                override fun preVisitDirectory(
+                    dir: java.nio.file.Path,
+                    attrs: java.nio.file.attribute.BasicFileAttributes,
+                ): java.nio.file.FileVisitResult {
+                    val name = dir.fileName?.toString()
+                    if (name != null && name in SKIPPED_SCAN_DIRS) {
+                        return java.nio.file.FileVisitResult.SKIP_SUBTREE
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(
+                    file: java.nio.file.Path,
+                    attrs: java.nio.file.attribute.BasicFileAttributes,
+                ): java.nio.file.FileVisitResult {
+                    val name = file.fileName?.toString() ?: return java.nio.file.FileVisitResult.CONTINUE
+                    if (attrs.isRegularFile && isSupportedAudioFileName(name)) {
+                        found = true
+                        return java.nio.file.FileVisitResult.TERMINATE
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+
+                override fun visitFileFailed(
+                    file: java.nio.file.Path,
+                    exc: java.io.IOException?,
+                ): java.nio.file.FileVisitResult = java.nio.file.FileVisitResult.CONTINUE
+            }
+        )
+        return found
+    } catch (_: LinkageError) {
+        // Fallback for Android API 24-25
+    } catch (_: Throwable) {
+        return found
+    }
+
+    return try {
+        rootDir.walkTopDown()
+            .onEnter { it.name !in SKIPPED_SCAN_DIRS }
+            .any { it.isFile && isSupportedAudioFileName(it.name) }
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+private fun countAudioFilesInDir(dir: File, maxDepth: Int): Int {
+    var count = 0
+    try {
+        java.nio.file.Files.walkFileTree(
+            dir.toPath(),
+            java.util.EnumSet.noneOf(java.nio.file.FileVisitOption::class.java),
+            maxDepth,
+            object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                override fun preVisitDirectory(
+                    d: java.nio.file.Path,
+                    attrs: java.nio.file.attribute.BasicFileAttributes,
+                ): java.nio.file.FileVisitResult {
+                    val name = d.fileName?.toString()
+                    if (name != null && name in SKIPPED_SCAN_DIRS) {
+                        return java.nio.file.FileVisitResult.SKIP_SUBTREE
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(
+                    file: java.nio.file.Path,
+                    attrs: java.nio.file.attribute.BasicFileAttributes,
+                ): java.nio.file.FileVisitResult {
+                    val name = file.fileName?.toString() ?: return java.nio.file.FileVisitResult.CONTINUE
+                    if (attrs.isRegularFile && isSupportedAudioFileName(name)) {
+                        count++
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+
+                override fun visitFileFailed(
+                    file: java.nio.file.Path,
+                    exc: java.io.IOException?,
+                ): java.nio.file.FileVisitResult = java.nio.file.FileVisitResult.CONTINUE
+            }
+        )
+        return count
+    } catch (_: LinkageError) {
+        // Fallback for Android API 24-25
+    } catch (_: Throwable) {
+        return count
+    }
+
+    return try {
+        dir.walkTopDown()
+            .maxDepth(maxDepth)
+            .onEnter { it.name !in SKIPPED_SCAN_DIRS }
+            .count { it.isFile && isSupportedAudioFileName(it.name) }
+    } catch (_: Throwable) {
+        0
+    }
+}
+
+actual fun hasDownloadedTracks(basePath: String): Boolean {
+    if (basePath.isBlank()) return false
+    LocalTrackIndexCache.getCachedHasTracks(basePath)?.let { return it }
+    val rootDir = File(basePath)
+    if (!rootDir.exists() || !rootDir.isDirectory) return false
+    val found = hasAnyAudioFile(rootDir)
+    LocalTrackIndexCache.putCachedHasTracks(basePath, found)
+    return found
+}
+
+actual fun scanDownloadedTrackPaths(basePath: String): List<String> {
+    if (basePath.isBlank()) return emptyList()
+    val rootDir = File(basePath)
+    if (!rootDir.exists() || !rootDir.isDirectory) return emptyList()
+    val paths = ArrayList<String>()
+    try {
+        java.nio.file.Files.walkFileTree(
+            rootDir.toPath(),
+            object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                override fun preVisitDirectory(
+                    dir: java.nio.file.Path,
+                    attrs: java.nio.file.attribute.BasicFileAttributes,
+                ): java.nio.file.FileVisitResult {
+                    val name = dir.fileName?.toString()
+                    if (name != null && name in SKIPPED_SCAN_DIRS) {
+                        return java.nio.file.FileVisitResult.SKIP_SUBTREE
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(
+                    file: java.nio.file.Path,
+                    attrs: java.nio.file.attribute.BasicFileAttributes,
+                ): java.nio.file.FileVisitResult {
+                    val name = file.fileName?.toString() ?: return java.nio.file.FileVisitResult.CONTINUE
+                    if (attrs.isRegularFile && isSupportedAudioFileName(name)) {
+                        paths.add(file.toAbsolutePath().toString().replace('\\', '/'))
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+
+                override fun visitFileFailed(
+                    file: java.nio.file.Path,
+                    exc: java.io.IOException?,
+                ): java.nio.file.FileVisitResult = java.nio.file.FileVisitResult.CONTINUE
+            }
+        )
+        return paths
+    } catch (_: LinkageError) {
+        // Fallback for Android API 24-25
+    } catch (_: Throwable) {
+        return paths
+    }
+
+    return try {
+        rootDir.walkTopDown()
+            .onEnter { it.name !in SKIPPED_SCAN_DIRS }
+            .filter { it.isFile && isSupportedAudioFileName(it.name) }
             .map { it.absolutePath.replace('\\', '/') }
             .toList()
     } catch (_: Throwable) {
@@ -440,30 +684,47 @@ actual fun scanDownloadedTrackPaths(basePath: String): List<String> {
 }
 
 actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
+    if (basePath.isBlank()) return emptyList()
     val rootDir = File(basePath)
     if (!rootDir.exists() || !rootDir.isDirectory) {
         return emptyList()
     }
 
-    val supportedExtensions = setOf("m4a", "flac", "mp3", "aac", "opus", "wav", "ogg")
-    val foundTracks = mutableListOf<FullTrackInfo>()
-    val delimiters = listOf(" — ", " – ", " - ", "_—_", "_-_", "-")
+    LocalTrackIndexCache.getCachedFolderTracks(basePath)?.let { return it }
 
-    val fileLengths = mutableMapOf<String, Long>()
-    val fileModifiedTimes = mutableMapOf<String, Long>()
+    val foundTracks = ArrayList<FullTrackInfo>()
+    val delimiters = listOf(" — ", " – ", " - ", "_—_", "_-_", "-")
+    val ignoreParents = setOf("hq", "lq", "yamsync", "music", "yandexdownloader", "download", "downloads", rootDir.name.lowercase())
+
+    val fileLengths = HashMap<String, Long>()
+    val fileModifiedTimes = HashMap<String, Long>()
 
     try {
-        val audioFiles = rootDir.walkTopDown()
-            .filter { it.isFile && it.extension.lowercase() in supportedExtensions }
-            .toList()
+        val stats = walkAudioFileStats(rootDir)
+        val metadataByPath = LocalTrackIndexCache.resolveBatch(basePath, stats) { stat ->
+            val parsed = io.github.audiz.util.AudioHeaderParser.extractAudioMetadata(File(stat.nativePath))
+            CachedAudioMeta(
+                sizeBytes = stat.sizeBytes,
+                lastModifiedMs = stat.lastModifiedMs,
+                title = parsed.title.orEmpty(),
+                artist = parsed.artist.orEmpty(),
+                album = parsed.album.orEmpty(),
+                durationMs = parsed.durationMs,
+            )
+        }
 
-        for (file in audioFiles) {
-            fileLengths[file.absolutePath] = file.length()
-            fileModifiedTimes[file.absolutePath] = file.lastModified()
-            val meta = io.github.audiz.util.AudioHeaderParser.extractAudioMetadata(file)
-            val rawName = file.nameWithoutExtension
-            var artist = meta.artist?.takeIf { it.isNotBlank() } ?: ""
-            var title = meta.title?.takeIf { it.isNotBlank() } ?: rawName
+        for (stat in stats) {
+            fileLengths[stat.nativePath] = stat.sizeBytes
+            fileModifiedTimes[stat.nativePath] = stat.lastModifiedMs
+            val meta = metadataByPath[stat.normalizedPath]
+            val normalizedPath = stat.normalizedPath
+            val fileName = normalizedPath.substringAfterLast('/')
+            val dotIdx = fileName.lastIndexOf('.')
+            val rawName = if (dotIdx > 0) fileName.substring(0, dotIdx) else fileName
+            val ext = if (dotIdx > 0 && dotIdx < fileName.length - 1) fileName.substring(dotIdx + 1) else ""
+
+            var artist = meta?.artist?.takeIf { it.isNotBlank() } ?: ""
+            var title = meta?.title?.takeIf { it.isNotBlank() } ?: rawName
 
             if (artist.isBlank() || title == rawName) {
                 for (delim in delimiters) {
@@ -477,16 +738,15 @@ actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
             }
 
             if (artist.isBlank()) {
-                val parent = file.parentFile?.name?.trim() ?: ""
-                val ignoreParents = setOf("hq", "lq", "yamsync", "music", "yandexdownloader", "download", "downloads", rootDir.name.lowercase())
-                if (parent.isNotBlank() && parent.lowercase() !in ignoreParents) {
-                    artist = parent
+                val parentPath = normalizedPath.substringBeforeLast('/', "")
+                val parent = parentPath.substringAfterLast('/').trim()
+                artist = if (parent.isNotBlank() && parent.lowercase() !in ignoreParents) {
+                    parent
                 } else {
-                    artist = "Unknown Artist"
+                    "Unknown Artist"
                 }
             }
 
-            val normalizedPath = file.absolutePath.replace('\\', '/')
             val isYamSync = normalizedPath.contains("/YamSync/", ignoreCase = true)
             val isHQ = normalizedPath.contains("/HQ/", ignoreCase = true) || normalizedPath.endsWith("/HQ", ignoreCase = true)
             val isLQ = normalizedPath.contains("/LQ/", ignoreCase = true) || normalizedPath.endsWith("/LQ", ignoreCase = true)
@@ -494,21 +754,21 @@ actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
                 isYamSync -> "YamSync (P2P)"
                 isHQ -> "Скачано (HQ)"
                 isLQ -> "Скачано (LQ)"
-                else -> "На диске (${file.extension.uppercase()})"
+                else -> "На диске (${ext.uppercase()})"
             }
 
-            val durationMs = extractAudioDuration(file)
+            val durationMs = meta?.durationMs ?: 0L
 
             foundTracks.add(
                 FullTrackInfo(
-                    id = "local:${file.absolutePath}",
-                    realId = file.absolutePath,
+                    id = "local:${stat.nativePath}",
+                    realId = stat.nativePath,
                     title = title,
                     available = true,
                     durationMs = durationMs,
                     artists = listOf(FullArtistInfo(id = 0L, name = artist)),
                     albums = listOf(FullAlbumInfo(id = 0L, title = albumQuality)),
-                    coverUri = "local:${file.absolutePath}"
+                    coverUri = "local:${stat.nativePath}"
                 )
             )
         }
@@ -516,7 +776,6 @@ actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
         AppLogger.e("MusicStorage", "Ошибка при сканировании $basePath: ${e.message}", e)
     }
 
-    // Дедупликация: если один и тот же трек есть и в HQ, и в LQ — выбираем версию HQ (или с большим размером)
     val deduplicated = foundTracks.groupBy { track ->
         val artistKey = track.artists.firstOrNull()?.name?.trim()?.lowercase() ?: ""
         val titleKey = track.title.trim().lowercase()
@@ -532,11 +791,13 @@ actual fun scanDownloadedTracks(basePath: String): List<FullTrackInfo> {
         }
     }
 
-    return deduplicated.sortedWith(
+    val result = deduplicated.sortedWith(
         compareByDescending<FullTrackInfo> { fileModifiedTimes[it.realId ?: ""] ?: 0L }
             .thenBy { it.artists.firstOrNull()?.name?.trim()?.lowercase() ?: "" }
             .thenBy { it.title.trim().lowercase() }
     )
+    LocalTrackIndexCache.putCachedFolderTracks(basePath, result)
+    return result
 }
 
 private fun extractAudioDuration(file: File): Long {
@@ -598,17 +859,12 @@ actual fun getTracksFromLocalPaths(paths: List<String>): List<FullTrackInfo> {
                 } else {
                     if (cachedNameIndex == null) {
                         val baseMusic = loadMusicStoragePath()?.takeIf { File(it).exists() } ?: getDefaultMusicDir()
-                        val scanned = scanDownloadedTracks(baseMusic)
-                        val index = mutableMapOf<String, File>()
-                        for (item in scanned) {
-                            val real = item.realId ?: item.id.removePrefix("local:")
-                            val name = real.substringAfterLast('/').substringAfterLast('\\').lowercase()
-                            val path = item.realId?.ifBlank { item.id.removePrefix("local:") } ?: item.id.removePrefix("local:")
-                            val mf = File(path)
-                            if (mf.exists() && mf.isFile) {
-                                if (!index.containsKey(name)) {
-                                    index[name] = mf
-                                }
+                        val scannedPaths = scanDownloadedTrackPaths(baseMusic)
+                        val index = HashMap<String, File>(scannedPaths.size * 2)
+                        for (path in scannedPaths) {
+                            val name = path.substringAfterLast('/').substringAfterLast('\\').lowercase()
+                            if (!index.containsKey(name)) {
+                                index[name] = File(path)
                             }
                         }
                         cachedNameIndex = index
@@ -626,34 +882,51 @@ actual fun getTracksFromLocalPaths(paths: List<String>): List<FullTrackInfo> {
             appendLogToFile("MusicStorage: ⚠️ Трек плейлиста не найден на диске: '$p'")
             continue
         }
-        val meta = io.github.audiz.util.AudioHeaderParser.extractAudioMetadata(file)
+        val nativePath = file.absolutePath
+        val normalizedPath = nativePath.replace('\\', '/')
+        val stat = AudioFileStat(
+            nativePath = nativePath,
+            normalizedPath = normalizedPath,
+            sizeBytes = file.length(),
+            lastModifiedMs = file.lastModified(),
+        )
+        val meta = LocalTrackIndexCache.resolveSingle(stat) {
+            val parsed = io.github.audiz.util.AudioHeaderParser.extractAudioMetadata(file)
+            CachedAudioMeta(
+                sizeBytes = stat.sizeBytes,
+                lastModifiedMs = stat.lastModifiedMs,
+                title = parsed.title.orEmpty(),
+                artist = parsed.artist.orEmpty(),
+                album = parsed.album.orEmpty(),
+                durationMs = parsed.durationMs,
+            )
+        }
         val rawName = file.nameWithoutExtension
-        var artist = meta.artist?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
-        var title = meta.title?.takeIf { it.isNotBlank() } ?: rawName
-        if (meta.title.isNullOrBlank() || meta.artist.isNullOrBlank()) {
+        var artist = meta.artist.takeIf { it.isNotBlank() } ?: "Unknown Artist"
+        var title = meta.title.takeIf { it.isNotBlank() } ?: rawName
+        if (meta.title.isBlank() || meta.artist.isBlank()) {
             for (delim in delimiters) {
                 if (rawName.contains(delim)) {
                     val parts = rawName.split(delim, limit = 2)
-                    if (meta.artist.isNullOrBlank()) artist = parts[0].trim()
-                    if (meta.title.isNullOrBlank()) title = parts[1].trim()
+                    if (meta.artist.isBlank()) artist = parts[0].trim()
+                    if (meta.title.isBlank()) title = parts[1].trim()
                     break
                 }
             }
         }
-        val durationMs = if (meta.durationMs > 0L) meta.durationMs else extractAudioDuration(file)
-        val normalizedPath = file.absolutePath.replace('\\', '/')
+        val durationMs = meta.durationMs
         val isHQ = normalizedPath.contains("/HQ/", ignoreCase = true) || normalizedPath.endsWith("/HQ", ignoreCase = true)
-        val albumQuality = if (isHQ) "Локальный (HQ)" else meta.album?.takeIf { it.isNotBlank() } ?: "Локальный"
+        val albumQuality = if (isHQ) "Локальный (HQ)" else meta.album.takeIf { it.isNotBlank() } ?: "Локальный"
         results.add(
             FullTrackInfo(
-                id = "local:${file.absolutePath}",
-                realId = file.absolutePath,
+                id = "local:$nativePath",
+                realId = nativePath,
                 title = title,
                 available = true,
                 durationMs = durationMs,
                 artists = listOf(FullArtistInfo(id = 0L, name = artist)),
                 albums = listOf(FullAlbumInfo(id = 0L, title = albumQuality, year = null)),
-                coverUri = "local:${file.absolutePath}"
+                coverUri = "local:$nativePath"
             )
         )
     }
@@ -823,13 +1096,20 @@ actual fun deleteTrackFile(basePath: String, artist: String, trackTitle: String,
     }
 }
 
-private fun deleteFileSafely(file: File): Boolean = try {
-    java.nio.file.Files.deleteIfExists(file.toPath())
-} catch (_: LinkageError) {
-    // java.nio.file.Files недоступен на Android 7 (API 24–25)
-    file.delete()
-} catch (_: Exception) {
-    file.delete()
+private fun deleteFileSafely(file: File): Boolean {
+    val deleted = try {
+        java.nio.file.Files.deleteIfExists(file.toPath())
+    } catch (_: LinkageError) {
+        // java.nio.file.Files недоступен на Android 7 (API 24–25)
+        file.delete()
+    } catch (_: Exception) {
+        file.delete()
+    }
+    if (deleted) {
+        LocalTrackIndexCache.invalidateFolderSnapshots(file.parent)
+        io.github.audiz.player.LocalTrackResolver.invalidateAllCaches()
+    }
+    return deleted
 }
 
 actual fun clearAllDownloadedMusic(basePath: String): Int {
@@ -852,6 +1132,10 @@ actual fun clearAllDownloadedMusic(basePath: String): Int {
                     }
                 }
             }
+        }
+        if (count > 0) {
+            LocalTrackIndexCache.invalidateFolderSnapshots(basePath)
+            io.github.audiz.player.LocalTrackResolver.invalidateAllCaches()
         }
         println("MusicStorage: Удалены все скачанные треки ($count шт.)")
     } catch (e: Exception) {
@@ -948,9 +1232,7 @@ actual fun listFolderContents(folderPath: String, rootPath: String?): FolderList
     for (f in files) {
         if (f.name.startsWith(".")) continue
         if (f.isDirectory) {
-            val audioCount = try {
-                f.walkTopDown().maxDepth(10).count { it.isFile && it.extension.lowercase() in supportedExtensions }
-            } catch (_: Exception) { 0 }
+            val audioCount = countAudioFilesInDir(f, maxDepth = 10)
 
             subfolders.add(
                 FolderItem(
