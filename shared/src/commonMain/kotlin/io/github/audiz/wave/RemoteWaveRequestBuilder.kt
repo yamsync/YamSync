@@ -66,6 +66,7 @@ internal class RemoteWaveRequestBuilder(
         aiFilterMode: AiFilterMode,
         allowedAiIds: List<Int>,
         batchId: String,
+        diversityMode: WaveDiversityMode = WaveDiversityMode.AUTO,
     ): RemoteNextRequest {
         val excludeIds = excludedNormalized
             .asSequence()
@@ -102,18 +103,28 @@ internal class RemoteWaveRequestBuilder(
             exportedEvents = coordinator.exportSessionEvents(now),
             sessionMood = sessionMood,
         )
+        val activeFamilyId = resolveActiveSceneFamilyId(mode, anchorTrack, sessionMood, vectorMap)
+        val learnedDiversityPref = aggTaste.resolvedDiversityPreference(activeFamilyId)
+        val requestTemperature = when (diversityMode) {
+            WaveDiversityMode.FOCUSED -> if (sessionMood.phase == WaveMoodPhase.EXPLORING) 0.35f else 0.22f
+            WaveDiversityMode.WIDE -> if (sessionMood.phase == WaveMoodPhase.EXPLORING) 0.50f else 0.42f
+            WaveDiversityMode.AUTO -> if (sessionMood.phase == WaveMoodPhase.EXPLORING) 0.45f else 0.30f
+        }
         return RemoteNextRequest(
             sessionId = "w_${now / 3_600_000L}",
             requestId = batchId,
             clientBasisEpoch = vectorMap?.basisEpoch,
             mode = mode.name,
             anchorTrack = remoteAnchor,
-            filters = RemoteNextFilters(),
+            filters = RemoteNextFilters(
+                diversityMode = diversityMode.key,
+                diversityPref = learnedDiversityPref,
+            ),
             allowedSources = allowedSources,
             preferSource = preferSource,
             aiPolicy = RemoteWaveCoordinator.aiPolicyFor(aiFilterMode),
             allowedAiArtistIds = allowedAiIds,
-            temperature = if (sessionMood.phase == WaveMoodPhase.EXPLORING) 0.45f else 0.30f,
+            temperature = requestTemperature,
             limit = maxOf(batchSize + REMOTE_ENRICH_HEADROOM, MIN_REMOTE_REQUEST_LIMIT)
                 .coerceIn(1, RecSysWaveClient.MAX_NEXT_LIMIT),
             events = effectiveEvents,
@@ -166,6 +177,23 @@ internal class RemoteWaveRequestBuilder(
             bloom.insertTrackId(ex)
         }
         return if (bloom.insertedKeys > 0) bloom.toBase64Url() else null
+    }
+
+    private fun resolveActiveSceneFamilyId(
+        mode: OurWaveMode,
+        anchorTrack: FullTrackInfo?,
+        sessionMood: OurWaveSessionSnapshot,
+        vectorMap: ArtistVectorMap?,
+    ): Int {
+        if (vectorMap == null) return 0
+        val seedTrack = if (mode == OurWaveMode.TRACK && anchorTrack != null) {
+            anchorTrack
+        } else {
+            sessionMood.positiveAnchors.firstOrNull()
+        } ?: return 0
+        val rawArtist = seedTrack.artists.firstOrNull()?.name.orEmpty()
+        val slot = vectorMap.resolveTrackSlots(seedTrack.artists, rawArtist)?.primarySlot ?: -1
+        return if (slot >= 0) vectorMap.familyId(slot) else 0
     }
 
     companion object {

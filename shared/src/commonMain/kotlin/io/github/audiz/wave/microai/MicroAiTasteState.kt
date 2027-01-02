@@ -18,6 +18,16 @@ internal data class MicroAiArtistDelta(
 )
 
 @Serializable
+internal data class MicroAiDiversityCounter(
+    val freshPos: Float = 0f,
+    val freshSkip: Float = 0f,
+    val repeatPos: Float = 0f,
+    val repeatSkip: Float = 0f,
+) {
+    val totalTrials: Float get() = freshPos + freshSkip + repeatPos + repeatSkip
+}
+
+@Serializable
 internal data class MicroAiDeviceReplica(
     val seq: Long = 0L,
     val stepCount: Long = 0L,
@@ -28,6 +38,7 @@ internal data class MicroAiDeviceReplica(
     val artistDeltas: Map<String, MicroAiArtistDelta> = emptyMap(),
     val tasteVectorEpoch: Int = 0,
     val tasteVector: List<Float> = emptyList(),
+    val familyDiversity: Map<Int, MicroAiDiversityCounter> = emptyMap(),
 )
 
 @Serializable
@@ -56,9 +67,29 @@ internal data class AggregatedTasteModel(
     val tasteVectorEpoch: Int = 0,
     val tasteVector: FloatArray = FloatArray(0),
     val weightsEpoch: Int = 0,
+    val familyDiversity: Map<Int, MicroAiDiversityCounter> = emptyMap(),
 ) {
     val userSkipRate: Float
         get() = ((totalSkips.toFloat() + 10f * 0.35f) / (totalPlays.toFloat() + 10f)).coerceIn(0.05f, 0.90f)
+
+    fun resolvedDiversityPreference(familyId: Int): Float? {
+        val globalCounter = familyDiversity[0]
+        val globalPref = globalCounter?.takeIf { it.totalTrials >= 4f }?.let(::diversityPrefFromCounter)
+        val famCounter = if (familyId > 0) familyDiversity[familyId] else null
+        if (famCounter != null && famCounter.totalTrials >= 3f) {
+            val famPref = diversityPrefFromCounter(famCounter)
+            val base = globalPref ?: 0.50f
+            val weight = (famCounter.totalTrials / (famCounter.totalTrials + 6f)).coerceIn(0f, 0.85f)
+            return (base * (1f - weight) + famPref * weight).coerceIn(0.12f, 0.88f)
+        }
+        return globalPref
+    }
+
+    private fun diversityPrefFromCounter(c: MicroAiDiversityCounter): Float {
+        val freshRate = (c.freshPos + 1.5f) / (c.freshPos + c.freshSkip + 3.0f)
+        val repeatRate = (c.repeatPos + 2.0f) / (c.repeatPos + c.repeatSkip + 3.0f)
+        return (0.50f + (freshRate - repeatRate) * 0.90f).coerceIn(0.12f, 0.88f)
+    }
 }
 
 internal data class TasteCluster(
@@ -126,6 +157,8 @@ internal object MicroAiCrdt {
     private const val MAX_CLUSTER_SAMPLE_EVIDENCE: Float = 8.0f
     private const val MAX_SINGLE_ARTIST_TRIAL_DELTA: Float = 4.0f
     private const val MAX_TRACKED_ARTISTS_PER_REPLICA: Int = 1_500
+    private const val MAX_DIVERSITY_TRIALS_PER_BUCKET: Float = 120.0f
+    private const val DIVERSITY_DECAY_THRESHOLD: Float = 100.0f
 
     fun mergeReplicas(
         local: Map<String, MicroAiDeviceReplica>,
@@ -168,6 +201,14 @@ internal object MicroAiCrdt {
         } else {
             emptyList()
         }
+        val cleanedDiversity = LinkedHashMap<Int, MicroAiDiversityCounter>(replica.familyDiversity.size)
+        for ((famId, counter) in replica.familyDiversity) {
+            if (famId !in 0..32) continue
+            val clean = sanitizeDiversityCounter(counter)
+            if (clean.totalTrials > 0f) {
+                cleanedDiversity[famId] = clean
+            }
+        }
         return replica.copy(
             seq = replica.seq.coerceAtLeast(0L),
             stepCount = replica.stepCount.coerceAtLeast(0L),
@@ -178,6 +219,60 @@ internal object MicroAiCrdt {
             artistDeltas = trimmedArtists,
             tasteVectorEpoch = if (fixedVec.isNotEmpty()) fixedVecEpoch else 0,
             tasteVector = fixedVec,
+            familyDiversity = cleanedDiversity,
+        )
+    }
+
+    private fun sanitizeDiversityCounter(c: MicroAiDiversityCounter): MicroAiDiversityCounter {
+        val fp = (c.freshPos.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f)
+        val fs = (c.freshSkip.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f)
+        val rp = (c.repeatPos.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f)
+        val rs = (c.repeatSkip.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f)
+        val total = fp + fs + rp + rs
+        return if (total > MAX_DIVERSITY_TRIALS_PER_BUCKET) {
+            val scale = MAX_DIVERSITY_TRIALS_PER_BUCKET / total
+            MicroAiDiversityCounter(fp * scale, fs * scale, rp * scale, rs * scale)
+        } else {
+            MicroAiDiversityCounter(fp, fs, rp, rs)
+        }
+    }
+
+    fun updateFamilyDiversity(
+        localReplica: MicroAiDeviceReplica,
+        familyId: Int,
+        isFreshArtist: Boolean,
+        isRepeatCore: Boolean,
+        isPositive: Boolean,
+    ): MicroAiDeviceReplica {
+        if (!isFreshArtist && !isRepeatCore) return localReplica
+        val nextMap = LinkedHashMap<Int, MicroAiDiversityCounter>(localReplica.familyDiversity)
+        fun bump(bucketKey: Int) {
+            val prev = nextMap[bucketKey] ?: MicroAiDiversityCounter()
+            val updated = MicroAiDiversityCounter(
+                freshPos = prev.freshPos + if (isFreshArtist && isPositive) 1f else 0f,
+                freshSkip = prev.freshSkip + if (isFreshArtist && !isPositive) 1f else 0f,
+                repeatPos = prev.repeatPos + if (isRepeatCore && isPositive) 1f else 0f,
+                repeatSkip = prev.repeatSkip + if (isRepeatCore && !isPositive) 1f else 0f,
+            )
+            // Keep recent listening habits responsive over time by gently decaying oversized buckets.
+            nextMap[bucketKey] = if (updated.totalTrials > DIVERSITY_DECAY_THRESHOLD) {
+                MicroAiDiversityCounter(
+                    freshPos = updated.freshPos * 0.85f,
+                    freshSkip = updated.freshSkip * 0.85f,
+                    repeatPos = updated.repeatPos * 0.85f,
+                    repeatSkip = updated.repeatSkip * 0.85f,
+                )
+            } else {
+                updated
+            }
+        }
+        bump(0)
+        if (familyId in 1..32) {
+            bump(familyId)
+        }
+        return localReplica.copy(
+            seq = localReplica.seq + 1L,
+            familyDiversity = nextMap,
         )
     }
 
@@ -201,6 +296,7 @@ internal object MicroAiCrdt {
         var totalPlays = 0L
         var totalSkips = 0L
         val artistAcc = HashMap<String, AggregatedArtistTaste>()
+        val diversityAcc = HashMap<Int, MicroAiDiversityCounter>()
 
         for (rep in replicas.values) {
             sumBias += rep.deltaBias
@@ -210,6 +306,19 @@ internal object MicroAiCrdt {
             totalSteps += rep.stepCount
             totalPlays += rep.playCount
             totalSkips += rep.skipCount
+            for ((famId, counter) in rep.familyDiversity) {
+                val prev = diversityAcc[famId]
+                diversityAcc[famId] = if (prev == null) {
+                    counter
+                } else {
+                    MicroAiDiversityCounter(
+                        freshPos = prev.freshPos + counter.freshPos,
+                        freshSkip = prev.freshSkip + counter.freshSkip,
+                        repeatPos = prev.repeatPos + counter.repeatPos,
+                        repeatSkip = prev.repeatSkip + counter.repeatSkip,
+                    )
+                }
+            }
             for ((artistKey, delta) in rep.artistDeltas) {
                 val prev = artistAcc[artistKey]
                 if (prev == null) {
@@ -268,6 +377,7 @@ internal object MicroAiCrdt {
             tasteVectorEpoch = latestVecEpoch,
             tasteVector = aggTasteVec,
             weightsEpoch = CURRENT_WEIGHTS_EPOCH,
+            familyDiversity = diversityAcc,
         )
     }
 

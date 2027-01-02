@@ -56,6 +56,7 @@ internal class WaveRuntimeGraph(
     private val launchSafe: (suspend CoroutineScope.() -> Unit) -> Job,
     private val getMusicStoragePath: () -> String,
     private val isWaveTelemetryOptIn: () -> Boolean,
+    private val getWaveDiversityMode: () -> WaveDiversityMode = { WaveDiversityMode.AUTO },
     private val proxyHttpClientProvider: () -> HttpClient?,
     private val getLikedTracksStore: () -> LikedTracksStore,
     private val getHiddenRecommendationsStore: () -> HiddenRecommendationsStore,
@@ -290,6 +291,7 @@ internal class WaveRuntimeGraph(
             getAudioFeaturesByTaste = getAudioFeaturesByTaste,
             userLibraryPoolCollector = userLibraryPoolCollector,
             getLoopProtectionExcludedEntries = getLoopProtectionExcludedEntries,
+            getWaveDiversityMode = getWaveDiversityMode,
         )
     }
 
@@ -540,6 +542,15 @@ internal class WaveRuntimeGraph(
         } else {
             telemetryQueueStore.preload()
         }
+    }
+
+    fun updateWaveDiversityMode(
+        mode: WaveDiversityMode,
+        persistSetting: (WaveDiversityMode) -> Unit,
+        waveManager: WaveManager,
+    ) {
+        persistSetting(mode)
+        waveManager.onRemoteWaveModeChanged("разнообразие волны: ${mode.title}")
     }
 
     fun disconnectRemoteWave(waveManager: WaveManager) {

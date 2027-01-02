@@ -356,6 +356,11 @@ class SettingsManager(
     )
         private set
 
+    var waveDiversityMode by mutableStateOf(
+        io.github.audiz.wave.WaveDiversityMode.fromKey(loadAppConfig(AppConfigKeys.WAVE_DIVERSITY_MODE))
+    )
+        private set
+
     var isTestingProxy by mutableStateOf(false)
         private set
 
@@ -406,6 +411,12 @@ class SettingsManager(
         if (isWaveTelemetryOptIn == enabled) return
         isWaveTelemetryOptIn = enabled
         saveAppConfig(AppConfigKeys.WAVE_TELEMETRY_OPT_IN, enabled.toString())
+    }
+
+    fun saveWaveDiversityMode(mode: io.github.audiz.wave.WaveDiversityMode) {
+        if (waveDiversityMode == mode) return
+        waveDiversityMode = mode
+        saveAppConfig(AppConfigKeys.WAVE_DIVERSITY_MODE, mode.key)
     }
 
     suspend fun testProxyConnection(settings: ProxySettings) {

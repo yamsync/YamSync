@@ -93,6 +93,7 @@ class OurWaveEngine internal constructor(
     private val rankerExperimentMode: () -> WaveRankerExperimentMode = { WaveRankerExperimentMode.TEAM_DRAFT_INTERLEAVING },
     private val userLibraryPoolCollector: UserLibraryPoolCollector? = null,
     private val getLoopProtectionExcludedEntries: () -> List<PlaybackHistoryEntry> = { emptyList() },
+    private val getWaveDiversityMode: () -> WaveDiversityMode = { WaveDiversityMode.AUTO },
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
     private val effectiveLibraryCollector: UserLibraryPoolCollector by lazy {
@@ -169,6 +170,7 @@ class OurWaveEngine internal constructor(
         getAllowedAiArtistIds = getAllowedAiArtistIds,
         getAudioFeaturesByTaste = getAudioFeaturesByTaste,
         getLoopProtectionExcludedEntries = getLoopProtectionExcludedEntries,
+        getWaveDiversityMode = getWaveDiversityMode,
         nextBatchId = OurWaveBatchSupport::newBatchId,
         formatTraceTrack = OurWaveBatchSupport::formatTraceTrack,
         filterBatchCandidates = { candidates, exIds, exKeys, lk, lowQ, hol, enf, ym, yt ->

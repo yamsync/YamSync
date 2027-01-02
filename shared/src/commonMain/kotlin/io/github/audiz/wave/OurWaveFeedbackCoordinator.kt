@@ -64,6 +64,7 @@ internal class OurWaveFeedbackCoordinator(
     private var preLockedMoodAction: SessionMoodAction? = null
     private var pendingManualFocusTrackId: String? = null
     private val sessionReinforcedTrackKeys = LinkedHashSet<String>()
+    private val sessionArtistOutcomeCounts = HashMap<String, Int>()
     private val batchMetaByTrackId = LinkedHashMap<String, WaveQueuedTrackMeta>()
     private var activeWaveStartSnapshot: WaveTrackStartSnapshot? = null
     private var likedDuringCurrentPlayTrackId: String? = null
@@ -79,6 +80,7 @@ internal class OurWaveFeedbackCoordinator(
         preLockedMoodAction = null
         pendingManualFocusTrackId = null
         sessionReinforcedTrackKeys.clear()
+        sessionArtistOutcomeCounts.clear()
         sessionMood.reset()
         sessionRepulsionRing.reset()
         deps.remoteWaveCoordinator?.resetSessionEvents()
@@ -106,6 +108,7 @@ internal class OurWaveFeedbackCoordinator(
         preLockedMoodAction = null
         pendingManualFocusTrackId = null
         sessionReinforcedTrackKeys.clear()
+        sessionArtistOutcomeCounts.clear()
         sessionMood.reset()
         sessionRepulsionRing.reset()
         deps.tasteModelStore?.resetSessionLearningWindow()
@@ -870,13 +873,19 @@ internal class OurWaveFeedbackCoordinator(
         val effectiveSourceName = startSnap?.source
             ?: batchMetaByTrackId[normalizeCanonicalTrackId(track.id)]?.source
             ?: getEffectiveWaveSource()?.name
+        val effectiveMode = startSnap?.candidateMode ?: OurWaveSeeds.modeForSeeds(getCurrentWaveSeeds())
+        val isActiveAnchorArtist = artistKey.isNotEmpty() && snapBefore.positiveAnchors.any { anc ->
+            normalizeTrackTastePart(anc.artists.firstOrNull()?.name.orEmpty()) == artistKey
+        }
+        val isLikedBeforePlay = startSnap?.isLikedBeforePlay ?: deps.isTrackCurrentlyLiked(track)
+        val isSoftLikedBeforePlay = startSnap?.isSoftLikedBeforePlay ?: false
         val learnRes = deps.tasteModelStore?.recordOutcome(
             event = MicroAiTrainingEvent(
                 artistKey = artistKey,
                 artistSlot = artistSlot,
                 artistAffinityBeforePlay = startSnap?.candidateArtistAffinity ?: 0f,
                 featuresBeforePlay = startSnap?.candidateFeatures,
-                mode = startSnap?.candidateMode ?: OurWaveSeeds.modeForSeeds(getCurrentWaveSeeds()),
+                mode = effectiveMode,
                 phaseAtStart = startSnap?.frozenPhase ?: startSnap?.phaseAtStart ?: snapBefore.phase,
                 isFocusedArtist = startSnap?.candidateFocusedArtist ?: false,
                 endReason = endReason,
@@ -891,15 +900,35 @@ internal class OurWaveFeedbackCoordinator(
                 timeContext = LocalTimeContext.fromEpochMs(currentTimeMillis(), localTimezoneOffsetMs()),
                 itemVector = itemVecForLearning,
                 vectorEpoch = vectorMap?.basisEpoch ?: 0,
-                isLikedBeforePlay = startSnap?.isLikedBeforePlay ?: deps.isTrackCurrentlyLiked(track),
-                isActiveAnchorArtist = artistKey.isNotEmpty() && snapBefore.positiveAnchors.any { anc ->
-                    normalizeTrackTastePart(anc.artists.firstOrNull()?.name.orEmpty()) == artistKey
-                },
+                isLikedBeforePlay = isLikedBeforePlay,
+                isActiveAnchorArtist = isActiveAnchorArtist,
                 // Keep calibrated feature weights fixed online; personal taste vector and artist deltas still adapt.
                 updateFeatureWeights = false,
             ),
             repulsionRing = sessionRepulsionRing,
         )
+        val isDiversityTrackableMode = effectiveMode == OurWaveMode.PERSONAL ||
+            effectiveMode == OurWaveMode.TRACK ||
+            effectiveMode == OurWaveMode.DISCOVER
+        val isCleanOutcome = !skippedBeforeAudio && (
+            verdict == TrackListenVerdict.POSITIVE_VIBE ||
+                (verdict == TrackListenVerdict.SKIP_NOT_IN_MOOD && listenedMs >= 1_500L)
+            )
+        if (isDiversityTrackableMode && isCleanOutcome && artistKey.isNotEmpty()) {
+            val prevCount = sessionArtistOutcomeCounts[artistKey] ?: 0
+            sessionArtistOutcomeCounts[artistKey] = prevCount + 1
+            val isFreshArtist = prevCount == 0 && !isActiveAnchorArtist && !isLikedBeforePlay && !isSoftLikedBeforePlay
+            val isRepeatCore = prevCount >= 2 || (isActiveAnchorArtist && prevCount >= 1)
+            if (isFreshArtist || isRepeatCore) {
+                val famId = if (artistSlot >= 0 && vectorMap != null) vectorMap.familyId(artistSlot) else 0
+                deps.tasteModelStore?.recordDiversityOutcome(
+                    familyId = famId,
+                    isFreshArtist = isFreshArtist,
+                    isRepeatCore = isRepeatCore,
+                    isPositive = verdict == TrackListenVerdict.POSITIVE_VIBE,
+                )
+            }
+        }
         if (learnRes?.enteredRepulsionRing == true) {
             onPruneSimilarTracksFromTail(artistSlot, artistKey, track.id)
         }

@@ -64,6 +64,7 @@ internal enum class SettingsBlock {
     LyricsTranslation,
     DownloadFolder,
     YandexAccount,
+    WaveDiversity,
     WaveConnection,
     WaveLoopProtection,
     Storage,
@@ -100,6 +101,7 @@ internal enum class SettingsBlock {
             LyricsTranslation -> LyricsTranslationSettings(state, actions)
             DownloadFolder -> DownloadFolderSettings(state, actions)
             YandexAccount -> YandexAccountSettings(state, actions)
+            WaveDiversity -> WaveDiversitySettings(state, actions)
             WaveConnection -> WaveConnectionSettings(state, actions)
             WaveLoopProtection -> WaveLoopProtectionSettings(state, actions)
             Storage -> StorageSettings(state, actions)
@@ -122,6 +124,47 @@ internal enum class SettingsBlock {
                 onPlayTrackList = actions.onPlayTasteTrackList,
                 onToggleTrackLike = actions.onToggleTasteTrackLike,
             )
+        }
+    }
+}
+
+@Composable
+private fun WaveDiversitySettings(state: SettingsState, actions: SettingsActions) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Разнообразие волны", style = MaterialTheme.typography.labelLarge)
+        Text(
+            text = state.waveDiversityMode.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            io.github.audiz.wave.WaveDiversityMode.entries.forEach { mode ->
+                val selected = state.waveDiversityMode == mode
+                FilterChip(
+                    selected = selected,
+                    onClick = { actions.onSaveWaveDiversityMode(mode) },
+                    label = {
+                        Text(
+                            text = mode.title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = if (selected) {
+                        { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                )
+            }
         }
     }
 }

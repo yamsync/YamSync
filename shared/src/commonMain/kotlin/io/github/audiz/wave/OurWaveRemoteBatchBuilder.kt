@@ -36,6 +36,7 @@ internal class OurWaveRemoteBatchBuilder(
     private val getAllowedAiArtistIds: () -> List<Int> = { emptyList() },
     private val getAudioFeaturesByTaste: () -> Map<String, TrackAudioFeatures> = { emptyMap() },
     private val getLoopProtectionExcludedEntries: () -> List<PlaybackHistoryEntry> = { emptyList() },
+    private val getWaveDiversityMode: () -> WaveDiversityMode = { WaveDiversityMode.AUTO },
     private val nextBatchId: (Long) -> String,
     private val formatTraceTrack: (FullTrackInfo) -> String,
     private val filterBatchCandidates: (
@@ -148,6 +149,7 @@ internal class OurWaveRemoteBatchBuilder(
             aiFilterMode = aiFilterMode,
             allowedAiIds = allowedAiIds,
             batchId = batchId,
+            diversityMode = getWaveDiversityMode(),
         )
 
         var triggerAssetUpdate = false

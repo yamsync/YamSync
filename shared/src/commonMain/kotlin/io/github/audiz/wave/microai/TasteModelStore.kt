@@ -226,6 +226,30 @@ internal class TasteModelStore(
         pendingSaves.trySend(Unit)
     }
 
+    fun recordDiversityOutcome(
+        familyId: Int,
+        isFreshArtist: Boolean,
+        isRepeatCore: Boolean,
+        isPositive: Boolean,
+    ) {
+        if (!isFreshArtist && !isRepeatCore) return
+        startWriterIfNeeded()
+        synchronized(lock) {
+            val localRep = currentMutableLocalReplicaLocked()
+            val updated = MicroAiCrdt.updateFamilyDiversity(
+                localReplica = localRep,
+                familyId = familyId,
+                isFreshArtist = isFreshArtist,
+                isRepeatCore = isRepeatCore,
+                isPositive = isPositive,
+            )
+            if (updated !== localRep) {
+                commitLocalReplicaUpdateLocked(updated)
+            }
+        }
+        pendingSaves.trySend(Unit)
+    }
+
     fun clustersFor(
         map: ArtistVectorMap?,
         likesVersion: Long,

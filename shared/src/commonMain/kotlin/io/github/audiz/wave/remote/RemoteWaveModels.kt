@@ -133,6 +133,8 @@ internal data class RemoteRefreshResponse(
 internal data class RemoteNextFilters(
     val language: String? = null,
     @SerialName("popularity_bias") val popularityBias: Float = 0f,
+    @SerialName("diversity_mode") val diversityMode: String? = null,
+    @SerialName("diversity_pref") val diversityPref: Float? = null,
 )
 
 @Serializable

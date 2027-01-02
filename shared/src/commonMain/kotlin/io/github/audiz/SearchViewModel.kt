@@ -733,6 +733,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         launchSafe = ::launchSafe,
         getMusicStoragePath = { settingsManager.musicStoragePath },
         isWaveTelemetryOptIn = { settingsManager.isWaveTelemetryOptIn },
+        getWaveDiversityMode = { settingsManager.waveDiversityMode },
         proxyHttpClientProvider = {
             if (settingsManager.proxySettings.appliesToExternal()) {
                 repository.externalHttpClientHolder.client
@@ -812,6 +813,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     val remoteWaveConnectionState: RemoteWaveConnectionUiState get() = waveRuntime.remoteConnectionState
     val isWaveTelemetryOptIn: Boolean get() = settingsManager.isWaveTelemetryOptIn
+    val waveDiversityMode: io.github.audiz.wave.WaveDiversityMode get() = settingsManager.waveDiversityMode
     val waveTelemetryQueuedCount: Int get() = waveRuntime.telemetryQueueStore.queuedEventsCount
     val shouldShowOnboarding: Boolean get() = !settingsManager.isOnboardingCompleted
     val artistCatalogRevision: Int get() = waveRuntime.artistCatalogRevision
@@ -838,6 +840,8 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun toggleRemoteWaveAbTestEnabled(enabled: Boolean) = waveRuntime.toggleRemoteWaveAbTestEnabled(enabled, waveManager)
     fun toggleWaveTelemetryOptIn(enabled: Boolean) =
         waveRuntime.toggleWaveTelemetryOptIn(enabled, settingsManager::toggleWaveTelemetryOptIn)
+    fun saveWaveDiversityMode(mode: io.github.audiz.wave.WaveDiversityMode) =
+        waveRuntime.updateWaveDiversityMode(mode, settingsManager::saveWaveDiversityMode, waveManager)
     fun disconnectRemoteWave() = waveRuntime.disconnectRemoteWave(waveManager)
     fun autoConnectRemoteWave() = waveRuntime.autoConnectRemoteWave(waveManager)
     fun refreshRemoteWavePersonalPack(force: Boolean = true) = waveRuntime.refreshRemotePersonalPack(force = force)

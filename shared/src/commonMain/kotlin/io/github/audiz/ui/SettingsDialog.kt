@@ -104,6 +104,7 @@ data class SettingsState(
     val tasteExportMessage: String? = null,
     val remoteWaveState: io.github.audiz.wave.remote.RemoteWaveConnectionUiState =
         io.github.audiz.wave.remote.RemoteWaveConnectionUiState(),
+    val waveDiversityMode: io.github.audiz.wave.WaveDiversityMode = io.github.audiz.wave.WaveDiversityMode.AUTO,
     val waveTelemetryOptIn: Boolean = false,
     val waveTelemetryQueuedCount: Int = 0,
     val appVersion: String = io.github.audiz.core.BuildInfo.APP_VERSION,
@@ -170,6 +171,7 @@ data class SettingsActions(
     val onAutoConnectRemoteWave: () -> Unit = {},
     val onToggleRemoteWaveEnabled: (Boolean) -> Unit = {},
     val onToggleRemoteWaveAbTestEnabled: (Boolean) -> Unit = {},
+    val onSaveWaveDiversityMode: (io.github.audiz.wave.WaveDiversityMode) -> Unit = {},
     val onToggleWaveTelemetryOptIn: (Boolean) -> Unit = {},
     val onLoadWaveTelemetryPreview: (suspend () -> io.github.audiz.wave.telemetry.WaveTelemetryPreview)? = null,
     val onRefreshRemoteWavePack: () -> Unit = {},
@@ -356,6 +358,7 @@ private enum class SettingsSection(
         "Настройки волны",
         Icons.Filled.Waves,
         listOf(
+            SettingsBlock.WaveDiversity,
             SettingsBlock.WaveLoopProtection,
             SettingsBlock.WaveConnection,
         )
@@ -414,6 +417,9 @@ private enum class SettingsSection(
         MyWave -> buildList {
             if (state.remoteWaveState.isConnected && state.remoteWaveState.isEnabled) {
                 add(if (state.remoteWaveState.abTestEnabled) "ИИ+ (A/B)" else "ИИ+")
+            }
+            if (state.waveDiversityMode != io.github.audiz.wave.WaveDiversityMode.AUTO) {
+                add(state.waveDiversityMode.title)
             }
             if (state.waveLoopProtectionEnabled) add("Анти-повтор")
         }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "Защита от повторов и настройки волны"
