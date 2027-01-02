@@ -961,6 +961,15 @@ class WaveHelpersTest {
     }
 
     @Test
+    fun trackSourceShortLabelUsesWebForExternalTracks() {
+        assertEquals("WEB", resolveTrackSourceShortLabel("yt:dQw4w9WgXcQ", isLocalTrack = false))
+        assertEquals("WEB · выкл", resolveTrackSourceShortLabel("liked:yt:dQw4w9WgXcQ", isLocalTrack = false))
+        assertEquals("SC", resolveTrackSourceShortLabel("sc:12345", isLocalTrack = false))
+        assertEquals("Диск", resolveTrackSourceShortLabel("local:/music/a.mp3", isLocalTrack = true))
+        assertEquals("ЯМ", resolveTrackSourceShortLabel("12345678", isLocalTrack = false))
+    }
+
+    @Test
     fun trimWeakLockedCandidatesDropsLowTailWhileProtectingMultiArtistFloor() {
         fun cand(id: String, artist: String, score: Float, familiar: Boolean = false) = RankedWaveCandidate(
             track = track(id, artist),

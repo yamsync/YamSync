@@ -215,7 +215,7 @@ internal fun HomeReleaseMiniCard(
                 }
                 if (!release.externalBrowseId.isNullOrBlank()) {
                     Text(
-                        text = "YT",
+                        text = "WEB",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 9.sp,
                             lineHeight = 10.sp,

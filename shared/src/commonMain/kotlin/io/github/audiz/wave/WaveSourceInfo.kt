@@ -36,10 +36,10 @@ fun resolveTrackSourceShortLabel(
     if (trimmed.isEmpty()) return null
     return when {
         isLocalTrack || trimmed.startsWith("local:") -> "Диск"
-        isYouTubeTrackId(trimmed) -> "YT"
+        isYouTubeTrackId(trimmed) -> "WEB"
         isSoundCloudTrackId(trimmed) -> "SC"
         isOverridden -> "FckCensor"
-        trimmed.startsWith(UNAVAILABLE_LIKED_YOUTUBE_PREFIX) -> "YT · выкл"
+        trimmed.startsWith(UNAVAILABLE_LIKED_YOUTUBE_PREFIX) -> "WEB · выкл"
         trimmed.startsWith(UNAVAILABLE_LIKED_SOUNDCLOUD_PREFIX) -> "SC · выкл"
         trimmed.startsWith(UNAVAILABLE_LIKED_PREFIX) -> "Офлайн"
         else -> "ЯМ"
