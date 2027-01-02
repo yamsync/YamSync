@@ -56,6 +56,7 @@ internal class RemoteWaveReranker(
         aggTaste: AggregatedTasteModel,
         clusters: TasteClusterSnapshot,
         onlineSimilarityGraph: ArtistSimilarityGraph,
+        diversityMode: WaveDiversityMode = WaveDiversityMode.AUTO,
     ): Pair<List<FullTrackInfo>, List<WaveScoreTraceItem>> {
         val remoteDtoByTrackId = HashMap<String, RemoteTrackDto>(remoteDtos.size * 4).apply {
             for (dto in remoteDtos) {
@@ -121,6 +122,16 @@ internal class RemoteWaveReranker(
         val audioFeatures = getAudioFeaturesByTaste()
         val acousticTarget = OurWaveRanker.buildAcousticTarget(sessionMood, audioFeatures)
         val isPersonalExploring = mode == OurWaveMode.PERSONAL && sessionMood.phase == WaveMoodPhase.EXPLORING
+        val isLockedNonDiscover = sessionMood.phase == WaveMoodPhase.LOCKED && mode != OurWaveMode.DISCOVER
+        val (remoteRankWeight, localScoreWeight) = resolveBlendingWeights(
+            isLockedNonDiscover = isLockedNonDiscover,
+            diversityMode = diversityMode,
+        )
+        val wideRecentPenalties = if (isLockedNonDiscover && diversityMode == WaveDiversityMode.WIDE) {
+            buildWideRecentArtistPenalties(recentArtists)
+        } else {
+            emptyMap()
+        }
         val scored = filtered.mapIndexed { idx, track ->
             val rawArt = track.artists.firstOrNull()?.name.orEmpty()
             val normArt = normalizeTrackTastePart(rawArt)
@@ -148,6 +159,7 @@ internal class RemoteWaveReranker(
             }
             val zRank = (meanRank - idx) / stdRank
             val negArtistPen = if (rawArtW <= -0.5f) -1.5f else 0f
+            val wideRecentPen = wideRecentPenalties[normArt] ?: 0f
             val coreTasteBonus = if (isPersonalExploring &&
                 rawArtW >= EXPLORING_CORE_TASTE_WEIGHT &&
                 normArt !in sessionMood.cooledArtists
@@ -156,10 +168,11 @@ internal class RemoteWaveReranker(
             } else {
                 0f
             }
-            val clientScore = REMOTE_RANK_WEIGHT * zRank +
-                LOCAL_SCORE_WEIGHT * bd.logit.coerceIn(-4f, 4f) +
+            val clientScore = remoteRankWeight * zRank +
+                localScoreWeight * bd.logit.coerceIn(-4f, 4f) +
                 (acousticOffset ?: 0f) +
                 negArtistPen +
+                wideRecentPen +
                 coreTasteBonus
             val hardRejected = !isLiked && !isActiveAnchorArtist &&
                 (bd.features[MicroAiWeightSpec.IDX_DISLIKE_SIM] >= HARD_REJECT_SIGNAL_THRESHOLD ||
@@ -194,11 +207,13 @@ internal class RemoteWaveReranker(
             localScoreOf = { it.localScore },
             isHardRejected = { it.hardRejected },
             isProtected = { it.isLiked || it.isActiveAnchor },
+            isActiveAnchor = { it.isActiveAnchor },
             primaryArtistKey = { item ->
                 normalizeTrackTastePart(item.track.artists.firstOrNull()?.name.orEmpty())
             },
             familyIdOf = { it.familyId },
             avoidFirstArtistKeys = avoidFirstArtistKeys,
+            diversityMode = diversityMode,
         )
         val orderedTracks = spaced.map { it.track }
         val traceItems = spaced.map { item ->
@@ -229,10 +244,51 @@ internal class RemoteWaveReranker(
         internal const val LOCAL_SCORE_WEIGHT = 0.55f
         internal const val HARD_REJECT_SIGNAL_THRESHOLD = 0.85f
         internal const val LOCKED_TAIL_MIN_SCORE = -1.20f
+        internal const val FOCUSED_LOCKED_TAIL_MIN_SCORE = -1.10f
+        internal const val WIDE_LOCKED_TAIL_MIN_SCORE = -2.00f
         internal const val MIN_LOCKED_REMOTE_BATCH = 5
         internal const val EXPLORING_DIVERSE_FAMILY_TOP_SLOTS = 6
         internal const val EXPLORING_CORE_TASTE_WEIGHT = 2.0f
         internal const val EXPLORING_CORE_TASTE_BONUS = 0.55f
+
+        internal fun resolveBlendingWeights(
+            isLockedNonDiscover: Boolean,
+            diversityMode: WaveDiversityMode,
+        ): Pair<Float, Float> {
+            if (!isLockedNonDiscover) return REMOTE_RANK_WEIGHT to LOCAL_SCORE_WEIGHT
+            return when (diversityMode) {
+                WaveDiversityMode.FOCUSED -> 0.60f to 0.60f
+                WaveDiversityMode.AUTO -> 0.68f to 0.52f
+                WaveDiversityMode.WIDE -> 0.85f to 0.25f
+            }
+        }
+
+        internal fun buildWideRecentArtistPenalties(recentArtists: List<String>): Map<String, Float> {
+            if (recentArtists.isEmpty()) return emptyMap()
+            val out = HashMap<String, Float>(recentArtists.size * 2)
+            val total = recentArtists.size
+            for (i in 0 until total) {
+                val key = normalizeTrackTastePart(recentArtists[i])
+                if (key.isEmpty()) continue
+                val fromEnd = total - 1 - i
+                val pen = when (fromEnd) {
+                    0, 1 -> -0.85f
+                    2, 3 -> -0.50f
+                    else -> -0.25f
+                }
+                val prev = out[key]
+                if (prev == null || pen < prev) {
+                    out[key] = pen
+                }
+            }
+            return out
+        }
+
+        internal fun lockedTailMinScore(diversityMode: WaveDiversityMode): Float = when (diversityMode) {
+            WaveDiversityMode.FOCUSED -> FOCUSED_LOCKED_TAIL_MIN_SCORE
+            WaveDiversityMode.AUTO -> LOCKED_TAIL_MIN_SCORE
+            WaveDiversityMode.WIDE -> WIDE_LOCKED_TAIL_MIN_SCORE
+        }
 
         internal fun <T> selectRerankedRemoteItems(
             scored: List<T>,
@@ -246,33 +302,59 @@ internal class RemoteWaveReranker(
             primaryArtistKey: (T) -> String,
             familyIdOf: (T) -> Int = { 0 },
             avoidFirstArtistKeys: Set<String> = emptySet(),
+            isActiveAnchor: (T) -> Boolean = { false },
+            diversityMode: WaveDiversityMode = WaveDiversityMode.AUTO,
         ): List<T> {
             if (scored.isEmpty() || batchSize <= 0) return emptyList()
             val withoutRejected = scored.filterNot(isHardRejected).ifEmpty { scored }
             val sorted = withoutRejected.sortedByDescending(scoreOf)
             val trimmed = if (phase == WaveMoodPhase.LOCKED && mode != OurWaveMode.DISCOVER) {
                 val minKeep = minOf(MIN_LOCKED_REMOTE_BATCH, batchSize, sorted.size)
-                val maxPerArtist = lockedPerArtistCap(batchSize)
+                val maxPerArtist = lockedPerArtistCap(batchSize, diversityMode)
+                val tailMinScore = lockedTailMinScore(diversityMode)
                 val eligibleRaw = sorted.filter { item ->
-                    isProtected(item) || localScoreOf(item) >= LOCKED_TAIL_MIN_SCORE
+                    isProtected(item) || localScoreOf(item) >= tailMinScore
                 }
                 val cappedEligible = applyPerArtistCap(eligibleRaw, maxPerArtist, primaryArtistKey)
-                val effectiveEligible = if (cappedEligible.size in minKeep until batchSize) {
-                    val tightenedCap = lockedPerArtistCap(cappedEligible.size)
-                    if (tightenedCap < maxPerArtist) {
-                        applyPerArtistCap(eligibleRaw, tightenedCap, primaryArtistKey)
+                val artistAdjusted = if (cappedEligible.size in minKeep until batchSize) {
+                    val relaxedCap = relaxedPerArtistCap(batchSize, diversityMode)
+                    if (relaxedCap > maxPerArtist && eligibleRaw.size > cappedEligible.size) {
+                        val relaxed = applyPerArtistCap(eligibleRaw, relaxedCap, primaryArtistKey)
+                        if (relaxed.size >= batchSize || diversityMode == WaveDiversityMode.WIDE) {
+                            relaxed
+                        } else {
+                            cappedEligible
+                        }
                     } else {
-                        cappedEligible
+                        val tightenedCap = lockedPerArtistCap(cappedEligible.size, diversityMode)
+                        if (tightenedCap < maxPerArtist) {
+                            applyPerArtistCap(eligibleRaw, tightenedCap, primaryArtistKey)
+                        } else {
+                            cappedEligible
+                        }
                     }
                 } else {
                     cappedEligible
                 }
-                if (effectiveEligible.size >= minKeep) {
-                    effectiveEligible
+                val anchorAdjusted = applyActiveAnchorCap(
+                    items = artistAdjusted,
+                    batchSize = batchSize,
+                    diversityMode = diversityMode,
+                    isActiveAnchor = isActiveAnchor,
+                )
+                if (anchorAdjusted.size >= minKeep) {
+                    anchorAdjusted
                 } else {
-                    val fallbackCap = lockedPerArtistCap(minKeep)
+                    val fallbackCap = lockedPerArtistCap(minKeep, diversityMode)
                     val cappedFallback = applyPerArtistCap(sorted, fallbackCap, primaryArtistKey)
-                    if (cappedFallback.size >= minKeep) cappedFallback.take(minKeep) else sorted.take(minKeep)
+                    val usableFallback = if (cappedFallback.size >= minKeep) {
+                        cappedFallback
+                    } else if (fallbackCap < 2) {
+                        applyPerArtistCap(sorted, 2, primaryArtistKey)
+                    } else {
+                        cappedFallback
+                    }
+                    if (usableFallback.size >= minKeep) usableFallback.take(minKeep) else sorted.take(minKeep)
                 }
             } else {
                 sorted
@@ -293,8 +375,53 @@ internal class RemoteWaveReranker(
             )
         }
 
-        internal fun lockedPerArtistCap(batchSize: Int): Int =
-            maxOf(2, (batchSize * 3) / 7)
+        internal fun lockedPerArtistCap(
+            batchSize: Int,
+            diversityMode: WaveDiversityMode = WaveDiversityMode.AUTO,
+        ): Int = when (diversityMode) {
+            WaveDiversityMode.FOCUSED -> maxOf(2, (batchSize * 3) / 7)
+            WaveDiversityMode.AUTO -> maxOf(2, (batchSize * 2) / 7)
+            WaveDiversityMode.WIDE -> if (batchSize <= 10) 1 else maxOf(1, batchSize / 7)
+        }
+
+        private fun relaxedPerArtistCap(batchSize: Int, diversityMode: WaveDiversityMode): Int = when (diversityMode) {
+            WaveDiversityMode.FOCUSED -> lockedPerArtistCap(batchSize, WaveDiversityMode.FOCUSED)
+            WaveDiversityMode.AUTO -> maxOf(2, (batchSize * 3) / 7)
+            WaveDiversityMode.WIDE -> 2
+        }
+
+        private fun <T> applyActiveAnchorCap(
+            items: List<T>,
+            batchSize: Int,
+            diversityMode: WaveDiversityMode,
+            isActiveAnchor: (T) -> Boolean,
+        ): List<T> {
+            val anchorCap = when (diversityMode) {
+                WaveDiversityMode.FOCUSED -> return items
+                WaveDiversityMode.AUTO -> maxOf(2, (batchSize * 3) / 7)
+                WaveDiversityMode.WIDE -> maxOf(1, batchSize / 3)
+            }
+            val selected = ArrayList<T>(items.size)
+            val deferredAnchors = ArrayList<T>()
+            var anchorsTaken = 0
+            for (item in items) {
+                if (isActiveAnchor(item)) {
+                    if (anchorsTaken < anchorCap) {
+                        anchorsTaken++
+                        selected.add(item)
+                    } else {
+                        deferredAnchors.add(item)
+                    }
+                } else {
+                    selected.add(item)
+                }
+            }
+            val targetSize = minOf(batchSize, items.size)
+            if (selected.size < targetSize && deferredAnchors.isNotEmpty()) {
+                selected.addAll(deferredAnchors.take(targetSize - selected.size))
+            }
+            return selected
+        }
 
         private fun <T> applyPerArtistCap(
             items: List<T>,

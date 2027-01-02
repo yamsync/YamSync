@@ -171,4 +171,126 @@ class WaveDiversityPreferenceTest {
         )
         assertEquals(10, wideUnique, "expected max 1 track per artist in wide mode")
     }
+
+    @Test
+    fun remoteRerankerRespectsDiversityModeArtistAndAnchorCaps() {
+        data class FakeRemote(
+            val id: String,
+            val artist: String,
+            val score: Float,
+            val localScore: Float,
+            val isAnchor: Boolean = false,
+        )
+
+        val candidates = listOf(
+            FakeRemote("e1", "enigma", score = 2.4f, localScore = 2.6f, isAnchor = true),
+            FakeRemote("e2", "enigma", score = 2.2f, localScore = 2.3f, isAnchor = true),
+            FakeRemote("g1", "gregorian", score = 2.3f, localScore = 2.5f, isAnchor = true),
+            FakeRemote("g2", "gregorian", score = 2.0f, localScore = 2.1f, isAnchor = true),
+            FakeRemote("s1", "shinnobu", score = 1.9f, localScore = 1.8f, isAnchor = true),
+            FakeRemote("s2", "shinnobu", score = 1.7f, localScore = 1.6f, isAnchor = true),
+            FakeRemote("p1", "zero-project", score = 1.2f, localScore = -0.3f),
+            FakeRemote("p2", "yakuro", score = 1.1f, localScore = -0.6f),
+            FakeRemote("p3", "saint of sin", score = 1.0f, localScore = -0.8f),
+            FakeRemote("p4", "mars lasar", score = 0.9f, localScore = -1.0f),
+            FakeRemote("p5", "deep forest", score = 0.8f, localScore = -1.45f),
+            FakeRemote("p6", "amethystium", score = 0.7f, localScore = -1.65f),
+        )
+
+        fun select(mode: WaveDiversityMode) = RemoteWaveReranker.selectRerankedRemoteItems(
+            scored = candidates,
+            phase = WaveMoodPhase.LOCKED,
+            mode = OurWaveMode.PERSONAL,
+            batchSize = 7,
+            scoreOf = { it.score },
+            localScoreOf = { it.localScore },
+            isHardRejected = { false },
+            isProtected = { it.isAnchor },
+            primaryArtistKey = { it.artist },
+            avoidFirstArtistKeys = setOf("enigma", "gregorian"),
+            isActiveAnchor = { it.isAnchor },
+            diversityMode = mode,
+        )
+
+        val focused = select(WaveDiversityMode.FOCUSED)
+        val auto = select(WaveDiversityMode.AUTO)
+        val wide = select(WaveDiversityMode.WIDE)
+
+        assertEquals(7, focused.size)
+        assertEquals(7, auto.size)
+        assertEquals(7, wide.size)
+
+        val wideUniqueArtists = wide.map { it.artist }.toSet().size
+        val wideAnchorCount = wide.count { it.isAnchor }
+        val autoAnchorCount = auto.count { it.isAnchor }
+        val focusedAnchorCount = focused.count { it.isAnchor }
+
+        assertEquals(7, wideUniqueArtists, "Wide mode must keep 7/7 unique artists in batch: ${wide.map { it.artist }}")
+        assertTrue(wideAnchorCount <= 2, "Wide mode must cap active anchors at <=2/7, got $wideAnchorCount")
+        assertTrue(autoAnchorCount <= 3, "Auto mode must cap active anchors at <=3/7, got $autoAnchorCount")
+        assertTrue(
+            focusedAnchorCount > autoAnchorCount && autoAnchorCount >= wideAnchorCount,
+            "Expected Focused ($focusedAnchorCount) > Auto ($autoAnchorCount) >= Wide ($wideAnchorCount) anchors",
+        )
+        assertTrue(
+            wide.any { it.localScore < -1.20f },
+            "Wide mode should keep strong server peers between -2.0 and -1.2 local score",
+        )
+
+        val (wideRemoteW, wideLocalW) = RemoteWaveReranker.resolveBlendingWeights(true, WaveDiversityMode.WIDE)
+        val (focusedRemoteW, focusedLocalW) = RemoteWaveReranker.resolveBlendingWeights(true, WaveDiversityMode.FOCUSED)
+        assertTrue(wideRemoteW > focusedRemoteW && wideLocalW < focusedLocalW)
+
+        val recentPens = RemoteWaveReranker.buildWideRecentArtistPenalties(
+            listOf("Enya", "Gregorian", "Enigma", "Shinnobu"),
+        )
+        assertTrue((recentPens["shinnobu"] ?: 0f) < (recentPens["gregorian"] ?: 0f))
+        assertTrue((recentPens["enigma"] ?: 0f) <= -0.8f)
+    }
+
+    @Test
+    fun replenishIncludesPreservedImmediateNextInRecentHistoryAndGuardsSeamBackToBack() {
+        val past = listOf(testTrack("p1", "Shinnobu"))
+        val current = testTrack("c1", "Gregorian")
+        val preservedNext = testTrack("n1", "Enigma")
+        val stale = testTrack("s1", "Mars Lasar")
+        val queue = mutableListOf(past[0], current, preservedNext, stale)
+
+        val keepCount = OurWaveBatchController.computeEffectiveKeepCount(
+            queue = queue,
+            currentIndex = 1,
+            preserveImmediateNext = true,
+        )
+        assertEquals(3, keepCount)
+        val preservedAhead = OurWaveBatchController.extractPreservedAheadTracks(queue, currentIndex = 1, keepCount = keepCount)
+        assertEquals(listOf("n1"), preservedAhead.map { it.id })
+
+        val recentForRequest = OurWaveBatchController.buildReplenishRecentPastTracks(
+            pastTracks = past,
+            finishedTrack = past[0],
+            currentPlayingTrack = current,
+            preservedAheadTracks = preservedAhead,
+        )
+        assertEquals(listOf("p1", "c1", "n1"), recentForRequest.map { it.id })
+        assertEquals("Enigma", recentForRequest.last().artists.first().name)
+
+        // Even if a fresh batch still starts with the seam artist (Enigma), merge promotes a non-matching track.
+        val freshBatch = listOf(
+            testTrack("f1", "Enigma"),
+            testTrack("f2", "Zero-Project"),
+            testTrack("f3", "Yakuro"),
+            testTrack("f4", "Saint Of Sin"),
+        )
+        val merged = OurWaveBatchController.mergeReplenishedWaveTail(
+            queue = queue,
+            currentIndex = 1,
+            pastTrackIds = setOf("p1"),
+            freshBatch = freshBatch,
+            preserveImmediateNext = true,
+        )
+        assertTrue(merged)
+        val aheadArtists = queue.drop(2).map { it.artists.first().name }
+        assertEquals("Enigma", aheadArtists[0])
+        assertEquals("Zero-Project", aheadArtists[1], "Seam guard must prevent Enigma -> Enigma back-to-back: $aheadArtists")
+    }
 }

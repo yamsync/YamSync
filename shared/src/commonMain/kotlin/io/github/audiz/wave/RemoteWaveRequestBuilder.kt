@@ -107,7 +107,7 @@ internal class RemoteWaveRequestBuilder(
         val learnedDiversityPref = aggTaste.resolvedDiversityPreference(activeFamilyId)
         val requestTemperature = when (diversityMode) {
             WaveDiversityMode.FOCUSED -> if (sessionMood.phase == WaveMoodPhase.EXPLORING) 0.35f else 0.22f
-            WaveDiversityMode.WIDE -> if (sessionMood.phase == WaveMoodPhase.EXPLORING) 0.50f else 0.42f
+            WaveDiversityMode.WIDE -> if (sessionMood.phase == WaveMoodPhase.EXPLORING) 0.55f else 0.48f
             WaveDiversityMode.AUTO -> if (sessionMood.phase == WaveMoodPhase.EXPLORING) 0.45f else 0.30f
         }
         return RemoteNextRequest(

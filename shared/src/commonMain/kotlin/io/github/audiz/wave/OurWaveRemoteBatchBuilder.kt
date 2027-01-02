@@ -117,14 +117,16 @@ internal class OurWaveRemoteBatchBuilder(
             repulsionRing = getSessionRepulsionRing(),
             collectionSignals = collectionSignals,
         )
+        val diversityMode = getWaveDiversityMode()
         val recentArtists = recentPastTracks
             .takeLast(6)
             .mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
             .asReversed()
             .distinct()
             .asReversed()
+        val avoidFirstCount = if (diversityMode == WaveDiversityMode.WIDE) 4 else 2
         val avoidFirstArtistKeys = recentPastTracks
-            .takeLast(2)
+            .takeLast(avoidFirstCount)
             .mapNotNull { it.artists.firstOrNull()?.name?.let(::normalizeTrackTastePart)?.takeIf { k -> k.isNotEmpty() } }
             .toHashSet()
         val batchId = nextBatchId(now)
@@ -150,7 +152,7 @@ internal class OurWaveRemoteBatchBuilder(
             aiFilterMode = aiFilterMode,
             allowedAiIds = allowedAiIds,
             batchId = batchId,
-            diversityMode = getWaveDiversityMode(),
+            diversityMode = diversityMode,
         )
 
         var triggerAssetUpdate = false
@@ -199,6 +201,7 @@ internal class OurWaveRemoteBatchBuilder(
             aggTaste = aggTaste,
             clusters = clusters,
             onlineSimilarityGraph = onlineSimilarityGraph,
+            diversityMode = diversityMode,
         )
 
         val traceItemsByTrackId = HashMap<String, WaveScoreTraceItem>(traceItems.size * 2).apply {

@@ -265,15 +265,22 @@ internal class OurWaveBatchController(
                 try {
                     val replaceImmediateNextAtStart =
                         feedbackCoordinator.sessionMood.consecutiveMoodSkips >= LOCKED_REPLENISH_REPLACE_SKIP_THRESHOLD
-                    val preKeepCount = computeKeepCount(
+                    val protectedIdsAtStart = host.waveFutureTracks.mapTo(HashSet()) { it.id }
+                    val preKeepCount = computeEffectiveKeepCount(
+                        queue = host.waveTracks,
                         currentIndex = host.waveCurrentIndex,
-                        queueSize = host.waveTracks.size,
                         preserveImmediateNext = !replaceImmediateNextAtStart,
+                        protectedTrackIds = protectedIdsAtStart,
+                    )
+                    val preservedAheadTracks = extractPreservedAheadTracks(
+                        queue = host.waveTracks,
+                        currentIndex = host.waveCurrentIndex,
+                        keepCount = preKeepCount,
                     )
                     val excluded = buildSet {
                         host.waveTracks.take(preKeepCount).forEach { add(it.id) }
                         addAll(host.wavePastTracks.map { it.id })
-                        addAll(host.waveFutureTracks.map { it.id })
+                        addAll(protectedIdsAtStart)
                         finishedTrack?.let { add(it.id) }
                         add(currentPlayingTrack.id)
                     }
@@ -281,7 +288,12 @@ internal class OurWaveBatchController(
                         seeds = seeds,
                         anchorTrack = anchorTrack ?: currentPlayingTrack,
                         excludedIds = excluded,
-                        recentPastTracks = host.wavePastTracks.toList() + listOfNotNull(finishedTrack, currentPlayingTrack),
+                        recentPastTracks = buildReplenishRecentPastTracks(
+                            pastTracks = host.wavePastTracks,
+                            finishedTrack = finishedTrack,
+                            currentPlayingTrack = currentPlayingTrack,
+                            preservedAheadTracks = preservedAheadTracks,
+                        ),
                         sessionMood = feedbackCoordinator.sessionMood.snapshot(),
                         batchSize = OurWaveEngine.ADAPTIVE_BATCH_SIZE,
                         isBackgroundPrefetch = true,
@@ -651,6 +663,56 @@ internal class OurWaveBatchController(
             return (currentIndex + extra).coerceIn(0, queueSize)
         }
 
+        internal fun computeEffectiveKeepCount(
+            queue: List<FullTrackInfo>,
+            currentIndex: Int,
+            preserveImmediateNext: Boolean,
+            protectedTrackIds: Set<String> = emptySet(),
+        ): Int {
+            val baseKeepCount = computeKeepCount(currentIndex, queue.size, preserveImmediateNext)
+            val lastProtectedIndex = if (protectedTrackIds.isEmpty()) {
+                -1
+            } else {
+                ((currentIndex + 1) until queue.size).lastOrNull { queue[it].id in protectedTrackIds } ?: -1
+            }
+            return maxOf(baseKeepCount, lastProtectedIndex + 1).coerceIn(0, queue.size)
+        }
+
+        internal fun extractPreservedAheadTracks(
+            queue: List<FullTrackInfo>,
+            currentIndex: Int,
+            keepCount: Int,
+        ): List<FullTrackInfo> {
+            val start = (currentIndex + 1).coerceAtLeast(0)
+            val end = keepCount.coerceIn(0, queue.size)
+            if (start >= end) return emptyList()
+            return queue.subList(start, end).toList()
+        }
+
+        // Preserved ahead tracks sit immediately before the new batch seam, so placing them at the end
+        // keeps boundary artist guards aligned with the actual queue order.
+        internal fun buildReplenishRecentPastTracks(
+            pastTracks: List<FullTrackInfo>,
+            finishedTrack: FullTrackInfo?,
+            currentPlayingTrack: FullTrackInfo,
+            preservedAheadTracks: List<FullTrackInfo>,
+        ): List<FullTrackInfo> {
+            val tail = ArrayList<FullTrackInfo>(pastTracks.size + preservedAheadTracks.size + 2)
+            tail.addAll(pastTracks)
+            if (finishedTrack != null && tail.lastOrNull()?.id != finishedTrack.id) {
+                tail.add(finishedTrack)
+            }
+            if (tail.lastOrNull()?.id != currentPlayingTrack.id) {
+                tail.add(currentPlayingTrack)
+            }
+            for (ahead in preservedAheadTracks) {
+                if (tail.lastOrNull()?.id != ahead.id) {
+                    tail.add(ahead)
+                }
+            }
+            return tail
+        }
+
         // Keeps at most the immediate next track (for gapless preload/crossfade) and replaces
         // the older tail with the freshly scored batch so queue depth stays bounded to one window.
         internal fun mergeReplenishedWaveTail(
@@ -662,13 +724,12 @@ internal class OurWaveBatchController(
             protectedTrackIds: Set<String> = emptySet(),
         ): Boolean {
             if (freshBatch.isEmpty()) return false
-            val baseKeepCount = computeKeepCount(currentIndex, queue.size, preserveImmediateNext)
-            val lastProtectedIndex = if (protectedTrackIds.isEmpty()) {
-                -1
-            } else {
-                ((currentIndex + 1) until queue.size).lastOrNull { queue[it].id in protectedTrackIds } ?: -1
-            }
-            val keepCount = maxOf(baseKeepCount, lastProtectedIndex + 1).coerceIn(0, queue.size)
+            val keepCount = computeEffectiveKeepCount(
+                queue = queue,
+                currentIndex = currentIndex,
+                preserveImmediateNext = preserveImmediateNext,
+                protectedTrackIds = protectedTrackIds,
+            )
             val keptAhead = (keepCount - (currentIndex + 1)).coerceAtLeast(0)
             val keptAndPastIds = HashSet<String>(keepCount + pastTrackIds.size + 4).apply {
                 for (i in 0 until keepCount) add(queue[i].id)
@@ -678,8 +739,22 @@ internal class OurWaveBatchController(
             val freshTail = freshBatch.asSequence()
                 .filter { it.id !in keptAndPastIds }
                 .take(addBudget)
-                .toList()
+                .toMutableList()
             if (freshTail.isEmpty()) return false
+            if (keepCount > 0 && freshTail.size > 1) {
+                val seamArtist = normalizeTrackTastePart(queue[keepCount - 1].artists.firstOrNull()?.name.orEmpty())
+                val firstArtist = normalizeTrackTastePart(freshTail.first().artists.firstOrNull()?.name.orEmpty())
+                if (seamArtist.isNotEmpty() && seamArtist == firstArtist) {
+                    val altIdx = freshTail.indexOfFirst { track ->
+                        val art = normalizeTrackTastePart(track.artists.firstOrNull()?.name.orEmpty())
+                        art.isEmpty() || art != seamArtist
+                    }
+                    if (altIdx > 0) {
+                        val promoted = freshTail.removeAt(altIdx)
+                        freshTail.add(0, promoted)
+                    }
+                }
+            }
             while (queue.size > keepCount) {
                 queue.removeAt(queue.lastIndex)
             }
