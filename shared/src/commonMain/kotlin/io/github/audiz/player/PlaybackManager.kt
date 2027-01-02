@@ -13,6 +13,7 @@ import io.github.audiz.api.MusicRepository
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.dsp.AudioVisualizer
 import io.github.audiz.external.isExternalTrackId
+import io.github.audiz.external.isYouTubeMediaUrl
 import io.github.audiz.external.isYouTubeTrackId
 import io.github.audiz.external.resolveTrackCoverUri
 import io.github.audiz.getFileSize
@@ -724,6 +725,12 @@ class PlaybackManager(
         }
         val loudnessDb = meta.loudnessDb
         val metaDurationMs = meta.durationMs?.takeIf { it > 0L }
+        val metaCoverUrl = meta.resolvedCoverUrl?.trim()?.takeIf {
+            it.startsWith("http://") || it.startsWith("https://")
+        }
+        if (metaCoverUrl != null) {
+            CoverImageLoader.prefetch(metaCoverUrl)
+        }
         val streamInfo = ResolvedStreamInfo(
             isExternalOverride = meta.isExternalOverride,
             totalSizeBytes = meta.totalSizeBytes,
@@ -735,6 +742,20 @@ class PlaybackManager(
             val isCurrentTrack = PlaybackQueueManager.isSameTrackId(trackId, resolvedTrackId)
             if (isCurrentTrack) {
                 applyResolvedStreamInfo(streamInfo, metaDurationMs)
+                if (metaCoverUrl != null && (coverUri.isNullOrBlank() || isYouTubeMediaUrl(coverUri!!))) {
+                    coverUri = metaCoverUrl
+                    findTrackInfo(resolvedTrackId)?.copy(coverUri = metaCoverUrl)
+                        ?.let { onTrackMetadataChanged?.invoke(it) }
+                    systemMediaControls.updateMetadata(
+                        title = trackTitle,
+                        artist = artistName,
+                        album = "",
+                        durationMs = durationMs,
+                        trackId = trackId,
+                        coverUri = coverUri,
+                        isLiked = isTrackLiked?.invoke(trackId) == true,
+                    )
+                }
             }
             if (loudnessDb != null && loudnessDb.isFinite()) {
                 loudnessController.rememberLoudnessDb(resolvedTrackId, loudnessDb)

@@ -830,13 +830,21 @@ internal class RemoteWaveCoordinator(
             } else {
                 emptyList()
             }
+            val remoteCover = dto.coverUrl?.trim()?.takeIf {
+                it.startsWith("http://") || it.startsWith("https://")
+            }
+            val resolvedCover = if (primaryId.startsWith("yt:")) {
+                remoteCover ?: defaultYouTubeCoverUrl(primaryId)
+            } else {
+                defaultYouTubeCoverUrl(primaryId)
+            }
             return FullTrackInfo(
                 id = primaryId,
                 realId = backupId,
                 title = title,
                 artists = listOf(FullArtistInfo(id = dto.yandexArtistId ?: 0L, name = artistName)),
                 albums = albums,
-                coverUri = defaultYouTubeCoverUrl(primaryId),
+                coverUri = resolvedCover,
                 durationMs = dto.durationMs.coerceAtLeast(0L),
                 available = true,
             )

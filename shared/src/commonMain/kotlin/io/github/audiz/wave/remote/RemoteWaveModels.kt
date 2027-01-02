@@ -224,6 +224,7 @@ internal data class RemoteTrackDto(
     @SerialName("reason_code") val reasonCode: String = "session_vibe",
     @SerialName("v32_b64") val trackVecB64: String? = null,
     @SerialName("item_verify_token") val itemVerifyToken: ULong? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
 )
 
 @Serializable

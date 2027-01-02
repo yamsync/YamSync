@@ -1012,6 +1012,12 @@ class RemoteWaveClientTest {
             ex.sendResponseHeaders(206, slice.size.toLong())
             ex.responseBody.use { it.write(slice) }
         }
+        val coverPayload = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        server.createContext("/cdn/cover.jpg") { ex ->
+            ex.responseHeaders.add("Content-Type", "image/jpeg")
+            ex.sendResponseHeaders(200, coverPayload.size.toLong())
+            ex.responseBody.use { it.write(coverPayload) }
+        }
         server.start()
 
         try {
@@ -1050,6 +1056,28 @@ class RemoteWaveClientTest {
             assertEquals(audioPayload.size.toLong(), meta.totalSizeBytes)
             assertTrue(meta.aesKey.isEmpty())
             assertFalse(meta.isExternalOverride)
+            assertEquals("$baseUrl/cdn/cover.jpg", meta.resolvedCoverUrl)
+
+            // Studio cover from resolver is preferred over YouTube thumbnail even when YouTube is enabled
+            val fetchedCover = mediaClient.fetchImageBytes("https://i.ytimg.com/vi/kXYiU_JCYtU/hqdefault.jpg")
+            assertNotNull(fetchedCover)
+            assertEquals(coverPayload.toList(), fetchedCover.toList())
+
+            // RemoteTrackDto.coverUrl replaces default YouTube thumbnail on yt: tracks
+            val playable = RemoteWaveCoordinator.toPlayableTrack(
+                dto = RemoteTrackDto(
+                    artist = "Linkin Park",
+                    title = "Numb",
+                    ytVideoId = "kXYiU_JCYtU",
+                    coverUrl = "$baseUrl/cdn/cover.jpg",
+                ),
+                allowYandex = false,
+                allowYouTube = true,
+                preferYandex = false,
+                isDeadTrackId = { false },
+            )
+            assertNotNull(playable)
+            assertEquals("$baseUrl/cdn/cover.jpg", playable.coverUri)
 
             // Range fetch hits 403 on stale URL -> reports dead -> force-refreshes -> succeeds with 206 bytes
             val chunk = mediaClient.fetchEncryptedRange(meta.directUrl, 0L, 15L)

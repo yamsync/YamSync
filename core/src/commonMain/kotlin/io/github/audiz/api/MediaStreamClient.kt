@@ -354,20 +354,20 @@ class MediaStreamClient(
         val cleanUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) "https://$url" else url
         if (!isImageUrlAllowed(cleanUrl)) return null
         val isYtImage = isYouTubeMediaUrl(cleanUrl)
-        val fallbackCoverUrl = if (isYtImage) {
+        val resolvedCoverUrl = if (isYtImage) {
             extractYouTubeImageVideoId(cleanUrl)?.let { resolvedCoverByYtVideoId[it] }
         } else {
             null
         }
-        if (isYtImage && !youtubeMediaEnabled) {
-            return fallbackCoverUrl?.let { fetchDirectImageBytes(it) }
+        if (resolvedCoverUrl != null) {
+            fetchDirectImageBytes(resolvedCoverUrl)?.let { return it }
+            if (!youtubeMediaEnabled) return null
         }
+        if (isYtImage && !youtubeMediaEnabled) return null
         if (isYtImage && youTubeClient.isGatewayConfigured) {
-            val gwBytes = youTubeClient.fetchGatewayImage(cleanUrl)
-            if (gwBytes != null) return gwBytes
-            return fallbackCoverUrl?.let { fetchDirectImageBytes(it) }
+            return youTubeClient.fetchGatewayImage(cleanUrl)
         }
-        val primary = try {
+        return try {
             val external = isExternalMediaUrl(cleanUrl)
             val httpClient = if (external) getExternalClient() else client
             httpClient.get(cleanUrl) {
@@ -383,8 +383,6 @@ class MediaStreamClient(
             CoreLogger.e("MediaStreamClient", "Ошибка загрузки изображения $url: ${e.message}", e)
             null
         }
-        if (primary != null) return primary
-        return fallbackCoverUrl?.let { fetchDirectImageBytes(it) }
     }
 
     private suspend fun fetchDirectImageBytes(url: String): ByteArray? {
@@ -807,6 +805,7 @@ class MediaStreamClient(
             codec = codec.ifBlank { "mp3" },
             bitrate = bitrateKbps,
             totalSizeBytes = contentLength,
+            resolvedCoverUrl = coverUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") },
         )
 
     private fun extractYouTubeImageVideoId(url: String): String? {
