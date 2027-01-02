@@ -89,6 +89,9 @@ class PlaybackManager(
         private set
     // Авторитетная длительность из метаданных/потока; защищает от 2x-удвоения AVFoundation на фрагментированных DASH M4A.
     private var authoritativeDurationMs: Long = 0L
+    // Длительность предыдущего трека для отсечения устаревшего getDurationMs() на первых тиках перехода.
+    private var previousTrackDurationMs: Long = 0L
+    private var trackDurationGuardUntilMs: Long = 0L
     var positionMs by mutableStateOf(0L)
         private set
     var bitrate by mutableStateOf<Int?>(null)
@@ -260,6 +263,24 @@ class PlaybackManager(
     companion object {
         const val PREV_RESTART_THRESHOLD_MS = 5000L
         const val PREV_DOUBLE_CLICK_WINDOW_MS = 2000L
+        private const val STALE_DURATION_GUARD_MS = 2_500L
+        private const val STALE_DURATION_MIN_POSITION_MS = 1_500L
+        private const val STALE_DURATION_AUTH_TOLERANCE_MS = 3_000L
+
+        internal fun isStalePolledDuration(
+            audioDur: Long,
+            previousTrackDurationMs: Long,
+            authoritativeDurationMs: Long,
+            positionMs: Long,
+            inTransitionWindow: Boolean,
+        ): Boolean {
+            if (audioDur <= 0L || previousTrackDurationMs <= 0L || audioDur != previousTrackDurationMs) {
+                return false
+            }
+            val contradictsAuthoritative = authoritativeDurationMs > 0L &&
+                kotlin.math.abs(audioDur - authoritativeDurationMs) > STALE_DURATION_AUTH_TOLERANCE_MS
+            return inTransitionWindow || positionMs < STALE_DURATION_MIN_POSITION_MS || contradictsAuthoritative
+        }
     }
 
     init {
@@ -769,9 +790,20 @@ class PlaybackManager(
     }
 
     internal fun syncPolledDuration(audioDur: Long) {
+        if (audioDur <= 0L) return
+        if (isStalePolledDuration(
+                audioDur = audioDur,
+                previousTrackDurationMs = previousTrackDurationMs,
+                authoritativeDurationMs = authoritativeDurationMs,
+                positionMs = positionMs,
+                inTransitionWindow = currentTimeMillis() < trackDurationGuardUntilMs,
+            )
+        ) {
+            return
+        }
         val isAnomalousPlayerDuration = authoritativeDurationMs > 0L &&
             audioDur > (authoritativeDurationMs * 1.35).toLong()
-        if (audioDur > 0 && durationMs != audioDur && !isAnomalousPlayerDuration) {
+        if (durationMs != audioDur && !isAnomalousPlayerDuration) {
             durationMs = audioDur
             trackId?.let { id ->
                 findTrackInfo(id)?.copy(durationMs = audioDur)?.let { onTrackMetadataChanged?.invoke(it) }
@@ -786,6 +818,15 @@ class PlaybackManager(
                 isLiked = isTrackLiked?.invoke(trackId) == true,
             )
         }
+    }
+
+    private fun noteTrackDurationTransition(nextTrackId: String, knownDuration: Long) {
+        if (trackId != null && trackId != nextTrackId && durationMs > 0L) {
+            previousTrackDurationMs = durationMs
+            trackDurationGuardUntilMs = currentTimeMillis() + STALE_DURATION_GUARD_MS
+        }
+        durationMs = knownDuration
+        authoritativeDurationMs = knownDuration
     }
 
     internal fun updateBackfilledBitrate(value: Int?) {
@@ -888,6 +929,8 @@ class PlaybackManager(
         positionMs = 0L
         durationMs = 0L
         authoritativeDurationMs = 0L
+        previousTrackDurationMs = 0L
+        trackDurationGuardUntilMs = 0L
         trackTitle = ""
         artistName = ""
         bitrate = null
@@ -1103,13 +1146,12 @@ class PlaybackManager(
             }
         }
         // Обновляем отображаемый трек сразу, чтобы быстрые свайпы и клики планировались уже от него, не дожидаясь IO.
+        noteTrackDurationTransition(nextTrackId = targetTrackId, knownDuration = knownDuration)
         trackId = targetTrackId
         albumId = resolvedAlbumId
         trackTitle = cleanTitle
         artistName = cleanArtist
         positionMs = 0L
-        durationMs = knownDuration
-        authoritativeDurationMs = knownDuration
 
         playTrackJob?.cancel()
         errorHandlingJob?.cancel()
@@ -1159,7 +1201,7 @@ class PlaybackManager(
                     val resolvedDur = resolveKnownDurationMs(targetTrackId)
                     positionMs = 0L
                     durationMs = resolvedDur
-                    if (resolvedDur > 0L) authoritativeDurationMs = resolvedDur
+                    authoritativeDurationMs = resolvedDur
                     val errorSeqBeforePlay = playbackErrorSequence
                     loudnessController.startPlayerWithNormalization(targetTrackId, effectiveCrossfade) {
                         playerStarted = true
@@ -1170,7 +1212,14 @@ class PlaybackManager(
                     }
                     if (durationMs <= 0L) {
                         val playerDur = audioPlayer.getDurationMs()
-                        if (playerDur > 0L) {
+                        val stalePlayerDur = isStalePolledDuration(
+                            audioDur = playerDur,
+                            previousTrackDurationMs = previousTrackDurationMs,
+                            authoritativeDurationMs = authoritativeDurationMs,
+                            positionMs = positionMs,
+                            inTransitionWindow = true,
+                        )
+                        if (playerDur > 0L && !stalePlayerDur) {
                             durationMs = playerDur
                         } else {
                             try {
@@ -1890,18 +1939,17 @@ class PlaybackManager(
         deferPreloadUntilStarted: Boolean,
         onPlayerStarted: () -> Unit,
     ) {
-        trackId = streamTrackId
-        albumId = resolvedAlbumId
-        trackTitle = cleanTitle
-        artistName = cleanArtist
         val knownDuration = if (fallbackDurationTrackId != null) {
             resolveKnownDurationMs(streamTrackId, fallbackDurationTrackId)
         } else {
             resolveKnownDurationMs(streamTrackId)
         }
+        noteTrackDurationTransition(nextTrackId = streamTrackId, knownDuration = knownDuration)
+        trackId = streamTrackId
+        albumId = resolvedAlbumId
+        trackTitle = cleanTitle
+        artistName = cleanArtist
         positionMs = 0L
-        durationMs = knownDuration
-        authoritativeDurationMs = knownDuration
         bitrate = DownloadedAudioWriter.defaultBitrate(quality)
         isCurrentTrackHQ = (quality == "2")
         isCurrentStreamOverridden = false

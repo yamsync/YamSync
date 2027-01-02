@@ -106,4 +106,58 @@ class PlaybackListenTrackerTest {
         assertEquals(flushed.details, tracker.lastFlushedOutcomeFor("t2"))
         assertFalse(tracker.hasReachedSaveThreshold("t2"))
     }
+
+    @Test
+    fun correctsDurationDownwardWhenPlayerUpdatesAfterStaleInitialValue() {
+        var now = 10_000L
+        val tracker = PlaybackListenTracker(nowMs = { now })
+        tracker.startConfirmedPlay(
+            trackId = "t3",
+            filePath = null,
+            artist = "Artist",
+            title = "Track",
+            durationMs = 327_588L,
+        )
+
+        now += 1_000L
+        tracker.onProgressTick("t3", 245_000L, isPlaying = true, isPaused = false, isWaveEligible = true, isRecordThresholdEligible = true)
+
+        val snap = tracker.interactionSnapshot(
+            fallbackTrackId = "t3",
+            fallbackPositionMs = 1_000L,
+            fallbackDurationMs = 245_000L,
+            isPlaying = true,
+            isPaused = false,
+            isForeground = true,
+        )
+        assertEquals(245_000L, snap.durationMs)
+
+        assertTrue(
+            PlaybackManager.isStalePolledDuration(
+                audioDur = 327_588L,
+                previousTrackDurationMs = 327_588L,
+                authoritativeDurationMs = 245_000L,
+                positionMs = 5_000L,
+                inTransitionWindow = false,
+            ),
+        )
+        assertTrue(
+            PlaybackManager.isStalePolledDuration(
+                audioDur = 327_588L,
+                previousTrackDurationMs = 327_588L,
+                authoritativeDurationMs = 0L,
+                positionMs = 250L,
+                inTransitionWindow = true,
+            ),
+        )
+        assertFalse(
+            PlaybackManager.isStalePolledDuration(
+                audioDur = 180_000L,
+                previousTrackDurationMs = 180_000L,
+                authoritativeDurationMs = 0L,
+                positionMs = 3_000L,
+                inTransitionWindow = false,
+            ),
+        )
+    }
 }

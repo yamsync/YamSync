@@ -68,7 +68,7 @@ internal class PlaybackListenTracker(
 
     fun onPlaybackResumed(durationMs: Long) {
         lastListenTickMs = nowMs()
-        if (durationMs > activeDurationMs) {
+        if (durationMs > 0L && durationMs != activeDurationMs) {
             activeDurationMs = durationMs
         }
     }
@@ -122,7 +122,7 @@ internal class PlaybackListenTracker(
             confirmedListenedMs += (now - lastListenTickMs).coerceIn(0L, MAX_TICK_DELTA_MS)
         }
         lastListenTickMs = now
-        if (totalDurationMs > activeDurationMs) {
+        if (totalDurationMs > 0L && totalDurationMs != activeDurationMs) {
             activeDurationMs = totalDurationMs
         }
         val manualFocusMs = if (

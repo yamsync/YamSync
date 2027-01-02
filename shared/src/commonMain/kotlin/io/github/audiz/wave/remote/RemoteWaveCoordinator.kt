@@ -121,7 +121,7 @@ internal class RemoteWaveCoordinator(
 
     fun syncManagedYouTubeOnStartup() {
         val creds = client.snapshotCredentials()
-        if (!creds.isConnected || creds.authInvalidated) return
+        if (!creds.isConnected || creds.authInvalidated || creds.isAutoProvisioned) return
         val nowSec = nowMs() / 1_000L
         if (creds.isManagedYouTubeActive(nowSec)) {
             if (!creds.ytAutoEnabledApplied) {
