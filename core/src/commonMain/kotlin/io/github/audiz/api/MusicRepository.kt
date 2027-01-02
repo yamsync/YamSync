@@ -1,5 +1,6 @@
 package io.github.audiz.api
 
+import io.github.audiz.external.RemoteAudioStreamResolver
 import io.github.audiz.external.censor.TrackOverrideProvider
 import io.github.audiz.external.censor.applyTrackOverride
 import io.github.audiz.external.isYouTubeArtistId
@@ -50,6 +51,10 @@ class MusicRepository(
 
     fun setManagedYouTubeGatewayAuthProvider(provider: ManagedYouTubeGatewayAuthProvider?) {
         youTubeMusicClient.setManagedGatewayAuthProvider(provider)
+    }
+
+    fun setRemoteAudioStreamResolver(resolver: RemoteAudioStreamResolver?) {
+        mediaStreamClient.setRemoteAudioStreamResolver(resolver)
     }
 
     fun updateTrackOverrideProvider(provider: TrackOverrideProvider?) {

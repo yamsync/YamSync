@@ -946,4 +946,125 @@ class RemoteWaveClientTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `remote audio stream resolver handles prefer mode range streaming and dead url refresh`() = runBlocking {
+        val resolveHits = AtomicInteger(0)
+        val deadReports = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        val audioPayload = ByteArray(64) { (it + 1).toByte() }
+
+        server.createContext("/api/recsys/activate") { ex ->
+            val resp = """
+                {
+                  "access_token":"v1.fb_tok.sig",
+                  "refresh_token":"ref_fb_1",
+                  "api_base_url":"$baseUrl",
+                  "expires_at":1900000000,
+                  "devices_used":1,
+                  "devices_limit":3,
+                  "fallback_audio_mode":2
+                }
+            """.trimIndent().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.createContext("/api/recsys/resolve-stream/report-dead") { ex ->
+            deadReports.incrementAndGet()
+            ex.sendResponseHeaders(204, -1)
+            ex.responseBody.close()
+        }
+        server.createContext("/api/recsys/resolve-stream") { ex ->
+            val reqText = ex.requestBody.readBytes().decodeToString()
+            val n = resolveHits.incrementAndGet()
+            val targetUrl = if ("\"force_refresh\":true" in reqText || n >= 2) {
+                "$baseUrl/cdn/fresh.mp3"
+            } else {
+                "$baseUrl/cdn/stale.mp3"
+            }
+            val resp = """
+                {
+                  "status":"ok",
+                  "stream_url":"$targetUrl",
+                  "cover_url":"$baseUrl/cdn/cover.jpg",
+                  "codec":"mp3",
+                  "bitrate_kbps":320,
+                  "content_length":${audioPayload.size},
+                  "provider":"h",
+                  "cached":false
+                }
+            """.trimIndent().toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+        server.createContext("/cdn/stale.mp3") { ex ->
+            val err = "expired".toByteArray()
+            ex.sendResponseHeaders(403, err.size.toLong())
+            ex.responseBody.use { it.write(err) }
+        }
+        server.createContext("/cdn/fresh.mp3") { ex ->
+            ex.responseHeaders.add("Content-Type", "audio/mpeg")
+            ex.responseHeaders.add("Content-Range", "bytes 0-15/${audioPayload.size}")
+            val slice = audioPayload.copyOfRange(0, 16)
+            ex.sendResponseHeaders(206, slice.size.toLong())
+            ex.responseBody.use { it.write(slice) }
+        }
+        server.start()
+
+        try {
+            val store = LinkedHashMap<String, String>()
+            val client = RecSysWaveClient(
+                loadConfig = { store[it] },
+                saveConfig = { k, v -> store[k] = v },
+                nowMs = { 1_800_000_000_000L },
+                generateDeviceId = { "0123456789abcdef0123456789abcdef" },
+            )
+            val ticketPayload = RemoteBase64.encodeUrlNoPad("""{"e":"$baseUrl","c":"code_fb"}""".encodeToByteArray())
+            val activated = client.activateWithTicket("yamsync://recsys?t=$ticketPayload", "Desktop", "Linux")
+            assertIs<RemoteActivationResult.Success>(activated)
+            assertEquals(2, client.currentFallbackAudioMode())
+
+            val coordinator = RemoteWaveCoordinator(
+                scope = this,
+                client = client,
+                personalPackStore = PersonalPackStore(
+                    getMusicStoragePath = { "/virtual" },
+                    readBytes = { null },
+                    writeBytes = { _, _ -> true },
+                ),
+            )
+            val mediaClient = io.github.audiz.api.MediaStreamClient(
+                context = io.github.audiz.api.ApiSessionContext(),
+            )
+            mediaClient.updateExternalSources(youtubeEnabled = true, soundCloudEnabled = false)
+            mediaClient.setRemoteAudioStreamResolver(coordinator.createRemoteAudioStreamResolver())
+
+            // In PREFER mode, yt: track resolves through server directly without hitting YouTube
+            val meta = mediaClient.getTrackStreamMeta("yt:kXYiU_JCYtU")
+            assertEquals("$baseUrl/cdn/stale.mp3", meta.directUrl)
+            assertEquals("mp3", meta.codec)
+            assertEquals(320, meta.bitrate)
+            assertEquals(audioPayload.size.toLong(), meta.totalSizeBytes)
+            assertTrue(meta.aesKey.isEmpty())
+            assertFalse(meta.isExternalOverride)
+
+            // Range fetch hits 403 on stale URL -> reports dead -> force-refreshes -> succeeds with 206 bytes
+            val chunk = mediaClient.fetchEncryptedRange(meta.directUrl, 0L, 15L)
+            assertEquals(16, chunk.size)
+            assertEquals(1.toByte(), chunk[0])
+            assertEquals(16.toByte(), chunk[15])
+            assertEquals(1, deadReports.get())
+            assertEquals(2, resolveHits.get())
+
+            // Resolved fallback cover allows YouTube thumbnail key even when YouTube is disabled
+            mediaClient.updateExternalSources(youtubeEnabled = false, soundCloudEnabled = false)
+            assertTrue(mediaClient.isImageUrlAllowed("https://i.ytimg.com/vi/kXYiU_JCYtU/hqdefault.jpg"))
+            assertFalse(mediaClient.isImageUrlAllowed("https://i.ytimg.com/vi/otherVideo11/hqdefault.jpg"))
+        } finally {
+            server.stop(0)
+        }
+    }
 }

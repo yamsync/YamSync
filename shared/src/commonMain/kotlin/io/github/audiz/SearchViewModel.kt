@@ -1007,7 +1007,9 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         },
     ).also {
         it.trackLoudnessStore = trackLoudnessStore
-        it.checkYouTubeAvailable = { youTubeAvailabilityMonitor.checkAvailability() }
+        it.checkYouTubeAvailable = {
+            youTubeAvailabilityMonitor.checkAvailability() || waveRuntime.remoteWaveCoordinator.isFallbackAudioEnabled
+        }
         it.onYouTubeAvailable = { youTubeAvailabilityMonitor.markAvailable() }
         it.isYouTubeEnabled = { settingsManager.isYouTubeEnabled }
         it.isSoundCloudEnabled = { settingsManager.isSoundCloudEnabled }

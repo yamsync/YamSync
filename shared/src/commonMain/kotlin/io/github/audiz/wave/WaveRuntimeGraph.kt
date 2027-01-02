@@ -426,6 +426,7 @@ internal class WaveRuntimeGraph(
         tasteModelStore.preload()
         deadTrackIdsStore.preload()
         repository.setManagedYouTubeGatewayAuthProvider(remoteWaveCoordinator.createManagedYouTubeAuthProvider())
+        repository.setRemoteAudioStreamResolver(remoteWaveCoordinator.createRemoteAudioStreamResolver())
         remoteWaveCoordinator.preloadPersonalPack()
         remoteWaveCoordinator.syncManagedYouTubeOnStartup()
         val optIn = isWaveTelemetryOptIn()

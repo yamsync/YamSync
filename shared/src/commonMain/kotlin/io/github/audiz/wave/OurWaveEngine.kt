@@ -375,7 +375,7 @@ class OurWaveEngine internal constructor(
         val remoteConfigured = remoteCoordinator != null &&
             remoteCoordinator.isConnectedAndEnabled &&
             remoteEligibleMode &&
-            (allowYm || youtubeAvailable)
+            (allowYm || youtubeAvailable || remoteCoordinator.isFallbackAudioEnabled)
         val remoteAbTestEnabled = remoteCoordinator?.isAbTestEnabled ?: false
         val batchAbTestFlag: Boolean? = if (remoteConfigured) remoteAbTestEnabled else null
         val remoteAvailable = remoteConfigured && remoteCoordinator.isAvailableForRequests

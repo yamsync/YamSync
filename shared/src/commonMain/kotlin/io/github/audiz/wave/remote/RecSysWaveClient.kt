@@ -119,6 +119,19 @@ internal class RecSysWaveClient(
         credentials.abTestEnabled
     }
 
+    fun currentFallbackAudioMode(): Int = synchronized(credLock) {
+        val c = credentials
+        if (!c.isConnected || !c.enabled || c.authInvalidated) return@synchronized 0
+        c.fallbackAudioMode.coerceIn(0, 2)
+    }
+
+    fun syncFallbackAudioMode(serverMode: Int): Boolean = synchronized(credLock) {
+        val clamped = serverMode.coerceIn(0, 2)
+        if (credentials.fallbackAudioMode == clamped) return@synchronized false
+        persistCredentialsLocked(credentials.copy(fallbackAudioMode = clamped))
+        true
+    }
+
     fun resetCircuitBreaker() = synchronized(credLock) {
         consecutiveFailures = 0
         circuitOpenUntilMs = 0L
@@ -306,6 +319,7 @@ internal class RecSysWaveClient(
                         authInvalidated = false,
                         ytExpiresAtSec = parsed.ytExpiresAt,
                         ytAutoEnabledApplied = false,
+                        fallbackAudioMode = parsed.fallbackAudioMode.coerceIn(0, 2),
                         isAutoProvisioned = false,
                         autoConnectOptOut = false,
                     )
@@ -495,6 +509,7 @@ internal class RecSysWaveClient(
                             authInvalidated = false,
                             ytExpiresAtSec = parsed.ytExpiresAt,
                             ytAutoEnabledApplied = false,
+                            fallbackAudioMode = parsed.fallbackAudioMode.coerceIn(0, 2),
                             isAutoProvisioned = true,
                             autoConnectOptOut = false,
                         )
@@ -788,6 +803,85 @@ internal class RecSysWaveClient(
         }
     }
 
+    suspend fun resolveAudioStream(request: RemoteResolveStreamRequest): RemoteResolveStreamResponse? {
+        if (currentFallbackAudioMode() == 0) return null
+        val body = json.encodeToString(RemoteResolveStreamRequest.serializer(), request)
+
+        var attempt = 0
+        while (attempt < 2) {
+            val token = ensureValidAccessToken(forceRefresh = attempt > 0) ?: return null
+            val creds = snapshotCredentials()
+            val response = try {
+                client.post("${creds.apiBaseUrl}/api/recsys/resolve-stream") {
+                    timeout {
+                        requestTimeoutMillis = RESOLVE_STREAM_TIMEOUT_MS
+                        connectTimeoutMillis = CONNECT_TIMEOUT_MS
+                        socketTimeoutMillis = RESOLVE_STREAM_TIMEOUT_MS
+                    }
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                    header(HEADER_DEVICE_ID, creds.deviceId)
+                    contentType(ContentType.Application.Json)
+                    setBody(body)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.w(TAG, "Ошибка запроса удалённого аудиопотока: ${e.message}")
+                return null
+            }
+
+            if (response.status == HttpStatusCode.Unauthorized && attempt == 0) {
+                attempt++
+                continue
+            }
+
+            return when (response.status) {
+                HttpStatusCode.OK -> {
+                    maybeApplyRedirectHeader(response, creds.apiBaseUrl)
+                    try {
+                        json.decodeFromString(RemoteResolveStreamResponse.serializer(), response.bodyAsText())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                HttpStatusCode.Forbidden -> {
+                    val err = parseErrorBody(response)
+                    if (err?.error == "fallback_audio_disabled") {
+                        syncFallbackAudioMode(0)
+                    }
+                    null
+                }
+                else -> null
+            }
+        }
+        return null
+    }
+
+    suspend fun reportDeadAudioStream(request: RemoteReportDeadStreamRequest) {
+        if (currentFallbackAudioMode() == 0) return
+        val token = ensureValidAccessToken(forceRefresh = false) ?: return
+        val creds = snapshotCredentials()
+        val body = json.encodeToString(RemoteReportDeadStreamRequest.serializer(), request)
+        try {
+            client.post("${creds.apiBaseUrl}/api/recsys/resolve-stream/report-dead") {
+                timeout {
+                    requestTimeoutMillis = FEEDBACK_TIMEOUT_MS
+                    connectTimeoutMillis = CONNECT_TIMEOUT_MS
+                    socketTimeoutMillis = FEEDBACK_TIMEOUT_MS
+                }
+                header(HttpHeaders.Authorization, "Bearer $token")
+                header(HEADER_DEVICE_ID, creds.deviceId)
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+        }
+    }
+
     internal suspend fun ensureValidAccessToken(forceRefresh: Boolean): String? {
         val nowSec = nowMs() / 1_000L
         val current = snapshotCredentials()
@@ -853,6 +947,7 @@ internal class RecSysWaveClient(
                                 authInvalidated = false,
                                 ytExpiresAtSec = resolvedYt,
                                 ytAutoEnabledApplied = if (nextActive) credentials.ytAutoEnabledApplied else false,
+                                fallbackAudioMode = parsed.fallbackAudioMode.coerceIn(0, 2),
                             )
                         )
                     }
@@ -992,6 +1087,7 @@ internal class RecSysWaveClient(
         private const val PACK_TIMEOUT_MS: Long = 15_000L
         private const val ASSET_TIMEOUT_MS: Long = 30_000L
         private const val FEEDBACK_TIMEOUT_MS: Long = 4_000L
+        private const val RESOLVE_STREAM_TIMEOUT_MS: Long = 12_000L
 
         private const val REFRESH_MARGIN_SEC: Long = 5 * 60L
         private const val AUTO_REGISTER_RETRY_COOLDOWN_MS: Long = 5 * 60_000L

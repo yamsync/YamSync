@@ -2,6 +2,9 @@ package io.github.audiz.api
 
 import io.github.audiz.core.CoreLogger
 import io.github.audiz.core.parseTrackDownloadInfo
+import io.github.audiz.external.RemoteAudioResolveMode
+import io.github.audiz.external.RemoteAudioStreamResolver
+import io.github.audiz.external.RemoteResolvedAudioStream
 import io.github.audiz.external.censor.TrackOverrideProvider
 import io.github.audiz.external.censor.detectAudioContainerFromHeader
 import io.github.audiz.external.extractSoundCloudTrackId
@@ -24,8 +27,10 @@ import io.ktor.client.statement.*
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.isSuccess
-import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.*
 
 class MediaStreamClient(
     private val context: ApiSessionContext,
@@ -44,6 +49,16 @@ class MediaStreamClient(
     @kotlin.concurrent.Volatile
     private var trackOverrideProvider: TrackOverrideProvider? = null
 
+    @kotlin.concurrent.Volatile
+    private var remoteAudioStreamResolver: RemoteAudioStreamResolver? = null
+
+    private val remoteStreamMutex = Mutex()
+    private val remoteUrlToTrackId = LinkedHashMap<String, String>()
+    private val remoteRefreshedUrls = LinkedHashMap<String, String>()
+
+    @kotlin.concurrent.Volatile
+    private var resolvedCoverByYtVideoId: Map<String, String> = emptyMap()
+
     fun updateExternalSources(youtubeEnabled: Boolean, soundCloudEnabled: Boolean) {
         youtubeMediaEnabled = youtubeEnabled
         soundCloudMediaEnabled = soundCloudEnabled
@@ -51,6 +66,10 @@ class MediaStreamClient(
 
     fun updateTrackOverrideProvider(provider: TrackOverrideProvider?) {
         trackOverrideProvider = provider
+    }
+
+    fun setRemoteAudioStreamResolver(resolver: RemoteAudioStreamResolver?) {
+        remoteAudioStreamResolver = resolver
     }
 
     fun hasTrackOverride(trackId: String): Boolean =
@@ -66,7 +85,10 @@ class MediaStreamClient(
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return false
         if (isLocalTrackId(trimmed)) return true
-        if (isYouTubeMediaUrl(trimmed) && !youtubeMediaEnabled) return false
+        if (isYouTubeMediaUrl(trimmed) && !youtubeMediaEnabled) {
+            val videoId = extractYouTubeImageVideoId(trimmed)
+            return videoId != null && resolvedCoverByYtVideoId.containsKey(videoId)
+        }
         if (isSoundCloudMediaUrl(trimmed) && !soundCloudMediaEnabled) return false
         return true
     }
@@ -82,7 +104,7 @@ class MediaStreamClient(
         bypassOverride: Boolean = false,
     ): DownloadedTrackAudio {
         extractYouTubeVideoId(trackId)?.let { videoId ->
-            return youTubeClient.downloadTrackAudio(videoId)
+            return downloadYouTubeOrRemoteAudio(trackId, videoId)
         }
         extractSoundCloudTrackId(trackId)?.let { scId ->
             return soundCloudClient.downloadTrackAudio(scId)
@@ -172,7 +194,7 @@ class MediaStreamClient(
         customTimestamp: String? = null
     ): TrackStreamMeta {
         extractYouTubeVideoId(trackId)?.let { videoId ->
-            return youTubeClient.getTrackStreamMeta(videoId)
+            return resolveYouTubeOrRemoteStreamMeta(trackId, videoId)
         }
         extractSoundCloudTrackId(trackId)?.let { scId ->
             return soundCloudClient.getTrackStreamMeta(scId)
@@ -254,6 +276,10 @@ class MediaStreamClient(
         if (youTubeClient.isGatewayStreamUrl(directUrl)) {
             return youTubeClient.fetchGatewayRange(directUrl, startByte, endByte)
         }
+        val remoteTrackId = remoteStreamMutex.withLock { remoteUrlToTrackId[directUrl] }
+        if (remoteTrackId != null) {
+            return fetchRemoteResolvedRange(remoteTrackId, directUrl, startByte, endByte)
+        }
         val isOverride = isOverrideAudioUrl(directUrl)
         val external = isExternalMediaUrl(directUrl) || isOverride
         val isGoogleVideo = "googlevideo.com" in directUrl.lowercase()
@@ -327,10 +353,21 @@ class MediaStreamClient(
     suspend fun fetchImageBytes(url: String): ByteArray? {
         val cleanUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) "https://$url" else url
         if (!isImageUrlAllowed(cleanUrl)) return null
-        if (isYouTubeMediaUrl(cleanUrl) && youTubeClient.isGatewayConfigured) {
-            return youTubeClient.fetchGatewayImage(cleanUrl)
+        val isYtImage = isYouTubeMediaUrl(cleanUrl)
+        val fallbackCoverUrl = if (isYtImage) {
+            extractYouTubeImageVideoId(cleanUrl)?.let { resolvedCoverByYtVideoId[it] }
+        } else {
+            null
         }
-        return try {
+        if (isYtImage && !youtubeMediaEnabled) {
+            return fallbackCoverUrl?.let { fetchDirectImageBytes(it) }
+        }
+        if (isYtImage && youTubeClient.isGatewayConfigured) {
+            val gwBytes = youTubeClient.fetchGatewayImage(cleanUrl)
+            if (gwBytes != null) return gwBytes
+            return fallbackCoverUrl?.let { fetchDirectImageBytes(it) }
+        }
+        val primary = try {
             val external = isExternalMediaUrl(cleanUrl)
             val httpClient = if (external) getExternalClient() else client
             httpClient.get(cleanUrl) {
@@ -344,6 +381,26 @@ class MediaStreamClient(
             throw e
         } catch (e: Exception) {
             CoreLogger.e("MediaStreamClient", "Ошибка загрузки изображения $url: ${e.message}", e)
+            null
+        }
+        if (primary != null) return primary
+        return fallbackCoverUrl?.let { fetchDirectImageBytes(it) }
+    }
+
+    private suspend fun fetchDirectImageBytes(url: String): ByteArray? {
+        return try {
+            val resp = client.get(url) {
+                header(HttpHeaders.UserAgent, SoundCloudClient.WEB_USER_AGENT)
+                timeout {
+                    requestTimeoutMillis = 8_000
+                    connectTimeoutMillis = 5_000
+                    socketTimeoutMillis = 8_000
+                }
+            }
+            if (resp.status.isSuccess()) resp.bodyAsBytes().takeIf { it.isNotEmpty() } else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
             null
         }
     }
@@ -496,5 +553,273 @@ class MediaStreamClient(
             CoreLogger.w("FckCensor", "Ошибка скачивания внешней замены для $trackId (${e.message}), возврат к штатному потоку")
             null
         }
+    }
+
+    private suspend fun resolveYouTubeOrRemoteStreamMeta(trackId: String, videoId: String): TrackStreamMeta {
+        val mode = remoteAudioStreamResolver?.mode() ?: RemoteAudioResolveMode.OFF
+        if (mode == RemoteAudioResolveMode.PREFER) {
+            tryResolveRemoteAudio(trackId, videoId)?.let { return it.toTrackStreamMeta() }
+            if (!youtubeMediaEnabled) {
+                throw IllegalStateException("Аудиопоток временно недоступен")
+            }
+            return youTubeClient.getTrackStreamMeta(videoId)
+        }
+        if (mode == RemoteAudioResolveMode.FALLBACK_ONLY && !youtubeMediaEnabled) {
+            tryResolveRemoteAudio(trackId, videoId)?.let { return it.toTrackStreamMeta() }
+            throw IllegalStateException("Аудиопоток временно недоступен")
+        }
+        return try {
+            youTubeClient.getTrackStreamMeta(videoId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (ytError: Throwable) {
+            if (mode == RemoteAudioResolveMode.FALLBACK_ONLY) {
+                tryResolveRemoteAudio(trackId, videoId)?.let { return it.toTrackStreamMeta() }
+            }
+            throw ytError
+        }
+    }
+
+    private suspend fun downloadYouTubeOrRemoteAudio(trackId: String, videoId: String): DownloadedTrackAudio {
+        val mode = remoteAudioStreamResolver?.mode() ?: RemoteAudioResolveMode.OFF
+        if (mode == RemoteAudioResolveMode.PREFER) {
+            tryResolveRemoteAudio(trackId, videoId)?.let { resolved ->
+                downloadDirectRemoteAudio(trackId, resolved)?.let { return it }
+            }
+            if (!youtubeMediaEnabled) {
+                throw IllegalStateException("Аудиопоток временно недоступен")
+            }
+            return youTubeClient.downloadTrackAudio(videoId)
+        }
+        if (mode == RemoteAudioResolveMode.FALLBACK_ONLY && !youtubeMediaEnabled) {
+            tryResolveRemoteAudio(trackId, videoId)?.let { resolved ->
+                downloadDirectRemoteAudio(trackId, resolved)?.let { return it }
+            }
+            throw IllegalStateException("Аудиопоток временно недоступен")
+        }
+        return try {
+            youTubeClient.downloadTrackAudio(videoId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (ytError: Throwable) {
+            if (mode == RemoteAudioResolveMode.FALLBACK_ONLY) {
+                tryResolveRemoteAudio(trackId, videoId)?.let { resolved ->
+                    downloadDirectRemoteAudio(trackId, resolved)?.let { return it }
+                }
+            }
+            throw ytError
+        }
+    }
+
+    private suspend fun tryResolveRemoteAudio(
+        trackId: String,
+        videoId: String,
+        forceRefresh: Boolean = false,
+    ): RemoteResolvedAudioStream? {
+        val resolver = remoteAudioStreamResolver ?: return null
+        val resolved = try {
+            resolver.resolveForTrack(trackId, forceRefresh = forceRefresh)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            CoreLogger.w("MediaStreamClient", "Ошибка удалённого подбора потока для $trackId: ${e.message}")
+            return null
+        } ?: return null
+
+        if (resolved.streamUrl.isBlank() || resolved.contentLength <= 0L) return null
+        rememberRemoteStream(trackId, videoId, resolved)
+        CoreLogger.i(
+            "MediaStreamClient",
+            "Удалённый аудиопоток получен: trackId=$trackId, codec=${resolved.codec}, bitrate=${resolved.bitrateKbps}, size=${resolved.contentLength}",
+        )
+        return resolved
+    }
+
+    private suspend fun rememberRemoteStream(
+        trackId: String,
+        videoId: String?,
+        resolved: RemoteResolvedAudioStream,
+    ) {
+        remoteStreamMutex.withLock {
+            remoteUrlToTrackId.remove(resolved.streamUrl)
+            remoteUrlToTrackId[resolved.streamUrl] = trackId
+            while (remoteUrlToTrackId.size > MAX_REMOTE_STREAM_ENTRIES) {
+                val oldest = remoteUrlToTrackId.entries.firstOrNull()?.key ?: break
+                remoteUrlToTrackId.remove(oldest)
+            }
+            val cover = resolved.coverUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            if (!videoId.isNullOrBlank() && cover != null) {
+                val next = LinkedHashMap(resolvedCoverByYtVideoId)
+                next.remove(videoId)
+                next[videoId] = cover
+                while (next.size > MAX_REMOTE_STREAM_ENTRIES) {
+                    val oldest = next.entries.firstOrNull()?.key ?: break
+                    next.remove(oldest)
+                }
+                resolvedCoverByYtVideoId = next
+            }
+        }
+    }
+
+    private suspend fun fetchRemoteResolvedRange(
+        trackId: String,
+        initialUrl: String,
+        startByte: Long,
+        endByte: Long,
+    ): ByteArray {
+        var currentUrl = remoteStreamMutex.withLock { remoteRefreshedUrls[initialUrl] ?: initialUrl }
+        var refreshedOnce = false
+        val maxAttempts = 3
+
+        for (attempt in 1..maxAttempts) {
+            try {
+                val response = client.get(currentUrl) {
+                    header("Range", "bytes=$startByte-$endByte")
+                    header(HttpHeaders.UserAgent, SoundCloudClient.WEB_USER_AGENT)
+                    timeout {
+                        requestTimeoutMillis = 15_000
+                        connectTimeoutMillis = 8_000
+                        socketTimeoutMillis = 15_000
+                    }
+                }
+                if (response.status.isSuccess()) {
+                    val bytes = response.bodyAsBytes()
+                    if (response.status == HttpStatusCode.OK && startByte > 0L) {
+                        val from = startByte.toInt().coerceAtMost(bytes.size)
+                        val to = (endByte + 1L).toInt().coerceIn(from, bytes.size)
+                        return if (from < to) bytes.copyOfRange(from, to) else ByteArray(0)
+                    }
+                    if (bytes.isNotEmpty() || attempt == maxAttempts) {
+                        return bytes
+                    }
+                } else {
+                    val code = response.status.value
+                    CoreLogger.w(
+                        "MediaStreamClient",
+                        "Remote range request failed (attempt $attempt/$maxAttempts) HTTP $code for bytes=$startByte-$endByte",
+                    )
+                    if (!refreshedOnce && (code == 403 || code == 404 || code == 410) && attempt < maxAttempts) {
+                        refreshedOnce = true
+                        val refreshed = refreshDeadRemoteUrl(trackId, initialUrl, currentUrl)
+                        if (refreshed != null) {
+                            currentUrl = refreshed
+                            continue
+                        }
+                    }
+                    if (code in 400..499 && code != 408 && code != 429) {
+                        return ByteArray(0)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CoreLogger.w(
+                    "MediaStreamClient",
+                    "Remote range error (attempt $attempt/$maxAttempts) for bytes=$startByte-$endByte: ${e.message}",
+                )
+                if (attempt == maxAttempts) return ByteArray(0)
+            }
+            if (attempt < maxAttempts) {
+                kotlinx.coroutines.delay(200L * attempt)
+            }
+        }
+        return ByteArray(0)
+    }
+
+    private suspend fun refreshDeadRemoteUrl(
+        trackId: String,
+        initialUrl: String,
+        failedUrl: String,
+    ): String? {
+        val resolver = remoteAudioStreamResolver ?: return null
+        try {
+            resolver.reportDeadStream(trackId, failedUrl)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+        }
+        val refreshed = try {
+            resolver.resolveForTrack(trackId, forceRefresh = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        val newUrl = refreshed.streamUrl.trim()
+        if (newUrl.isEmpty() || newUrl == failedUrl) return null
+        rememberRemoteStream(trackId, extractYouTubeVideoId(trackId), refreshed)
+        remoteStreamMutex.withLock {
+            remoteRefreshedUrls.remove(initialUrl)
+            remoteRefreshedUrls[initialUrl] = newUrl
+            while (remoteRefreshedUrls.size > MAX_REMOTE_STREAM_ENTRIES) {
+                val oldest = remoteRefreshedUrls.entries.firstOrNull()?.key ?: break
+                remoteRefreshedUrls.remove(oldest)
+            }
+        }
+        return newUrl
+    }
+
+    private suspend fun downloadDirectRemoteAudio(
+        trackId: String,
+        initial: RemoteResolvedAudioStream,
+    ): DownloadedTrackAudio? {
+        var current = initial
+        for (attempt in 1..2) {
+            try {
+                val response = client.get(current.streamUrl) {
+                    header(HttpHeaders.UserAgent, SoundCloudClient.WEB_USER_AGENT)
+                    timeout {
+                        requestTimeoutMillis = 60_000
+                        connectTimeoutMillis = 10_000
+                        socketTimeoutMillis = 30_000
+                    }
+                }
+                if (response.status.isSuccess()) {
+                    val bytes = response.bodyAsBytes()
+                    if (bytes.isNotEmpty()) {
+                        return DownloadedTrackAudio(
+                            result = bytes,
+                            type = current.codec,
+                            bitrate = current.bitrateKbps,
+                        )
+                    }
+                } else if (attempt == 1 && response.status.value in setOf(403, 404, 410)) {
+                    val refreshedUrl = refreshDeadRemoteUrl(trackId, initial.streamUrl, current.streamUrl)
+                    if (refreshedUrl != null) {
+                        current = current.copy(streamUrl = refreshedUrl)
+                        continue
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CoreLogger.w("MediaStreamClient", "Ошибка загрузки удалённого потока для $trackId: ${e.message}")
+            }
+            break
+        }
+        return null
+    }
+
+    private fun RemoteResolvedAudioStream.toTrackStreamMeta(): TrackStreamMeta =
+        TrackStreamMeta(
+            directUrl = streamUrl,
+            aesKey = ByteArray(0),
+            codec = codec.ifBlank { "mp3" },
+            bitrate = bitrateKbps,
+            totalSizeBytes = contentLength,
+        )
+
+    private fun extractYouTubeImageVideoId(url: String): String? {
+        val marker = "/vi/"
+        val idx = url.indexOf(marker)
+        if (idx < 0) return null
+        val start = idx + marker.length
+        val end = url.indexOf('/', start).let { if (it < 0) url.length else it }
+        val vid = url.substring(start, end).trim()
+        return vid.takeIf { it.length in 6..20 }
+    }
+
+    private companion object {
+        const val MAX_REMOTE_STREAM_ENTRIES = 256
     }
 }

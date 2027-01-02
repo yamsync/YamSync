@@ -23,6 +23,7 @@ data class RemoteWaveCredentials(
     val authInvalidated: Boolean = false,
     val ytExpiresAtSec: Long? = null,
     val ytAutoEnabledApplied: Boolean = false,
+    val fallbackAudioMode: Int = 0,
     val isAutoProvisioned: Boolean = false,
     val autoConnectOptOut: Boolean = false,
 ) {
@@ -114,6 +115,7 @@ internal data class RemoteActivateResponse(
     @SerialName("devices_used") val devicesUsed: Int = 1,
     @SerialName("devices_limit") val devicesLimit: Int = 3,
     @SerialName("yt_expires_at") val ytExpiresAt: Long? = null,
+    @SerialName("fallback_audio_mode") val fallbackAudioMode: Int = 0,
 )
 
 @Serializable
@@ -127,6 +129,7 @@ internal data class RemoteRefreshResponse(
     @SerialName("access_token") val accessToken: String,
     @SerialName("expires_at") val expiresAt: Long,
     @SerialName("yt_expires_at") val ytExpiresAt: Long? = null,
+    @SerialName("fallback_audio_mode") val fallbackAudioMode: Int = 0,
 )
 
 @Serializable
@@ -232,6 +235,7 @@ internal data class RemoteNextResponse(
     val tracks: List<RemoteTrackDto> = emptyList(),
     @SerialName("batch_nonce") val batchNonce: ULong? = null,
     @SerialName("yt_expires_at") val ytExpiresAt: Long? = null,
+    @SerialName("fallback_audio_mode") val fallbackAudioMode: Int = 0,
 )
 
 @Serializable
@@ -272,6 +276,36 @@ internal data class RemoteAssetsManifest(
     val version: Int = 0,
     @SerialName("basis_epoch") val basisEpoch: Int = 0,
     val files: List<RemoteAssetFileMeta> = emptyList(),
+)
+
+@Serializable
+internal data class RemoteResolveStreamRequest(
+    @SerialName("yt_video_id") val ytVideoId: String? = null,
+    @SerialName("track_id") val trackId: String? = null,
+    val artist: String? = null,
+    val title: String? = null,
+    @SerialName("duration_ms") val durationMs: Long? = null,
+    @SerialName("force_refresh") val forceRefresh: Boolean = false,
+)
+
+@Serializable
+internal data class RemoteResolveStreamResponse(
+    val status: String = "not_found",
+    @SerialName("stream_url") val streamUrl: String? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    val codec: String? = null,
+    @SerialName("bitrate_kbps") val bitrateKbps: Int? = null,
+    @SerialName("content_length") val contentLength: Long? = null,
+    @SerialName("expires_at") val expiresAt: Long? = null,
+    val provider: String? = null,
+    val cached: Boolean = false,
+)
+
+@Serializable
+internal data class RemoteReportDeadStreamRequest(
+    @SerialName("yt_video_id") val ytVideoId: String? = null,
+    @SerialName("track_id") val trackId: String? = null,
+    @SerialName("stream_url") val streamUrl: String? = null,
 )
 
 internal object RemoteBase64 {

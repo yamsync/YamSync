@@ -86,9 +86,10 @@ internal class OurWaveRemoteBatchBuilder(
         abTestEnabled: Boolean? = null,
         collectionSignals: UserCollectionTasteBundle = UserCollectionTasteBundle.EMPTY,
     ): OurWaveBatchResult? {
+        val allowYtCatalog = youtubeAvailable || coordinator.isFallbackAudioEnabled
         val allowedSources = buildList {
             if (allowYm) add("yandex")
-            if (youtubeAvailable) add("youtube")
+            if (allowYtCatalog) add("youtube")
         }
         if (allowedSources.isEmpty()) return null
 
@@ -158,7 +159,7 @@ internal class OurWaveRemoteBatchBuilder(
             request = request,
             isBackgroundPrefetch = isBackgroundPrefetch,
             allowYandex = allowYm,
-            allowYouTube = youtubeAvailable,
+            allowYouTube = allowYtCatalog,
             preferYandex = allowYm,
             isDeadTrackId = isDead,
             clientBasisEpoch = vectorMap?.basisEpoch,
@@ -168,7 +169,7 @@ internal class OurWaveRemoteBatchBuilder(
         val rawTracks = enrichRemoteServerTracks(
             rawTracks = responsePair.first,
             allowYandex = allowYm,
-            allowYouTube = youtubeAvailable,
+            allowYouTube = allowYtCatalog,
         )
         val filtered = filterRemoteTracks(
             rawTracks = rawTracks,
@@ -177,7 +178,7 @@ internal class OurWaveRemoteBatchBuilder(
             excludedTasteKeys = excludedTasteKeys,
             likedKeys = profile.likedKeys,
             allowYm = allowYm,
-            youtubeAvailable = youtubeAvailable,
+            youtubeAvailable = allowYtCatalog,
         )
         if (filtered.isEmpty()) return null
 

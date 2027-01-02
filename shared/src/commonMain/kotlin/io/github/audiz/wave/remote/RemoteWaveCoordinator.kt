@@ -6,6 +6,9 @@ import androidx.compose.runtime.setValue
 import io.github.audiz.DispatcherIO
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.currentTimeMillis
+import io.github.audiz.external.RemoteAudioResolveMode
+import io.github.audiz.external.RemoteAudioStreamResolver
+import io.github.audiz.external.RemoteResolvedAudioStream
 import io.github.audiz.external.defaultYouTubeCoverUrl
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
@@ -101,6 +104,12 @@ internal class RemoteWaveCoordinator(
     val isAbTestEnabled: Boolean
         get() = client.isAbTestEnabled()
 
+    val fallbackAudioMode: RemoteAudioResolveMode
+        get() = RemoteAudioResolveMode.fromCode(client.currentFallbackAudioMode())
+
+    val isFallbackAudioEnabled: Boolean
+        get() = fallbackAudioMode.isEnabled
+
     fun currentPersonalPack(): PersonalPack? = loadedPersonalPack
 
     fun recentTracksSnapshot(): List<FullTrackInfo> = synchronized(lock) {
@@ -123,26 +132,72 @@ internal class RemoteWaveCoordinator(
         val creds = client.snapshotCredentials()
         if (!creds.isConnected || creds.authInvalidated || creds.isAutoProvisioned) return
         val nowSec = nowMs() / 1_000L
-        if (creds.isManagedYouTubeActive(nowSec)) {
-            if (!creds.ytAutoEnabledApplied) {
-                onManagedYouTubeAccessChanged?.invoke(true, true)
-            }
-            return
+        val wasYtActive = creds.isManagedYouTubeActive(nowSec)
+        if (wasYtActive && !creds.ytAutoEnabledApplied) {
+            onManagedYouTubeAccessChanged?.invoke(true, true)
         }
-        if (creds.ytExpiresAtSec == null) {
-            scope.launch(DispatcherIO) {
-                val refreshed = client.ensureValidAccessToken(forceRefresh = true) ?: return@launch
-                if (refreshed.isBlank()) return@launch
-                val updated = client.snapshotCredentials()
-                val active = updated.isManagedYouTubeActive(nowMs() / 1_000L)
+        scope.launch(DispatcherIO) {
+            val refreshed = client.ensureValidAccessToken(forceRefresh = true) ?: return@launch
+            if (refreshed.isBlank()) return@launch
+            val updated = client.snapshotCredentials()
+            val active = updated.isManagedYouTubeActive(nowMs() / 1_000L)
+            if (active != wasYtActive || updated.ytExpiresAtSec != creds.ytExpiresAtSec) {
                 if (active) {
                     managedYouTubeRevokedByAbuse = false
-                    refreshUiState()
-                    onManagedYouTubeAccessChanged?.invoke(true, !updated.ytAutoEnabledApplied)
                 }
+                refreshUiState()
+                onManagedYouTubeAccessChanged?.invoke(active, active && !updated.ytAutoEnabledApplied)
             }
         }
     }
+
+    fun createRemoteAudioStreamResolver(): RemoteAudioStreamResolver =
+        object : RemoteAudioStreamResolver {
+            override fun mode(): RemoteAudioResolveMode = fallbackAudioMode
+
+            override suspend fun resolveForTrack(
+                trackId: String,
+                forceRefresh: Boolean,
+            ): RemoteResolvedAudioStream? {
+                if (!isFallbackAudioEnabled) return null
+                val normId = normalizeCanonicalTrackId(trackId)
+                val cachedTrack = synchronized(lock) { recentRemoteTracks[normId] }
+                val artist = cachedTrack?.artists?.firstOrNull()?.name?.trim()?.takeIf { it.isNotEmpty() }
+                val title = cachedTrack?.title?.trim()?.takeIf { it.isNotEmpty() }
+                val durationMs = cachedTrack?.durationMs?.takeIf { it > 0L }
+                val resp = client.resolveAudioStream(
+                    RemoteResolveStreamRequest(
+                        ytVideoId = extractYouTubeVideoId(trackId),
+                        trackId = trackId,
+                        artist = artist,
+                        title = title,
+                        durationMs = durationMs,
+                        forceRefresh = forceRefresh,
+                    )
+                ) ?: return null
+                if (!resp.status.equals("ok", ignoreCase = true)) return null
+                val streamUrl = resp.streamUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+                val contentLength = resp.contentLength?.takeIf { it > 0L } ?: return null
+                return RemoteResolvedAudioStream(
+                    streamUrl = streamUrl,
+                    coverUrl = resp.coverUrl?.trim()?.takeIf { it.isNotEmpty() },
+                    codec = resp.codec?.trim()?.takeIf { it.isNotEmpty() } ?: "mp3",
+                    bitrateKbps = resp.bitrateKbps,
+                    contentLength = contentLength,
+                    expiresAtSec = resp.expiresAt,
+                )
+            }
+
+            override suspend fun reportDeadStream(trackId: String, failedUrl: String) {
+                client.reportDeadAudioStream(
+                    RemoteReportDeadStreamRequest(
+                        ytVideoId = extractYouTubeVideoId(trackId),
+                        trackId = trackId,
+                        streamUrl = failedUrl,
+                    )
+                )
+            }
+        }
 
     fun createManagedYouTubeAuthProvider(): ManagedYouTubeGatewayAuthProvider =
         object : ManagedYouTubeGatewayAuthProvider {
@@ -448,6 +503,7 @@ internal class RemoteWaveCoordinator(
                 if (resp.updateAvailable) {
                     onUpdateAvailable?.invoke()
                 }
+                client.syncFallbackAudioMode(resp.fallbackAudioMode)
                 val ytDelta = client.syncManagedYouTubeExpiry(resp.ytExpiresAt)
                 if (ytDelta.changed) {
                     if (ytDelta.isActiveNow) {
