@@ -7,6 +7,7 @@ import io.github.audiz.DispatcherIO
 import io.github.audiz.addons.AiFilterMode
 import io.github.audiz.currentTimeMillis
 import io.github.audiz.likes.HiddenRecommendationsStore
+import io.github.audiz.likes.LikedArtistEntry
 import io.github.audiz.likes.LikedTracksStore
 import io.github.audiz.likes.UserCollectionTasteBundle
 import io.github.audiz.likes.toPlaybackTrackInfo
@@ -44,6 +45,8 @@ internal class WaveHomeScenesCoordinator(
     private val getLocalPlaylists: () -> List<LocalPlaylist>,
     private val getUserPlaylists: () -> List<PlaylistInfo>,
     private val getCustomMediaSources: () -> List<CustomMediaSource>,
+    private val getMyWaveConfig: () -> MyWaveConfig = { MyWaveConfig.DEFAULT },
+    private val getLikedArtists: () -> List<LikedArtistEntry> = { emptyList() },
 ) {
     var dailyTasteScenes by mutableStateOf<List<TasteSceneWave>>(emptyList())
         private set
@@ -59,14 +62,17 @@ internal class WaveHomeScenesCoordinator(
             val storagePath = getMusicStoragePath()
             val collectionVer = getCollectionVersion()
             val collectionSignals = getCollectionSignals()
+            val myWaveConfig = getMyWaveConfig()
+            val likedArtistsSnap = getLikedArtists()
             val scenes = withContext(DispatcherIO) {
                 val likes = likedTracksStore.allEntriesUnorderedSnapshot().second
                 val hasLibraryTracks = likes.isNotEmpty() ||
+                    likedArtistsSnap.isNotEmpty() ||
                     localPlaylistsSnap.any { !it.sourceKey.equals("history", ignoreCase = true) && it.trackPaths.isNotEmpty() } ||
                     userPlaylistsSnap.any { it.trackCount > 0 } ||
                     customSourcesSnap.any { it.trackCount > 0 } ||
                     (storagePath.isNotBlank() && hasDownloadedTracks(storagePath))
-                val libraryVibes = TasteSceneCatalog.buildLibraryVibes(hasLibraryTracks)
+                val libraryVibes = TasteSceneCatalog.buildLibraryVibes(hasLibraryTracks, myWaveConfig)
                 val dynamicScenes = if (map != null) {
                     val hidden = hiddenRecommendationsStore.allHiddenArtists().mapTo(HashSet()) { it.name }.apply {
                         addAll(collectionSignals.dislikedArtistNames)

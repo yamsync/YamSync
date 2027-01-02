@@ -50,6 +50,7 @@ object AppConfigKeys {
     const val WAVE_SERVER_CREDENTIALS = "wave_server_credentials"
     const val WAVE_TELEMETRY_OPT_IN = "wave_telemetry_opt_in"
     const val WAVE_DIVERSITY_MODE = "wave_diversity_mode"
+    const val MY_WAVE_CONFIG = "my_wave_config"
     const val CUSTOM_LOCAL_SOURCES = "custom_local_sources"
     const val LAST_PLAYBACK_SESSION = "last_playback_session"
     const val UI_WATCHDOG_ENABLED = "ui_watchdog_enabled"

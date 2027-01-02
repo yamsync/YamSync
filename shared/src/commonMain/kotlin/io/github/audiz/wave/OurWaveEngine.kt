@@ -7,6 +7,7 @@ import io.github.audiz.currentTimeMillis
 import io.github.audiz.dsp.TrackAudioFeatures
 import io.github.audiz.external.extractYouTubeVideoId
 import io.github.audiz.external.normalizeCanonicalTrackId
+import io.github.audiz.likes.LikedArtistEntry
 import io.github.audiz.likes.LikedTrackEntry
 import io.github.audiz.likes.LikedTracksStore
 import io.github.audiz.likes.UserCollectionTasteBundle
@@ -95,6 +96,8 @@ class OurWaveEngine internal constructor(
     private val userLibraryPoolCollector: UserLibraryPoolCollector? = null,
     private val getLoopProtectionExcludedEntries: () -> List<PlaybackHistoryEntry> = { emptyList() },
     private val getWaveDiversityMode: () -> WaveDiversityMode = { WaveDiversityMode.AUTO },
+    private val getMyWaveConfig: () -> MyWaveConfig = { MyWaveConfig.DEFAULT },
+    private val getLikedArtists: () -> List<LikedArtistEntry> = { emptyList() },
     private val nowMs: () -> Long = ::currentTimeMillis,
 ) {
     private val effectiveLibraryCollector: UserLibraryPoolCollector by lazy {
@@ -127,37 +130,6 @@ class OurWaveEngine internal constructor(
         shouldSkipTrack = shouldSkipTrack,
         isRecentRepeat = isRecentRepeat,
     )
-    private val libraryBatchBuilder = OurWaveLibraryBatchBuilder(
-        recentPlaybackHistory = recentPlaybackHistory,
-        artistSimilarityStore = artistSimilarityStore,
-        getLocalPlaylists = getLocalPlaylists,
-        checkYouTubeAvailable = checkYouTubeAvailable,
-        traceLogger = traceLogger,
-        trackPlayStatsStore = trackPlayStatsStore,
-        getArtistVectorMap = getArtistVectorMap,
-        getSeedCatalog = getSeedCatalog,
-        deadTrackIdsStore = deadTrackIdsStore,
-        tasteModelStore = tasteModelStore,
-        getSessionRepulsionRing = getSessionRepulsionRing,
-        getLikedTracksVersion = getLikedTracksVersion,
-        getCollectionVersion = getCollectionVersion,
-        getCollectionSignals = { getCollectionSignals(likedTracksStore.count, emptyList()) },
-        getHiddenArtistsVersion = getHiddenArtistsVersion,
-        getHiddenArtists = getHiddenArtists,
-        getAiFilterMode = getAiFilterMode,
-        hasYandexAccessToken = hasYandexAccessToken,
-        remoteWaveCoordinator = remoteWaveCoordinator,
-        getAudioFeaturesByTaste = getAudioFeaturesByTaste,
-        rankerExperimentMode = rankerExperimentMode,
-        isTrackDisliked = isTrackDisliked,
-        shouldSkipTrack = shouldSkipTrack,
-        isRecentRepeat = isRecentRepeat,
-        candidateFilter = candidateFilter,
-        libraryCollectorProvider = { effectiveLibraryCollector },
-        vectorCatalogCollector = vectorCatalogCollector,
-        radioCollector = radioCollector,
-        getWaveDiversityMode = getWaveDiversityMode,
-    )
     private val remoteBatchBuilder = OurWaveRemoteBatchBuilder(
         catalogGateway = catalogGateway,
         deadTrackIdsStore = deadTrackIdsStore,
@@ -189,6 +161,126 @@ class OurWaveEngine internal constructor(
             )
         },
     )
+    private val libraryBatchBuilder = OurWaveLibraryBatchBuilder(
+        recentPlaybackHistory = recentPlaybackHistory,
+        artistSimilarityStore = artistSimilarityStore,
+        getLocalPlaylists = getLocalPlaylists,
+        checkYouTubeAvailable = checkYouTubeAvailable,
+        traceLogger = traceLogger,
+        trackPlayStatsStore = trackPlayStatsStore,
+        getArtistVectorMap = getArtistVectorMap,
+        getSeedCatalog = getSeedCatalog,
+        deadTrackIdsStore = deadTrackIdsStore,
+        tasteModelStore = tasteModelStore,
+        getSessionRepulsionRing = getSessionRepulsionRing,
+        getLikedTracksVersion = getLikedTracksVersion,
+        getCollectionVersion = getCollectionVersion,
+        getCollectionSignals = { getCollectionSignals(likedTracksStore.count, emptyList()) },
+        getHiddenArtistsVersion = getHiddenArtistsVersion,
+        getHiddenArtists = getHiddenArtists,
+        getAiFilterMode = getAiFilterMode,
+        hasYandexAccessToken = hasYandexAccessToken,
+        remoteWaveCoordinator = remoteWaveCoordinator,
+        getAudioFeaturesByTaste = getAudioFeaturesByTaste,
+        rankerExperimentMode = rankerExperimentMode,
+        isTrackDisliked = isTrackDisliked,
+        shouldSkipTrack = shouldSkipTrack,
+        isRecentRepeat = isRecentRepeat,
+        candidateFilter = candidateFilter,
+        libraryCollectorProvider = { effectiveLibraryCollector },
+        vectorCatalogCollector = vectorCatalogCollector,
+        radioCollector = radioCollector,
+        getWaveDiversityMode = getWaveDiversityMode,
+        getMyWaveConfig = getMyWaveConfig,
+        getLikedArtists = getLikedArtists,
+        tryFetchRemotePlusOneTracks = ::fetchRemotePlusOneTracks,
+    )
+
+    private suspend fun fetchRemotePlusOneTracks(
+        referenceTracks: List<FullTrackInfo>,
+        excludedIds: Set<String>,
+        excludedTasteKeys: Set<String>,
+        recentPastTracks: List<FullTrackInfo>,
+        sessionMood: OurWaveSessionSnapshot,
+        allowYm: Boolean,
+        youtubeAvailable: Boolean,
+        limit: Int,
+        now: Long,
+    ): List<FullTrackInfo> {
+        val coordinator = remoteWaveCoordinator ?: return emptyList()
+        if (!coordinator.isConnectedAndEnabled || !coordinator.isAvailableForRequests) return emptyList()
+        if (!allowYm && !youtubeAvailable && !coordinator.isFallbackAudioEnabled) return emptyList()
+
+        val cfg = getMyWaveConfig().sanitized()
+        val isNarrowedConfig = !cfg.includeLikedTracks ||
+            cfg.includeLikedArtists ||
+            cfg.selectedPlaylistKeys.isNotEmpty() ||
+            cfg.selectedDiskSourceIds.isNotEmpty() ||
+            cfg.selectedGenreFamilies.isNotEmpty() ||
+            cfg.selectedRawGenres.isNotEmpty() ||
+            cfg.artistFilterMode == MyWaveArtistFilterMode.INCLUDE_ONLY
+
+        val rawLikes = likedTracksStore.allEntriesSortedNewestFirst()
+        val effectiveLikes = if (isNarrowedConfig && referenceTracks.isNotEmpty()) {
+            referenceTracks.mapIndexed { idx, track ->
+                LikedTrackEntry(
+                    key = "mywave_ref:$idx:${track.id}",
+                    artist = track.artists.joinToString(", ") { it.name },
+                    title = track.title,
+                    genre = track.albums.firstOrNull()?.genre,
+                    durationMs = track.durationMs,
+                    likedAt = now - idx * 1_000L,
+                )
+            }
+        } else {
+            rawLikes
+        }
+        val effectiveCollection = if (isNarrowedConfig) {
+            UserCollectionTasteBundle.EMPTY
+        } else {
+            getCollectionSignals(rawLikes.size, emptyList())
+        }
+        val statsView = trackPlayStatsStore?.snapshot() ?: TrackPlayStatsView.EMPTY
+        val profile = OurWaveRanker.buildTasteProfile(
+            likes = effectiveLikes,
+            implicitArtistScores = emptyMap(),
+            nowMs = now,
+            collectionSignals = effectiveCollection,
+        )
+        val anchoredMood = if (referenceTracks.isNotEmpty()) {
+            sessionMood.copy(
+                positiveAnchors = (referenceTracks.take(4) + sessionMood.positiveAnchors)
+                    .distinctBy { it.id }
+                    .take(6),
+                phase = WaveMoodPhase.LOCKED,
+            )
+        } else {
+            sessionMood
+        }
+        val remoteResult = remoteBatchBuilder.tryGenerateRemoteServerBatch(
+            coordinator = coordinator,
+            mode = OurWaveMode.PERSONAL,
+            anchorTrack = referenceTracks.firstOrNull(),
+            likes = effectiveLikes,
+            profile = profile,
+            statsView = statsView,
+            excludedNormalized = excludedIds,
+            excludedTasteKeys = excludedTasteKeys,
+            recentPastTracks = recentPastTracks,
+            sessionMood = anchoredMood,
+            batchSize = limit.coerceIn(6, 18),
+            now = now,
+            vectorMap = getArtistVectorMap(),
+            onlineSimilarityGraph = artistSimilarityStore?.snapshotGraph() ?: ArtistSimilarityGraph.EMPTY,
+            allowYm = allowYm,
+            youtubeAvailable = youtubeAvailable,
+            isBackgroundPrefetch = false,
+            sbAssignment = null,
+            abTestEnabled = null,
+            collectionSignals = effectiveCollection,
+        )
+        return remoteResult?.tracks.orEmpty()
+    }
 
     private data class VectorPoolAttempt(
         val used: Boolean,

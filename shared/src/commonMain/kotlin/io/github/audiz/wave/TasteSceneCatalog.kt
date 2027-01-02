@@ -9,6 +9,7 @@ import kotlin.math.roundToInt
 
 enum class TasteSceneKind {
     TASTE_SCENE,
+    MY_WAVE,
     LIBRARY_ONLY,
     LIBRARY_PLUS_ONE,
 }
@@ -30,28 +31,22 @@ internal object TasteSceneCatalog {
     private const val MAX_SCENE_PAIR_COSINE = 0.72f
     private const val UNIFORM_HOUR_SHARE = 1f / MicroAiCrdt.HOUR_HIST_BUCKETS.toFloat()
 
-    fun buildLibraryVibes(hasLibraryTracks: Boolean): List<TasteSceneWave> {
-        if (!hasLibraryTracks) return emptyList()
+    fun buildLibraryVibes(
+        hasLibraryTracks: Boolean,
+        config: MyWaveConfig = MyWaveConfig.DEFAULT,
+    ): List<TasteSceneWave> {
+        val safe = config.sanitized()
+        if (!hasLibraryTracks && !safe.needsOnlineArtistCatalog) return emptyList()
         return listOf(
             TasteSceneWave(
-                id = "library_only",
-                title = "Только моё",
-                subtitle = "Любимые, плейлисты и диск",
-                seed = OurWaveSeeds.LIBRARY,
+                id = "my_wave",
+                title = "Моё",
+                subtitle = safe.compactSubtitle(),
+                seed = if (safe.usesPlusOneMix) OurWaveSeeds.LIBRARY_PLUS_ONE else OurWaveSeeds.LIBRARY,
                 familyId = 0,
                 medoidSlot = -1,
                 anchorArtistNames = emptyList(),
-                kind = TasteSceneKind.LIBRARY_ONLY,
-            ),
-            TasteSceneWave(
-                id = "library_plus_one",
-                title = "Моё +1",
-                subtitle = "Моя музыка и близкие треки",
-                seed = OurWaveSeeds.LIBRARY_PLUS_ONE,
-                familyId = 0,
-                medoidSlot = -1,
-                anchorArtistNames = emptyList(),
-                kind = TasteSceneKind.LIBRARY_PLUS_ONE,
+                kind = TasteSceneKind.MY_WAVE,
             ),
         )
     }

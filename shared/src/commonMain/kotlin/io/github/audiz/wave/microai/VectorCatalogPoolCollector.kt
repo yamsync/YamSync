@@ -44,6 +44,11 @@ internal class RepositoryArtistCatalogGateway(
         repository.searchYouTubeTracks(artistName, limit = limit).map { it.toFullTrackInfo() }
 }
 
+internal data class CatalogArtistRef(
+    val displayName: String,
+    val ymArtistId: Long,
+)
+
 internal data class CatalogTargetArtist(
     val slot: Int,
     val displayName: String,
@@ -315,6 +320,117 @@ internal class VectorCatalogPoolCollector(
         )
     }
 
+    internal suspend fun fetchCatalogTracksForArtists(
+        artists: List<CatalogArtistRef>,
+        map: ArtistVectorMap?,
+        localCatalog: LocalTrackCatalog? = null,
+        mode: OurWaveMode = OurWaveMode.LIBRARY,
+        hasYandexAccessToken: Boolean,
+        allowYouTube: Boolean = false,
+        perArtistLimit: Int = 8,
+    ): List<Pair<String, FullTrackInfo>> {
+        if (artists.isEmpty() || (!hasYandexAccessToken && !allowYouTube)) return emptyList()
+        val now = nowMs()
+        val targets = ArrayList<CatalogTargetArtist>(artists.size)
+        val seenKeys = HashSet<String>(artists.size * 2)
+        var syntheticSlot = -1000
+        for (ref in artists) {
+            val cleanName = ref.displayName.trim()
+            val norm = io.github.audiz.likes.normalizeTrackTastePart(cleanName)
+            if (norm.isEmpty() || !seenKeys.add(norm)) continue
+            val resolvedSlot = when {
+                map == null -> -1
+                ref.ymArtistId > 0L -> map.findSlotByYmId(ref.ymArtistId).takeIf { it >= 0 } ?: map.findSlotByName(norm)
+                else -> map.findSlotByName(norm)
+            }
+            val ymId = when {
+                ref.ymArtistId > 0L -> ref.ymArtistId
+                resolvedSlot >= 0 && map != null -> map.ymArtistId(resolvedSlot)
+                else -> 0L
+            }
+            val slotKey = if (resolvedSlot >= 0) resolvedSlot else syntheticSlot--
+            targets.add(
+                CatalogTargetArtist(
+                    slot = slotKey,
+                    displayName = cleanName,
+                    matchKey = norm,
+                    ymArtistId = ymId,
+                    originSeed = "liked_artist:$norm",
+                    similarity = 1f,
+                    isDirectAnchor = true,
+                ),
+            )
+        }
+        if (targets.isEmpty()) return emptyList()
+
+        val tracksBySlot = LinkedHashMap<Int, List<FullTrackInfo>>(targets.size)
+        val needYandexFetch = ArrayList<CatalogTargetArtist>()
+        val needYouTubeCheck = ArrayList<CatalogTargetArtist>()
+        if (hasYandexAccessToken) {
+            for (target in targets) {
+                if (target.ymArtistId > 0L) {
+                    val cached = getCachedYandex(target.ymArtistId, now)
+                    if (cached != null) {
+                        tracksBySlot[target.slot] = cached
+                    } else if (!isYandexTemporarilyUnavailable(target.ymArtistId, now)) {
+                        needYandexFetch.add(target)
+                    } else if (allowYouTube) {
+                        needYouTubeCheck.add(target)
+                    }
+                } else if (allowYouTube) {
+                    needYouTubeCheck.add(target)
+                }
+            }
+        } else if (allowYouTube) {
+            needYouTubeCheck.addAll(targets)
+        }
+
+        if (needYandexFetch.isNotEmpty()) {
+            fetchYandexTargets(
+                map = map,
+                needYandexFetch = needYandexFetch,
+                tracksBySlot = tracksBySlot,
+                needYouTubeCheck = needYouTubeCheck,
+                now = now,
+            )
+        }
+        if (localCatalog != null && map != null) {
+            val realSlotTargets = targets.filter { it.slot >= 0 }
+            if (realSlotTargets.isNotEmpty()) {
+                mergeLocalCatalogTracks(
+                    targets = realSlotTargets,
+                    localCatalog = localCatalog,
+                    mode = mode,
+                    hasYandexAccessToken = hasYandexAccessToken,
+                    allowYouTube = allowYouTube,
+                    tracksBySlot = tracksBySlot,
+                )
+            }
+        }
+        if (allowYouTube && needYouTubeCheck.isNotEmpty()) {
+            val missing = needYouTubeCheck.filter { (tracksBySlot[it.slot]?.size ?: 0) < MIN_USABLE_TRACKS_PER_ARTIST }
+            if (missing.isNotEmpty()) {
+                fetchYouTubeTargets(missing, tracksBySlot, now)
+            }
+        }
+
+        val out = ArrayList<Pair<String, FullTrackInfo>>(targets.size * perArtistLimit)
+        val seenIds = HashSet<String>(targets.size * perArtistLimit * 2)
+        for (target in targets) {
+            val raw = tracksBySlot[target.slot].orEmpty()
+            var taken = 0
+            for (track in raw) {
+                if (taken >= perArtistLimit) break
+                val normId = normalizeCanonicalTrackId(track.id)
+                if (normId.isNotEmpty() && seenIds.add(normId)) {
+                    out.add(target.originSeed to track)
+                    taken++
+                }
+            }
+        }
+        return out
+    }
+
     private fun assembleCandidates(
         targets: List<CatalogTargetArtist>,
         tracksBySlot: Map<Int, List<FullTrackInfo>>,
@@ -498,7 +614,7 @@ internal class VectorCatalogPoolCollector(
     }
 
     private suspend fun fetchYandexTargets(
-        map: ArtistVectorMap,
+        map: ArtistVectorMap?,
         needYandexFetch: List<CatalogTargetArtist>,
         tracksBySlot: MutableMap<Int, List<FullTrackInfo>>,
         needYouTubeCheck: MutableList<CatalogTargetArtist>,
@@ -562,7 +678,7 @@ internal class VectorCatalogPoolCollector(
                     ) continue
                     val owners = ownerByNumericId[track.id.substringBefore(':')] ?: continue
                     for (owner in owners) {
-                        if (hasMismatchedCollaboration(track, owner.slot, map)) continue
+                        if (map != null && owner.slot >= 0 && hasMismatchedCollaboration(track, owner.slot, map)) continue
                         grouped.getOrPut(owner.ymArtistId) { ArrayList() }.add(track)
                     }
                 }

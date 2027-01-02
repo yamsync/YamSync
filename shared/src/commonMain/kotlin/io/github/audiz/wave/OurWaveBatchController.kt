@@ -156,6 +156,22 @@ internal class OurWaveBatchController(
         )
     }
 
+    fun onMyWaveConfigChanged(config: MyWaveConfig) {
+        if (!host.isWaveMode || !OurWaveSeeds.isLibrarySeeds(host.currentWaveSeeds)) return
+        val safe = config.sanitized()
+        val nextSeeds = listOf(if (safe.usesPlusOneMix) OurWaveSeeds.LIBRARY_PLUS_ONE else OurWaveSeeds.LIBRARY)
+        if (host.currentWaveSeeds != nextSeeds) {
+            host.setWaveHeader(host.currentWaveTitle ?: "Моё", nextSeeds)
+        }
+        val current = host.currentWaveTrack ?: return
+        AppLogger.i("WaveManager", "🌊 Конфигурация волны «Моё» обновлена (${safe.compactSubtitle()}) — пересобираем хвост")
+        rebuildTail(
+            triggerTrack = current,
+            currentPlayingTrack = current,
+            reason = "обновление настроек «Моё»",
+        )
+    }
+
     fun startBatch(
         title: String?,
         seeds: List<String>,

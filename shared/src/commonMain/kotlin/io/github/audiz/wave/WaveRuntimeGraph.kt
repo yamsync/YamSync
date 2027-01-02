@@ -47,6 +47,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 
 internal class WaveRuntimeGraph(
@@ -58,6 +59,7 @@ internal class WaveRuntimeGraph(
     private val getMusicStoragePath: () -> String,
     private val isWaveTelemetryOptIn: () -> Boolean,
     private val getWaveDiversityMode: () -> WaveDiversityMode = { WaveDiversityMode.AUTO },
+    private val getMyWaveConfig: () -> MyWaveConfig = { MyWaveConfig.DEFAULT },
     private val proxyHttpClientProvider: () -> HttpClient?,
     private val getLikedTracksStore: () -> LikedTracksStore,
     private val getHiddenRecommendationsStore: () -> HiddenRecommendationsStore,
@@ -233,6 +235,8 @@ internal class WaveRuntimeGraph(
             getLocalPlaylists = getLocalPlaylists,
             getUserPlaylists = getUserPlaylists,
             getCustomMediaSources = getCustomMediaSources,
+            getMyWaveConfig = getMyWaveConfig,
+            getLikedArtists = { getUserCollectionStore().likedArtists },
         )
     }
 
@@ -300,6 +304,8 @@ internal class WaveRuntimeGraph(
             userLibraryPoolCollector = userLibraryPoolCollector,
             getLoopProtectionExcludedEntries = getLoopProtectionExcludedEntries,
             getWaveDiversityMode = getWaveDiversityMode,
+            getMyWaveConfig = getMyWaveConfig,
+            getLikedArtists = { getUserCollectionStore().likedArtists },
         )
     }
 
@@ -579,6 +585,56 @@ internal class WaveRuntimeGraph(
     ) {
         persistSetting(mode)
         waveManager.onWaveDiversityModeChanged("разнообразие волны: ${mode.title}")
+    }
+
+    fun updateMyWaveConfig(
+        config: MyWaveConfig,
+        persistSetting: (MyWaveConfig) -> Unit,
+        waveManager: WaveManager,
+        rebuildTailIfActive: Boolean = true,
+    ) {
+        val sanitized = config.sanitized()
+        persistSetting(sanitized)
+        refreshDailyTasteScenes()
+        if (rebuildTailIfActive) {
+            waveManager.onMyWaveConfigChanged(sanitized)
+        }
+    }
+
+    suspend fun buildMyWavePreview(draftConfig: MyWaveConfig): MyWaveConfiguratorPreview {
+        awaitLikedStoreLoaded()
+        getUserCollectionStore().awaitLoaded()
+        recentPlaybackHistory.awaitLoaded()
+        val likes = getLikedTracksStore().allEntriesSortedNewestFirst()
+        val historyTracks = recentPlaybackHistory.toUniqueTracksNewestFirst()
+        val allowYm = hasYandexAccessToken()
+        val allowYt = isYouTubeEnabled()
+        val snapshot = userLibraryPoolCollector.collectSnapshot(
+            likes = likes,
+            historyTracks = historyTracks,
+            allowYandex = allowYm,
+            allowYouTube = allowYt,
+        )
+        val likedArtistsSnap = getUserCollectionStore().likedArtists
+        val localPlaylistsSnap = getLocalPlaylists()
+        val userPlaylistsSnap = getUserPlaylists()
+        val customSourcesSnap = getCustomMediaSources()
+        val hiddenSnap = combinedHiddenArtists()
+        val mapSnap = artistVectorMap
+        val hasOnline = allowYm || allowYt || remoteWaveCoordinator.isFallbackAudioEnabled
+        return withContext(DispatcherIO) {
+            MyWaveFilterEngine.buildConfiguratorPreview(
+                snapshot = snapshot,
+                config = draftConfig,
+                likedArtists = likedArtistsSnap,
+                localPlaylists = localPlaylistsSnap,
+                userPlaylists = userPlaylistsSnap,
+                customSources = customSourcesSnap,
+                hiddenArtists = hiddenSnap,
+                vectorMap = mapSnap,
+                hasOnlineCatalog = hasOnline,
+            )
+        }
     }
 
     fun disconnectRemoteWave(waveManager: WaveManager) {

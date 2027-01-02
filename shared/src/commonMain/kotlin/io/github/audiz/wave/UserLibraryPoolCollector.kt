@@ -28,6 +28,28 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.min
 
+internal data class LibraryTrackProvenance(
+    val inDownloaded: Boolean = false,
+    val customSourceIds: Set<String> = emptySet(),
+    val inLikedTracks: Boolean = false,
+    val playlistKeys: Set<String> = emptySet(),
+) {
+    fun mergedWith(other: LibraryTrackProvenance): LibraryTrackProvenance = LibraryTrackProvenance(
+        inDownloaded = inDownloaded || other.inDownloaded,
+        customSourceIds = when {
+            customSourceIds.isEmpty() -> other.customSourceIds
+            other.customSourceIds.isEmpty() -> customSourceIds
+            else -> customSourceIds + other.customSourceIds
+        },
+        inLikedTracks = inLikedTracks || other.inLikedTracks,
+        playlistKeys = when {
+            playlistKeys.isEmpty() -> other.playlistKeys
+            other.playlistKeys.isEmpty() -> playlistKeys
+            else -> playlistKeys + other.playlistKeys
+        },
+    )
+}
+
 internal data class UserLibrarySnapshot(
     val tracks: List<FullTrackInfo>,
     val allLibraryTrackIds: Set<String>,
@@ -35,6 +57,7 @@ internal data class UserLibrarySnapshot(
     val libraryArtistKeys: Set<String>,
     val playlistCoOccurrenceEdges: Map<String, Map<String, Float>>,
     val hasPendingRemotePlaylists: Boolean = false,
+    val provenanceByTrackId: Map<String, LibraryTrackProvenance> = emptyMap(),
 )
 
 internal class UserLibraryPoolCollector(
@@ -107,6 +130,7 @@ internal class UserLibraryPoolCollector(
         val signature: String,
         val builtAtMs: Long,
         val tracksByPath: Map<String, FullTrackInfo>,
+        val provenanceByPath: Map<String, LibraryTrackProvenance>,
     )
 
     private val lock = Any()
@@ -198,21 +222,28 @@ internal class UserLibraryPoolCollector(
             synchronized(lock) {
                 cachedLocal?.takeIf {
                     it.signature == localSig && (now - it.builtAtMs) in 0L..SNAPSHOT_CACHE_TTL_MS
-                }?.tracksByPath
+                }
             }
         } else {
             null
         }
 
-        val localTracksByPath: Map<String, FullTrackInfo> = if (cachedLocalHit != null) {
-            cachedLocalHit
+        val localTracksByPath: Map<String, FullTrackInfo>
+        val localProvenanceByPath: Map<String, LibraryTrackProvenance>
+        if (cachedLocalHit != null) {
+            localTracksByPath = cachedLocalHit.tracksByPath
+            localProvenanceByPath = cachedLocalHit.provenanceByPath
         } else {
             val collectedLocals = LinkedHashMap<String, FullTrackInfo>()
-            fun addLocalTrack(track: FullTrackInfo) {
+            val collectedProv = HashMap<String, LibraryTrackProvenance>()
+            fun addLocalTrack(track: FullTrackInfo, prov: LibraryTrackProvenance) {
                 val pathKey = normalizedLocalPath(track.id)
-                if (pathKey.isNotEmpty() && pathKey !in collectedLocals) {
+                if (pathKey.isEmpty()) return
+                if (pathKey !in collectedLocals) {
                     collectedLocals[pathKey] = track
                 }
+                val prev = collectedProv[pathKey]
+                collectedProv[pathKey] = if (prev == null) prov else prev.mergedWith(prov)
             }
 
             val downloaded = try {
@@ -223,7 +254,9 @@ internal class UserLibraryPoolCollector(
                 AppLogger.w(TAG, "Не удалось просканировать загруженные треки: ${e.message}")
                 emptyList()
             }
-            for (track in downloaded) addLocalTrack(track)
+            for (track in downloaded) {
+                addLocalTrack(track, LibraryTrackProvenance(inDownloaded = true))
+            }
 
             for (source in customSources) {
                 val sourceTracks = try {
@@ -234,15 +267,22 @@ internal class UserLibraryPoolCollector(
                     AppLogger.w(TAG, "Не удалось просканировать источник '${source.name}': ${e.message}")
                     emptyList()
                 }
-                for (track in sourceTracks) addLocalTrack(track)
+                val srcProv = LibraryTrackProvenance(customSourceIds = setOf(source.id))
+                for (track in sourceTracks) {
+                    addLocalTrack(track, srcProv)
+                }
             }
 
-            // Resolve local playlist paths located outside the main music storage folder in one batch.
+            // Record local playlist membership for both existing local tracks and paths outside storage.
             val missingLocalPaths = LinkedHashSet<String>()
+            val playlistKeysByPath = HashMap<String, MutableSet<String>>()
             for (playlist in localPlaylists) {
+                val plKey = localPlaylistSourceKey(playlist.id)
                 for (path in playlist.trackPaths) {
                     val pathKey = normalizedLocalPath(path)
-                    if (pathKey.isNotEmpty() && pathKey !in collectedLocals) {
+                    if (pathKey.isEmpty()) continue
+                    playlistKeysByPath.getOrPut(pathKey) { LinkedHashSet(2) }.add(plKey)
+                    if (pathKey !in collectedLocals) {
                         missingLocalPaths.add(path)
                     }
                 }
@@ -256,7 +296,18 @@ internal class UserLibraryPoolCollector(
                     AppLogger.w(TAG, "Не удалось прочитать треки из локальных плейлистов: ${e.message}")
                     emptyList()
                 }
-                for (track in resolvedExtra) addLocalTrack(track)
+                for (track in resolvedExtra) {
+                    val pathKey = normalizedLocalPath(track.id)
+                    val plKeys = playlistKeysByPath[pathKey]?.toSet().orEmpty()
+                    addLocalTrack(track, LibraryTrackProvenance(playlistKeys = plKeys))
+                }
+            }
+            for ((pathKey, plKeys) in playlistKeysByPath) {
+                if (pathKey in collectedLocals && plKeys.isNotEmpty()) {
+                    val prev = collectedProv[pathKey]
+                    val plProv = LibraryTrackProvenance(playlistKeys = plKeys.toSet())
+                    collectedProv[pathKey] = if (prev == null) plProv else prev.mergedWith(plProv)
+                }
             }
 
             if (localSig.isNotEmpty()) {
@@ -265,10 +316,12 @@ internal class UserLibraryPoolCollector(
                         signature = localSig,
                         builtAtMs = now,
                         tracksByPath = collectedLocals,
+                        provenanceByPath = collectedProv,
                     )
                 }
             }
-            collectedLocals
+            localTracksByPath = collectedLocals
+            localProvenanceByPath = collectedProv
         }
 
         val enrichedLocals = OfflineWaveMetadataTools.enrichLocalTracksMetadata(
@@ -278,6 +331,7 @@ internal class UserLibraryPoolCollector(
         )
 
         val tracks = ArrayList<FullTrackInfo>(enrichedLocals.size + likes.size)
+        val trackProvenances = ArrayList<LibraryTrackProvenance>(enrichedLocals.size + likes.size)
         val trackIndexById = HashMap<String, Int>(enrichedLocals.size * 2 + likes.size)
         val trackIndexByTaste = HashMap<String, Int>(enrichedLocals.size * 2 + likes.size)
         val allLibraryTrackIds = HashSet<String>(enrichedLocals.size * 2 + likes.size * 2)
@@ -343,14 +397,16 @@ internal class UserLibraryPoolCollector(
             )
         }
 
-        fun addPlayableToPool(track: FullTrackInfo) {
+        fun addPlayableToPool(track: FullTrackInfo, provenance: LibraryTrackProvenance) {
             val existingIdx = findExistingIndex(track)
             if (existingIdx != null) {
                 mergeMetadataIntoExisting(existingIdx, track)
+                trackProvenances[existingIdx] = trackProvenances[existingIdx].mergedWith(provenance)
                 return
             }
             val idx = tracks.size
             tracks.add(track)
+            trackProvenances.add(provenance)
             val normId = normalizeCanonicalTrackId(track.id)
             if (normId.isNotEmpty()) trackIndexById[normId] = idx
             track.realId?.let(::normalizeCanonicalTrackId)?.takeIf { it.isNotEmpty() }?.let { realNorm ->
@@ -369,10 +425,13 @@ internal class UserLibraryPoolCollector(
         // 1. Local files come first so offline files always win over online duplicates.
         for (local in enrichedLocals) {
             recordTrackMembership(local)
-            addPlayableToPool(local)
+            val prov = localProvenanceByPath[normalizedLocalPath(local.id)]
+                ?: LibraryTrackProvenance(inDownloaded = true)
+            addPlayableToPool(local, prov)
         }
 
         // 2. Liked tracks (always recorded in membership indices, playable when source is allowed).
+        val likedProvenance = LibraryTrackProvenance(inLikedTracks = true)
         for (entry in likes) {
             for ((provider, rawId) in entry.sourceIds) {
                 val clean = rawId.trim()
@@ -398,7 +457,13 @@ internal class UserLibraryPoolCollector(
                 allowYouTube = allowYouTube,
             )
             if (safe != null) {
-                addPlayableToPool(safe)
+                addPlayableToPool(safe, likedProvenance)
+            } else {
+                // Even if offline/unplayable online, propagate liked status onto an existing local copy.
+                val existingIdx = findExistingIndex(playable)
+                if (existingIdx != null) {
+                    trackProvenances[existingIdx] = trackProvenances[existingIdx].mergedWith(likedProvenance)
+                }
             }
         }
 
@@ -434,6 +499,11 @@ internal class UserLibraryPoolCollector(
                 }
                 continue
             }
+            val plProv = if (kind == YANDEX_LIKES_PLAYLIST_KIND) {
+                likedProvenance
+            } else {
+                LibraryTrackProvenance(playlistKeys = setOf(remotePlaylistSourceKey(cacheKey)))
+            }
             val playlistArtists = LinkedHashSet<String>()
             for (track in cachedTracks) {
                 recordTrackMembership(track)
@@ -446,7 +516,12 @@ internal class UserLibraryPoolCollector(
                     allowYouTube = allowYouTube,
                 )
                 if (safe != null) {
-                    addPlayableToPool(safe)
+                    addPlayableToPool(safe, plProv)
+                } else {
+                    val existingIdx = findExistingIndex(track)
+                    if (existingIdx != null) {
+                        trackProvenances[existingIdx] = trackProvenances[existingIdx].mergedWith(plProv)
+                    }
                 }
             }
             if (kind != YANDEX_LIKES_PLAYLIST_KIND && playlistArtists.size in 2..60) {
@@ -460,6 +535,14 @@ internal class UserLibraryPoolCollector(
             remotePlaylistArtistGroups = remotePlaylistArtistGroups,
         )
 
+        val provenanceByTrackId = HashMap<String, LibraryTrackProvenance>(tracks.size * 2)
+        for (i in tracks.indices) {
+            val normId = normalizeCanonicalTrackId(tracks[i].id)
+            if (normId.isNotEmpty()) {
+                provenanceByTrackId[normId] = trackProvenances[i]
+            }
+        }
+
         val snapshot = UserLibrarySnapshot(
             tracks = tracks,
             allLibraryTrackIds = allLibraryTrackIds,
@@ -467,6 +550,7 @@ internal class UserLibraryPoolCollector(
             libraryArtistKeys = libraryArtistKeys,
             playlistCoOccurrenceEdges = coOccurrenceEdges,
             hasPendingRemotePlaylists = uncachedPlaylists.isNotEmpty(),
+            provenanceByTrackId = provenanceByTrackId,
         )
         return snapshot to uncachedPlaylists
     }
@@ -633,7 +717,11 @@ internal class UserLibraryPoolCollector(
         private const val DETAILS_BATCH_SIZE = 50
         private const val INTER_CHUNK_HYDRATION_DELAY_MS = 120L
         private const val INTER_PLAYLIST_HYDRATION_DELAY_MS = 200L
-        private const val YANDEX_LIKES_PLAYLIST_KIND = 3L
+        internal const val YANDEX_LIKES_PLAYLIST_KIND = 3L
+
+        internal fun localPlaylistSourceKey(playlistId: String): String = "local:$playlistId"
+
+        internal fun remotePlaylistSourceKey(cacheKey: String): String = "ym:$cacheKey"
 
         internal fun userPlaylistCacheKey(playlist: PlaylistInfo): String {
             val kind = playlist.kind

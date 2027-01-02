@@ -686,6 +686,7 @@ fun App(
                                                 onOpenLocalPlaylist = searchViewModel::openLocalPlaylist,
                                                 onAddCustomSource = { path -> searchViewModel.addCustomSourceInBackground(path) },
                                                 onStartTasteSceneWave = searchViewModel::startTasteSceneWave,
+                                                onOpenMyWaveConfig = { dialog = AppDialog.MyWaveConfig },
                                             ),
                                             scrollState = homeScrollState,
                                             hasHeroCover = showHeroCoverBackdrop,

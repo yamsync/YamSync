@@ -40,6 +40,7 @@ import io.github.audiz.savePlaylistTracksCache
 import io.github.audiz.scanDownloadedTracks
 import io.github.audiz.shared.R
 import io.github.audiz.util.AppLogger
+import io.github.audiz.wave.OurWaveSeeds
 import io.github.audiz.wave.TasteSceneKind
 import io.github.audiz.wave.TasteSceneWave
 import io.github.audiz.wave.WaveManager
@@ -511,7 +512,9 @@ internal class AutoMediaLibraryRepository(
         }
 
         val libraryScenes = snap.dailyTasteScenes.filter {
-            it.kind == TasteSceneKind.LIBRARY_ONLY || it.kind == TasteSceneKind.LIBRARY_PLUS_ONE
+            it.kind == TasteSceneKind.MY_WAVE ||
+                it.kind == TasteSceneKind.LIBRARY_ONLY ||
+                it.kind == TasteSceneKind.LIBRARY_PLUS_ONE
         }
         for (scene in libraryScenes) {
             items.add(tasteSceneToItem(scene, group = streamsGroup))
@@ -1692,6 +1695,11 @@ internal class AutoMediaLibraryRepository(
 
     private fun tasteSceneToItem(scene: TasteSceneWave, group: String?): MediaItem {
         val (id, icon) = when (scene.kind) {
+            TasteSceneKind.MY_WAVE -> if (scene.seed == OurWaveSeeds.LIBRARY_PLUS_ONE) {
+                AutoMediaId.WaveOurLibraryPlusOne to AutoIcon.SCENE
+            } else {
+                AutoMediaId.WaveOurLibrary to AutoIcon.LIKES
+            }
             TasteSceneKind.LIBRARY_ONLY -> AutoMediaId.WaveOurLibrary to AutoIcon.LIKES
             TasteSceneKind.LIBRARY_PLUS_ONE -> AutoMediaId.WaveOurLibraryPlusOne to AutoIcon.SCENE
             TasteSceneKind.TASTE_SCENE -> AutoMediaId.WaveTasteScene(scene.id) to AutoIcon.SCENE

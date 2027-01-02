@@ -736,6 +736,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         getMusicStoragePath = { settingsManager.musicStoragePath },
         isWaveTelemetryOptIn = { settingsManager.isWaveTelemetryOptIn },
         getWaveDiversityMode = { settingsManager.waveDiversityMode },
+        getMyWaveConfig = { settingsManager.myWaveConfig },
         proxyHttpClientProvider = {
             if (settingsManager.proxySettings.appliesToExternal()) {
                 repository.externalHttpClientHolder.client
@@ -816,6 +817,7 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     val remoteWaveConnectionState: RemoteWaveConnectionUiState get() = waveRuntime.remoteConnectionState
     val isWaveTelemetryOptIn: Boolean get() = settingsManager.isWaveTelemetryOptIn
     val waveDiversityMode: io.github.audiz.wave.WaveDiversityMode get() = settingsManager.waveDiversityMode
+    val myWaveConfig: io.github.audiz.wave.MyWaveConfig get() = settingsManager.myWaveConfig
     val waveTelemetryQueuedCount: Int get() = waveRuntime.telemetryQueueStore.queuedEventsCount
     val shouldShowOnboarding: Boolean get() = !settingsManager.isOnboardingCompleted
     val artistCatalogRevision: Int get() = waveRuntime.artistCatalogRevision
@@ -844,6 +846,19 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
         waveRuntime.toggleWaveTelemetryOptIn(enabled, settingsManager::toggleWaveTelemetryOptIn)
     fun saveWaveDiversityMode(mode: io.github.audiz.wave.WaveDiversityMode) =
         waveRuntime.updateWaveDiversityMode(mode, settingsManager::saveWaveDiversityMode, waveManager)
+    fun saveMyWaveConfig(config: io.github.audiz.wave.MyWaveConfig) =
+        waveRuntime.updateMyWaveConfig(config, settingsManager::saveMyWaveConfig, waveManager, rebuildTailIfActive = true)
+    fun startMyWaveWithConfig(config: io.github.audiz.wave.MyWaveConfig) {
+        val sanitized = config.sanitized()
+        waveRuntime.updateMyWaveConfig(sanitized, settingsManager::saveMyWaveConfig, waveManager, rebuildTailIfActive = false)
+        val scene = io.github.audiz.wave.TasteSceneCatalog
+            .buildLibraryVibes(hasLibraryTracks = true, config = sanitized)
+            .firstOrNull() ?: return
+        startTasteSceneWave(scene)
+    }
+    suspend fun loadMyWaveConfiguratorPreview(
+        draftConfig: io.github.audiz.wave.MyWaveConfig,
+    ): io.github.audiz.wave.MyWaveConfiguratorPreview = waveRuntime.buildMyWavePreview(draftConfig)
     fun disconnectRemoteWave() = waveRuntime.disconnectRemoteWave(waveManager)
     fun autoConnectRemoteWave() = waveRuntime.autoConnectRemoteWave(waveManager)
     fun refreshRemoteWavePersonalPack(force: Boolean = true) = waveRuntime.refreshRemotePersonalPack(force = force)
@@ -852,7 +867,10 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
     fun refreshDailyTasteScenes() = waveRuntime.refreshDailyTasteScenes()
 
     fun startTasteSceneWave(scene: TasteSceneWave) {
-        if (scene.kind == TasteSceneKind.LIBRARY_ONLY || scene.kind == TasteSceneKind.LIBRARY_PLUS_ONE) {
+        if (scene.kind == TasteSceneKind.MY_WAVE ||
+            scene.kind == TasteSceneKind.LIBRARY_ONLY ||
+            scene.kind == TasteSceneKind.LIBRARY_PLUS_ONE
+        ) {
             waveManager.startTasteSceneWave(scene, emptyList())
             return
         }

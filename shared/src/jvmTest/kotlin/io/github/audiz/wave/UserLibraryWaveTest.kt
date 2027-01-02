@@ -69,11 +69,20 @@ class UserLibraryWaveTest {
         assertEquals("SCENE", WaveSessionOutcomeReporter.resolveTelemetryMode(listOf(OurWaveSeeds.LIBRARY_PLUS_ONE)))
 
         val vibes = TasteSceneCatalog.buildLibraryVibes(hasLibraryTracks = true)
-        assertEquals(2, vibes.size)
-        assertEquals("Только моё", vibes[0].title)
-        assertEquals(TasteSceneKind.LIBRARY_ONLY, vibes[0].kind)
-        assertEquals("Моё +1", vibes[1].title)
-        assertEquals(TasteSceneKind.LIBRARY_PLUS_ONE, vibes[1].kind)
+        assertEquals(1, vibes.size)
+        assertEquals("Моё", vibes[0].title)
+        assertEquals(TasteSceneKind.MY_WAVE, vibes[0].kind)
+        assertEquals(OurWaveSeeds.LIBRARY, vibes[0].seed)
+
+        val plusVibes = TasteSceneCatalog.buildLibraryVibes(
+            hasLibraryTracks = true,
+            config = MyWaveConfig(similarMixPercent = 30),
+        )
+        assertEquals(1, plusVibes.size)
+        assertEquals("Моё", plusVibes[0].title)
+        assertEquals(TasteSceneKind.MY_WAVE, plusVibes[0].kind)
+        assertEquals(OurWaveSeeds.LIBRARY_PLUS_ONE, plusVibes[0].seed)
+        assertTrue(plusVibes[0].subtitle.contains("+30%"))
         assertTrue(TasteSceneCatalog.buildLibraryVibes(hasLibraryTracks = false).isEmpty())
     }
 

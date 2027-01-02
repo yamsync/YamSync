@@ -321,6 +321,7 @@ internal object OurWaveRanker {
         experimentMode: WaveRankerExperimentMode = WaveRankerExperimentMode.BASELINE_ONLY,
         audioFeaturesByTaste: Map<String, TrackAudioFeatures> = emptyMap(),
         effectiveDiversity: Float = 0.50f,
+        extraTrackScoreOffset: ((FullTrackInfo) -> Float)? = null,
         random: Random = Random.Default,
     ): RankedWaveResult {
         if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
@@ -346,7 +347,7 @@ internal object OurWaveRanker {
         val effectiveCandidates = filterCooledCandidates(candidates, knownBatchArtists, focusedArtist, sessionMood)
 
         val scored = effectiveCandidates.map { track ->
-            scoreHeuristicCandidate(
+            val base = scoreHeuristicCandidate(
                 track = track,
                 knownBatchArtists = knownBatchArtists,
                 profile = profile,
@@ -365,6 +366,12 @@ internal object OurWaveRanker {
                 nowMs = nowMs,
                 random = random,
             )
+            val extra = extraTrackScoreOffset?.invoke(track) ?: 0f
+            if (extra != 0f) {
+                base.copy(baseScore = base.baseScore + extra, vecScore = base.vecScore + extra)
+            } else {
+                base
+            }
         }
 
         val interleaveClusters = sessionMood.phase == WaveMoodPhase.EXPLORING && originSeedsByTrackId.isNotEmpty()
@@ -421,6 +428,7 @@ internal object OurWaveRanker {
         shiftHookIds: Set<String> = emptySet(),
         audioFeaturesByTaste: Map<String, TrackAudioFeatures> = emptyMap(),
         effectiveDiversity: Float = 0.50f,
+        extraTrackScoreOffset: ((FullTrackInfo) -> Float)? = null,
         random: Random = Random.Default,
     ): RankedWaveResult {
         if (candidates.isEmpty() || limit <= 0) return RankedWaveResult(emptyList(), emptyList())
@@ -432,7 +440,7 @@ internal object OurWaveRanker {
         val effectiveCandidates = filterCooledCandidates(candidates, knownBatchArtists, focusedArtist, sessionMood)
 
         val scored = effectiveCandidates.map { track ->
-            scoreModelCandidate(
+            val base = scoreModelCandidate(
                 track = track,
                 knownBatchArtists = knownBatchArtists,
                 profile = profile,
@@ -449,6 +457,12 @@ internal object OurWaveRanker {
                 nowMs = nowMs,
                 random = random,
             )
+            val extra = extraTrackScoreOffset?.invoke(track) ?: 0f
+            if (extra != 0f) {
+                base.copy(baseScore = base.baseScore + extra, vecScore = base.vecScore + extra)
+            } else {
+                base
+            }
         }
 
         val interleaveClusters = sessionMood.phase == WaveMoodPhase.EXPLORING && originSeedsByTrackId.isNotEmpty()

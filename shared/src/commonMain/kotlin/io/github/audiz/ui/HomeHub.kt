@@ -87,6 +87,7 @@ import io.github.audiz.models.PlaylistInfo
 import io.github.audiz.player.PlaybackQueueManager
 import io.github.audiz.sync.YamSyncConnectionState
 import io.github.audiz.ui.playlists.formatTrackPlural
+import io.github.audiz.wave.OurWaveSeeds
 import io.github.audiz.wave.TasteSceneKind
 import io.github.audiz.wave.TasteSceneWave
 import io.github.audiz.wave.WaveDisplayInfo
@@ -146,6 +147,7 @@ internal data class HomeHubActions(
     val onOpenLocalPlaylist: (LocalPlaylist) -> Unit,
     val onAddCustomSource: (path: String) -> Unit,
     val onStartTasteSceneWave: (TasteSceneWave) -> Unit = {},
+    val onOpenMyWaveConfig: () -> Unit = {},
 )
 
 @Composable
@@ -232,6 +234,7 @@ internal fun HomeHub(
                                     hasHeroCover = hasHeroCover,
                                     onOpenThemes = onOpenWaveThemes,
                                     onStartTasteSceneWave = actions.onStartTasteSceneWave,
+                                    onOpenMyWaveConfig = actions.onOpenMyWaveConfig,
                                     modifier = positionModifier,
                                 )
                                 HomeSection.NEW_RELEASES -> HomeNewReleasesShelf(
@@ -379,6 +382,7 @@ private fun HomeWaveSection(
     hasHeroCover: Boolean,
     onOpenThemes: () -> Unit,
     onStartTasteSceneWave: (TasteSceneWave) -> Unit,
+    onOpenMyWaveConfig: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -409,6 +413,7 @@ private fun HomeWaveSection(
         val textShadow = LocalHeroTextShadow.current
         val interactionSource = remember { MutableInteractionSource() }
         val maxChipWidth = if (maxWidth < 380.dp) maxWidth else 210.dp
+        val maxMyWaveChipWidth = if (maxWidth < 380.dp) maxWidth else 270.dp
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -559,7 +564,9 @@ private fun HomeWaveSection(
                     isDark = isDark,
                     accent = accent,
                     maxChipWidth = maxChipWidth,
+                    maxMyWaveChipWidth = maxMyWaveChipWidth,
                     onStartTasteSceneWave = onStartTasteSceneWave,
+                    onOpenMyWaveConfig = onOpenMyWaveConfig,
                 )
             }
         }
@@ -575,12 +582,20 @@ private fun HomeTasteScenesPanel(
     isDark: Boolean,
     accent: Color,
     maxChipWidth: Dp,
+    maxMyWaveChipWidth: Dp,
     onStartTasteSceneWave: (TasteSceneWave) -> Unit,
+    onOpenMyWaveConfig: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var expanded by rememberSaveable { mutableStateOf(false) }
     val activeScene = remember(scenes, isWaveMode, currentWaveSeeds) {
-        if (!isWaveMode) null else scenes.firstOrNull { it.seed in currentWaveSeeds }
+        if (!isWaveMode) null else scenes.firstOrNull { scene ->
+            if (scene.kind == TasteSceneKind.MY_WAVE) {
+                OurWaveSeeds.isLibrarySeeds(currentWaveSeeds)
+            } else {
+                scene.seed in currentWaveSeeds
+            }
+        }
     }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -663,7 +678,12 @@ private fun HomeTasteScenesPanel(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 scenes.forEach { scene ->
-                    val isActiveScene = isWaveMode && scene.seed in currentWaveSeeds
+                    val isMyWave = scene.kind == TasteSceneKind.MY_WAVE
+                    val isActiveScene = isWaveMode && if (isMyWave) {
+                        OurWaveSeeds.isLibrarySeeds(currentWaveSeeds)
+                    } else {
+                        scene.seed in currentWaveSeeds
+                    }
                     val chipBg = when {
                         isActiveScene -> accent.copy(alpha = if (hasHeroCover) 0.28f else 0.18f)
                         hasHeroCover -> colors.surfaceContainerLow.copy(alpha = if (isDark) 0.52f else 0.74f)
@@ -674,54 +694,137 @@ private fun HomeTasteScenesPanel(
                     } else {
                         colors.outlineVariant.copy(alpha = if (hasHeroCover) 0.45f else 0.6f)
                     }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = chipBg,
-                        border = BorderStroke(if (isActiveScene) 1.dp else 0.75.dp, chipBorder),
-                        modifier = Modifier
-                            .widthIn(max = maxChipWidth)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(role = Role.Button, onClick = { onStartTasteSceneWave(scene) })
-                            .pointerHoverIcon(PointerIcon.Hand),
-                    ) {
-                        val chipIcon = when (scene.kind) {
-                            TasteSceneKind.LIBRARY_ONLY -> Icons.Filled.LibraryMusic
-                            TasteSceneKind.LIBRARY_PLUS_ONE -> Icons.Filled.AutoAwesome
-                            TasteSceneKind.TASTE_SCENE -> null
+                    val chipIcon = when (scene.kind) {
+                        TasteSceneKind.MY_WAVE -> if (scene.seed == OurWaveSeeds.LIBRARY_PLUS_ONE) {
+                            Icons.Filled.AutoAwesome
+                        } else {
+                            Icons.Filled.LibraryMusic
                         }
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        TasteSceneKind.LIBRARY_ONLY -> Icons.Filled.LibraryMusic
+                        TasteSceneKind.LIBRARY_PLUS_ONE -> Icons.Filled.AutoAwesome
+                        TasteSceneKind.TASTE_SCENE -> null
+                    }
+                    if (isMyWave) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = chipBg,
+                            border = BorderStroke(if (isActiveScene) 1.dp else 0.75.dp, chipBorder),
+                            modifier = Modifier
+                                .widthIn(max = maxMyWaveChipWidth)
+                                .clip(RoundedCornerShape(10.dp)),
                         ) {
                             Row(
+                                modifier = Modifier.height(IntrinsicSize.Min),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                if (chipIcon != null) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clickable(role = Role.Button, onClick = { onStartTasteSceneWave(scene) })
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (chipIcon != null) {
+                                            Icon(
+                                                imageVector = chipIcon,
+                                                contentDescription = null,
+                                                tint = if (isActiveScene) accent else colors.primary.copy(alpha = 0.85f),
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = scene.title,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isActiveScene) accent else colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (scene.subtitle.isNotBlank()) {
+                                        Text(
+                                            text = scene.subtitle,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .padding(vertical = 6.dp)
+                                        .width(1.dp)
+                                        .background(chipBorder.copy(alpha = 0.65f)),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .clickable(role = Role.Button, onClick = onOpenMyWaveConfig)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     Icon(
-                                        imageVector = chipIcon,
-                                        contentDescription = null,
-                                        tint = if (isActiveScene) accent else colors.primary.copy(alpha = 0.85f),
-                                        modifier = Modifier.size(13.dp),
+                                        imageVector = Icons.Filled.Tune,
+                                        contentDescription = "Настроить «Моё»",
+                                        tint = if (isActiveScene) accent else colors.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp),
                                     )
                                 }
-                                Text(
-                                    text = scene.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isActiveScene) accent else colors.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
-                            if (scene.subtitle.isNotBlank()) {
-                                Text(
-                                    text = scene.subtitle,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = chipBg,
+                            border = BorderStroke(if (isActiveScene) 1.dp else 0.75.dp, chipBorder),
+                            modifier = Modifier
+                                .widthIn(max = maxChipWidth)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button, onClick = { onStartTasteSceneWave(scene) })
+                                .pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (chipIcon != null) {
+                                        Icon(
+                                            imageVector = chipIcon,
+                                            contentDescription = null,
+                                            tint = if (isActiveScene) accent else colors.primary.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = scene.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isActiveScene) accent else colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (scene.subtitle.isNotBlank()) {
+                                    Text(
+                                        text = scene.subtitle,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }

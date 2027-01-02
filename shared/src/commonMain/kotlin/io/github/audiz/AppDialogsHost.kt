@@ -43,6 +43,7 @@ import io.github.audiz.ui.EqualizerDialog
 import io.github.audiz.ui.InAppUpdateDialog
 import io.github.audiz.ui.LogsDialog
 import io.github.audiz.ui.LyricsDialog
+import io.github.audiz.ui.MyWaveConfigDialog
 import io.github.audiz.ui.OnboardingActions
 import io.github.audiz.ui.OnboardingOverlay
 import io.github.audiz.ui.OnboardingUiState
@@ -288,6 +289,17 @@ internal fun AppDialogsHost(
                 if (current.openedFromPlayer) nav.updateMobilePlayerExpanded(true)
             },
             onOpenPlaylist = openPlayingPlaylist
+        )
+
+        AppDialog.MyWaveConfig -> MyWaveConfigDialog(
+            initialConfig = searchViewModel.myWaveConfig,
+            isOnlineAvailable = searchViewModel.currentAccessToken.isNotBlank() ||
+                searchViewModel.isYouTubeEnabled ||
+                searchViewModel.remoteWaveConnectionState.isConnected,
+            onLoadPreview = searchViewModel::loadMyWaveConfiguratorPreview,
+            onSave = searchViewModel::saveMyWaveConfig,
+            onStart = searchViewModel::startMyWaveWithConfig,
+            onDismiss = { onDialogChange(null) },
         )
 
         AppDialog.MediaLibrary -> PlaylistsDialog(

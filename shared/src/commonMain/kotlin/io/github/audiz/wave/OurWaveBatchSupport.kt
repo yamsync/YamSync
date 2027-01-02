@@ -113,6 +113,7 @@ internal object OurWaveBatchSupport {
         hookSourcesByTrackId: Map<String, String> = emptyMap(),
         shiftHookIds: Set<String> = emptySet(),
         diversityMode: WaveDiversityMode = WaveDiversityMode.AUTO,
+        extraTrackScoreOffset: ((FullTrackInfo) -> Float)? = null,
     ): OurWaveRanker.RankedWaveResult {
         val activeFamilyId = if (vectorMap != null) {
             val seedTrack = seedAnchorTracks.firstOrNull() ?: sessionMood.positiveAnchors.firstOrNull()
@@ -193,6 +194,7 @@ internal object OurWaveBatchSupport {
                 shiftHookIds = shiftHookIds,
                 audioFeaturesByTaste = audioFeaturesByTaste,
                 effectiveDiversity = effectiveDiversity,
+                extraTrackScoreOffset = extraTrackScoreOffset,
             )
         }
         return OurWaveRanker.rankAndDiversifyDetailed(
@@ -215,6 +217,7 @@ internal object OurWaveBatchSupport {
             experimentMode = fallbackExperimentMode,
             audioFeaturesByTaste = audioFeaturesByTaste,
             effectiveDiversity = effectiveDiversity,
+            extraTrackScoreOffset = extraTrackScoreOffset,
         )
     }
 

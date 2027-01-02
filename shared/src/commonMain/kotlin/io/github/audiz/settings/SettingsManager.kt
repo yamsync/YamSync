@@ -361,6 +361,9 @@ class SettingsManager(
     )
         private set
 
+    var myWaveConfig by mutableStateOf(loadMyWaveConfig())
+        private set
+
     var isTestingProxy by mutableStateOf(false)
         private set
 
@@ -419,6 +422,13 @@ class SettingsManager(
         saveAppConfig(AppConfigKeys.WAVE_DIVERSITY_MODE, mode.key)
     }
 
+    fun saveMyWaveConfig(config: io.github.audiz.wave.MyWaveConfig) {
+        val sanitized = config.sanitized()
+        if (myWaveConfig == sanitized) return
+        myWaveConfig = sanitized
+        saveAppConfig(AppConfigKeys.MY_WAVE_CONFIG, settingsJson.encodeToString(sanitized))
+    }
+
     suspend fun testProxyConnection(settings: ProxySettings) {
         isTestingProxy = true
         proxyTestResult = null
@@ -447,5 +457,11 @@ class SettingsManager(
         val raw = loadAppConfig(AppConfigKeys.PROXY_SETTINGS) ?: return ProxySettings()
         return runCatching { settingsJson.decodeFromString<ProxySettings>(raw) }
             .getOrDefault(ProxySettings())
+    }
+
+    private fun loadMyWaveConfig(): io.github.audiz.wave.MyWaveConfig {
+        val raw = loadAppConfig(AppConfigKeys.MY_WAVE_CONFIG) ?: return io.github.audiz.wave.MyWaveConfig.DEFAULT
+        return runCatching { settingsJson.decodeFromString<io.github.audiz.wave.MyWaveConfig>(raw).sanitized() }
+            .getOrDefault(io.github.audiz.wave.MyWaveConfig.DEFAULT)
     }
 }
