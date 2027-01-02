@@ -60,6 +60,7 @@ import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.models.WaveThemeCategory
 import io.github.audiz.models.WaveThemeOption
 import io.github.audiz.wave.WaveCatalogOrganizer
+import io.github.audiz.wave.WaveDiversityMode
 import io.github.audiz.wave.WaveEngineSource
 import io.github.audiz.wave.WaveGenreFamilyGroup
 
@@ -572,6 +573,97 @@ internal fun WaveThemesHeading(text: String) {
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
+}
+
+@Composable
+internal fun OurWaveDiversityCompactBar(
+    selectedMode: WaveDiversityMode,
+    onSelectMode: (WaveDiversityMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            val stacked = maxWidth < 340.dp
+            val segmentedToggle: @Composable (Boolean) -> Unit = { fillWidth ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.surfaceContainerHigh,
+                    modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WaveDiversityMode.entries.forEach { mode ->
+                            val selected = mode == selectedMode
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .then(if (fillWidth) Modifier.weight(1f) else Modifier)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) colors.primaryContainer else Color.Transparent)
+                                    .clickable(role = Role.RadioButton) { onSelectMode(mode) }
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .padding(horizontal = if (stacked) 6.dp else 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = mode.title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (stacked) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = "Разнообразие · ИИ+",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    segmentedToggle(true)
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Разнообразие · ИИ+",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    segmentedToggle(false)
+                }
+            }
+        }
+    }
 }
 
 @Composable

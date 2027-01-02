@@ -21,6 +21,7 @@ import io.github.audiz.models.ThematicWavePreset
 import io.github.audiz.models.WaveThemeCategory
 import io.github.audiz.models.WaveThemeOption
 import io.github.audiz.wave.WaveCatalogOrganizer
+import io.github.audiz.wave.WaveDiversityMode
 import io.github.audiz.wave.WaveEngineSource
 import io.github.audiz.wave.WaveGenreFamilyGroup
 import io.github.audiz.wave.WaveManager
@@ -37,6 +38,8 @@ internal data class WaveThemesUiState(
     val activeWaveSource: WaveEngineSource = WaveEngineSource.YANDEX,
     val isYouTubeEnabled: Boolean = false,
     val hasYandexAccessToken: Boolean = false,
+    val isRemoteWaveActive: Boolean = false,
+    val waveDiversityMode: WaveDiversityMode = WaveDiversityMode.AUTO,
     val isWaveMode: Boolean,
     val isWaveLoading: Boolean,
     val isWaveCatalogLoading: Boolean,
@@ -48,6 +51,7 @@ internal data class WaveThemesActions(
     val onLoadCatalog: (forceRefresh: Boolean) -> Unit,
     val onStartThematicWave: (title: String, seeds: List<String>) -> Unit,
     val onSelectWaveTheme: (ThematicWavePreset?) -> Unit,
+    val onSaveWaveDiversityMode: (WaveDiversityMode) -> Unit = {},
 )
 
 @Composable
@@ -169,6 +173,7 @@ internal fun WaveThemesDialog(
                                     state = state,
                                     filtered = filtered,
                                     categories = categories,
+                                    isSearching = isSearching,
                                     compact = compact,
                                     actions = actions,
                                     onDismiss = onDismiss,
@@ -276,6 +281,7 @@ private fun LazyListScope.waveQuickStreamsSection(
     state: WaveThemesUiState,
     filtered: WaveThemesFilteredContent,
     categories: List<WaveThemeCategory>,
+    isSearching: Boolean,
     compact: Boolean,
     actions: WaveThemesActions,
     onDismiss: () -> Unit,
@@ -315,6 +321,15 @@ private fun LazyListScope.waveQuickStreamsSection(
                     onDismiss()
                 },
             )
+        }
+        if (!isSearching && state.isRemoteWaveActive) {
+            item(key = "our_wave_diversity_bar") {
+                OurWaveDiversityCompactBar(
+                    selectedMode = state.waveDiversityMode,
+                    onSelectMode = actions.onSaveWaveDiversityMode,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
         }
     }
 

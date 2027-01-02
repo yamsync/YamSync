@@ -391,6 +391,8 @@ internal fun AppDialogsHost(
                     activeWaveSource = searchViewModel.activeWaveSource,
                     isYouTubeEnabled = searchViewModel.isYouTubeEnabled,
                     hasYandexAccessToken = searchViewModel.currentAccessToken.isNotBlank(),
+                    isRemoteWaveActive = searchViewModel.remoteWaveConnectionState.let { it.isConnected && it.isEnabled },
+                    waveDiversityMode = searchViewModel.waveDiversityMode,
                     isWaveMode = searchViewModel.isWaveMode,
                     isWaveLoading = searchViewModel.isWaveLoading,
                     isWaveCatalogLoading = searchViewModel.isWaveCatalogLoading,
@@ -401,6 +403,7 @@ internal fun AppDialogsHost(
                     onLoadCatalog = { forceRefresh -> searchViewModel.loadWaveCatalog(forceRefresh = forceRefresh) },
                     onStartThematicWave = { title, seeds -> searchViewModel.startThematicWave(title, seeds) },
                     onSelectWaveTheme = searchViewModel::selectWaveTheme,
+                    onSaveWaveDiversityMode = searchViewModel::saveWaveDiversityMode,
                 ),
                 onDismiss = { onDialogChange(null) },
             )
