@@ -95,6 +95,9 @@ internal class RemoteWaveCoordinator(
     var uiState by mutableStateOf(buildUiState())
         private set
 
+    var fallbackAudioModeState by mutableStateOf(RemoteAudioResolveMode.fromCode(client.currentFallbackAudioMode()))
+        private set
+
     val isAvailableForRequests: Boolean
         get() = client.isReadyForRequests()
 
@@ -174,7 +177,18 @@ internal class RemoteWaveCoordinator(
                         durationMs = durationMs,
                         forceRefresh = forceRefresh,
                     )
-                ) ?: return null
+                )
+                if (resp == null) {
+                    if (fallbackAudioModeState != fallbackAudioMode) {
+                        scope.launch {
+                            refreshUiState()
+                            if (!isFallbackAudioEnabled) {
+                                onManagedYouTubeAccessChanged?.invoke(false, false)
+                            }
+                        }
+                    }
+                    return null
+                }
                 if (!resp.status.equals("ok", ignoreCase = true)) return null
                 val streamUrl = resp.streamUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
                 val contentLength = resp.contentLength?.takeIf { it > 0L } ?: return null
@@ -503,7 +517,11 @@ internal class RemoteWaveCoordinator(
                 if (resp.updateAvailable) {
                     onUpdateAvailable?.invoke()
                 }
-                client.syncFallbackAudioMode(resp.fallbackAudioMode)
+                val wasFallbackEnabled = isFallbackAudioEnabled
+                val fallbackChanged = client.syncFallbackAudioMode(resp.fallbackAudioMode)
+                if (fallbackChanged) {
+                    refreshUiState()
+                }
                 val ytDelta = client.syncManagedYouTubeExpiry(resp.ytExpiresAt)
                 if (ytDelta.changed) {
                     if (ytDelta.isActiveNow) {
@@ -519,6 +537,8 @@ internal class RemoteWaveCoordinator(
                     } else {
                         onManagedYouTubeAccessChanged?.invoke(ytDelta.isActiveNow, ytDelta.shouldAutoEnableYouTube)
                     }
+                } else if (wasFallbackEnabled && !isFallbackAudioEnabled) {
+                    onManagedYouTubeAccessChanged?.invoke(false, false)
                 }
                 tracks to resp
             }
@@ -711,6 +731,7 @@ internal class RemoteWaveCoordinator(
     }
 
     private fun refreshUiState() {
+        fallbackAudioModeState = RemoteAudioResolveMode.fromCode(client.currentFallbackAudioMode())
         uiState = buildUiState()
     }
 

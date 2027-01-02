@@ -1056,6 +1056,7 @@ class RemoteWaveClientTest {
             assertEquals(audioPayload.size.toLong(), meta.totalSizeBytes)
             assertTrue(meta.aesKey.isEmpty())
             assertFalse(meta.isExternalOverride)
+            assertTrue(meta.isRemoteAudioFallback)
             assertEquals("$baseUrl/cdn/cover.jpg", meta.resolvedCoverUrl)
 
             // Studio cover from resolver is preferred over YouTube thumbnail even when YouTube is enabled

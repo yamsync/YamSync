@@ -779,6 +779,7 @@ class MediaStreamClient(
                             result = bytes,
                             type = current.codec,
                             bitrate = current.bitrateKbps,
+                            isRemoteAudioFallback = true,
                         )
                     }
                 } else if (attempt == 1 && response.status.value in setOf(403, 404, 410)) {
@@ -805,6 +806,7 @@ class MediaStreamClient(
             codec = codec.ifBlank { "mp3" },
             bitrate = bitrateKbps,
             totalSizeBytes = contentLength,
+            isRemoteAudioFallback = true,
             resolvedCoverUrl = coverUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") },
         )
 

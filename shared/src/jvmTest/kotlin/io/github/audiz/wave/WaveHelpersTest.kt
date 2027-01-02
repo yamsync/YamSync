@@ -961,9 +961,10 @@ class WaveHelpersTest {
     }
 
     @Test
-    fun trackSourceShortLabelUsesWebForExternalTracks() {
-        assertEquals("WEB", resolveTrackSourceShortLabel("yt:dQw4w9WgXcQ", isLocalTrack = false))
-        assertEquals("WEB · выкл", resolveTrackSourceShortLabel("liked:yt:dQw4w9WgXcQ", isLocalTrack = false))
+    fun trackSourceShortLabelDistinguishesYouTubeAndWebFallback() {
+        assertEquals("YT", resolveTrackSourceShortLabel("yt:dQw4w9WgXcQ", isLocalTrack = false, isRemoteFallback = false))
+        assertEquals("WEB", resolveTrackSourceShortLabel("yt:dQw4w9WgXcQ", isLocalTrack = false, isRemoteFallback = true))
+        assertEquals("YT · выкл", resolveTrackSourceShortLabel("liked:yt:dQw4w9WgXcQ", isLocalTrack = false))
         assertEquals("SC", resolveTrackSourceShortLabel("sc:12345", isLocalTrack = false))
         assertEquals("Диск", resolveTrackSourceShortLabel("local:/music/a.mp3", isLocalTrack = true))
         assertEquals("ЯМ", resolveTrackSourceShortLabel("12345678", isLocalTrack = false))

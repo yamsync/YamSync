@@ -31,15 +31,16 @@ fun resolveTrackSourceShortLabel(
     trackId: String?,
     isLocalTrack: Boolean,
     isOverridden: Boolean = false,
+    isRemoteFallback: Boolean = false,
 ): String? {
     val trimmed = trackId?.trim().orEmpty()
     if (trimmed.isEmpty()) return null
     return when {
         isLocalTrack || trimmed.startsWith("local:") -> "Диск"
-        isYouTubeTrackId(trimmed) -> "WEB"
+        isYouTubeTrackId(trimmed) -> if (isRemoteFallback) "WEB" else "YT"
         isSoundCloudTrackId(trimmed) -> "SC"
         isOverridden -> "FckCensor"
-        trimmed.startsWith(UNAVAILABLE_LIKED_YOUTUBE_PREFIX) -> "WEB · выкл"
+        trimmed.startsWith(UNAVAILABLE_LIKED_YOUTUBE_PREFIX) -> "YT · выкл"
         trimmed.startsWith(UNAVAILABLE_LIKED_SOUNDCLOUD_PREFIX) -> "SC · выкл"
         trimmed.startsWith(UNAVAILABLE_LIKED_PREFIX) -> "Офлайн"
         else -> "ЯМ"

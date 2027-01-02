@@ -384,6 +384,7 @@ actual object LocalStreamProxy {
                     bitrate = session.meta.bitrate,
                     loudnessDb = session.meta.loudnessDb,
                     isExternalOverride = session.meta.isExternalOverride,
+                    isRemoteAudioFallback = session.meta.isRemoteAudioFallback,
                 )
             } catch (e: CancellationException) {
                 throw e

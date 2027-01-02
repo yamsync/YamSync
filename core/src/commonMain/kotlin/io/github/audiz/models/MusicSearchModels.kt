@@ -524,6 +524,7 @@ data class TrackStreamMeta(
     val loudnessDb: Double? = null,
     val durationMs: Long? = null,
     val isExternalOverride: Boolean = false,
+    val isRemoteAudioFallback: Boolean = false,
     val resolvedCoverUrl: String? = null,
 )
 

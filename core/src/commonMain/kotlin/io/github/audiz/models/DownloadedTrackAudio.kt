@@ -6,6 +6,7 @@ data class DownloadedTrackAudio(
     val bitrate: Int? = null,
     val loudnessDb: Double? = null,
     val isExternalOverride: Boolean = false,
+    val isRemoteAudioFallback: Boolean = false,
 ) {
     val audioBytes: ByteArray get() = result
     val codec: String get() = type
@@ -18,6 +19,7 @@ data class DownloadedTrackAudio(
         if (bitrate != other.bitrate) return false
         if (loudnessDb != other.loudnessDb) return false
         if (isExternalOverride != other.isExternalOverride) return false
+        if (isRemoteAudioFallback != other.isRemoteAudioFallback) return false
         return true
     }
 
@@ -27,6 +29,7 @@ data class DownloadedTrackAudio(
         res = 31 * res + (bitrate ?: 0)
         res = 31 * res + (loudnessDb?.hashCode() ?: 0)
         res = 31 * res + isExternalOverride.hashCode()
+        res = 31 * res + isRemoteAudioFallback.hashCode()
         return res
     }
 }

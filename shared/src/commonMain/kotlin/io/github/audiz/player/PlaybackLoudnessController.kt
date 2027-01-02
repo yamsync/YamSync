@@ -14,6 +14,7 @@ import kotlin.math.round
 
 internal data class ResolvedStreamInfo(
     val isExternalOverride: Boolean,
+    val isRemoteAudioFallback: Boolean = false,
     val totalSizeBytes: Long,
     val bitrate: Int?,
 )

@@ -219,6 +219,7 @@ fun App(
         },
         io.github.audiz.ui.LocalPlaylistTrackKeys provides playlistTrackKeys,
         io.github.audiz.ui.LocalToggleTrackLike provides searchViewModel::toggleLikeTrack,
+        io.github.audiz.ui.LocalIsRemoteFallbackTrack provides searchViewModel::isTrackResolvedAsWebFallback,
     ) {
     MaterialTheme(colorScheme = colors) {
         Surface(

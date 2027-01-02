@@ -198,6 +198,7 @@ internal class PlayerPresentationCoordinator(
             isDisliked = !isLocal && isCurrentTrackDisliked,
             isLocalTrack = isLocal,
             isOverriddenStream = !isLocal && playbackManager.isCurrentStreamOverridden,
+            isRemoteFallbackStream = !isLocal && playbackManager.isCurrentStreamRemoteFallback,
             canSaveTrack = trackId != null && !isLocal,
             isSavedToDisk = !isLocal && library?.savedToDisk == true,
             isSavingToDisk = !isLocal && downloadManager.isCurrentTrackSavingToDisk,

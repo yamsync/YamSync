@@ -568,6 +568,16 @@ class SearchViewModel(private val repository: MusicRepository = MusicRepository(
 
     fun isTrackLiked(track: FullTrackInfo): Boolean = playlistManager.isTrackLiked(track)
 
+    fun isTrackResolvedAsWebFallback(trackId: String): Boolean {
+        if (!io.github.audiz.external.isYouTubeTrackId(trackId)) return false
+        playbackManager.resolvedRemoteFallbackForTrack(trackId)?.let { return it }
+        return when (waveRuntime.remoteWaveCoordinator.fallbackAudioModeState) {
+            io.github.audiz.external.RemoteAudioResolveMode.OFF -> false
+            io.github.audiz.external.RemoteAudioResolveMode.FALLBACK_ONLY -> !settingsManager.isYouTubeEnabled
+            io.github.audiz.external.RemoteAudioResolveMode.PREFER -> true
+        }
+    }
+
     val isCurrentTrackLiked: Boolean get() = playerPresentation.isCurrentTrackLiked
     val isCurrentTrackDisliked: Boolean get() = playerPresentation.isCurrentTrackDisliked
     val playlistsVersion: Long get() = playlistManager.playlistsVersion

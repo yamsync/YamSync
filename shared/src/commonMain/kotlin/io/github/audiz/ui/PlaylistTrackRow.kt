@@ -50,6 +50,7 @@ internal val LocalLikedTrackIds = compositionLocalOf<Set<String>> { emptySet() }
 internal val LocalIsTrackLiked = compositionLocalOf<((FullTrackInfo) -> Boolean)?> { null }
 internal val LocalPlaylistTrackKeys = compositionLocalOf<Set<String>> { emptySet() }
 internal val LocalToggleTrackLike = compositionLocalOf<((FullTrackInfo) -> Unit)?> { null }
+internal val LocalIsRemoteFallbackTrack = compositionLocalOf<(String) -> Boolean> { { false } }
 
 internal fun isTrackLikedInSet(track: FullTrackInfo, likedIds: Set<String>): Boolean {
     if (likedIds.isEmpty()) return false
@@ -130,9 +131,15 @@ internal fun PlaylistTrackRow(
     val isUnavailable = isUnavailableLikedTrackId(track.id)
     val contentAlpha = if (isUnavailable) 0.52f else 1f
     val isOverridden = LocalTrackOverrideCatalog.current?.hasAudioOverride(track.id) == true
-    val sourceWatermark = remember(track.id, track.realId, isOverridden) {
+    val isRemoteFallback = LocalIsRemoteFallbackTrack.current.invoke(track.id)
+    val sourceWatermark = remember(track.id, track.realId, isOverridden, isRemoteFallback) {
         val isLocal = isLocalTrackId(track.id) || isLocalTrackId(track.realId)
-        resolveTrackSourceShortLabel(track.id, isLocal, isOverridden = isOverridden)
+        resolveTrackSourceShortLabel(
+            trackId = track.id,
+            isLocalTrack = isLocal,
+            isOverridden = isOverridden,
+            isRemoteFallback = isRemoteFallback,
+        )
             ?.takeIf { it != "ЯМ" }
             ?.uppercase()
     }

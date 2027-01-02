@@ -1,6 +1,7 @@
 package io.github.audiz.player
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.audiz.AppConfigKeys
@@ -99,6 +100,19 @@ class PlaybackManager(
         private set
     var isCurrentStreamOverridden by mutableStateOf(false)
         private set
+    var isCurrentStreamRemoteFallback by mutableStateOf(false)
+        private set
+    private val resolvedRemoteFallbackByTrackId = mutableStateMapOf<String, Boolean>()
+
+    fun resolvedRemoteFallbackForTrack(trackId: String): Boolean? = resolvedRemoteFallbackByTrackId[trackId]
+
+    private fun recordResolvedRemoteFallback(targetTrackId: String, isRemoteFallback: Boolean) {
+        if (!isYouTubeTrackId(targetTrackId)) return
+        if (resolvedRemoteFallbackByTrackId.size >= 256 && targetTrackId !in resolvedRemoteFallbackByTrackId) {
+            resolvedRemoteFallbackByTrackId.keys.firstOrNull()?.let { resolvedRemoteFallbackByTrackId.remove(it) }
+        }
+        resolvedRemoteFallbackByTrackId[targetTrackId] = isRemoteFallback
+    }
     var coverUri by mutableStateOf<String?>(null)
         private set
     var volume by mutableStateOf(loadAppConfig(AppConfigKeys.PLAYER_VOLUME)?.toFloatOrNull() ?: 1f)
@@ -646,6 +660,7 @@ class PlaybackManager(
         bitrate = null
         isCurrentTrackHQ = false
         isCurrentStreamOverridden = false
+        isCurrentStreamRemoteFallback = false
         // Оставляем PAUSED на время переключения, чтобы не гасить Android foreground service между треками.
         systemMediaControls.updatePlaybackState(false, true, 0L)
     }
@@ -720,7 +735,7 @@ class PlaybackManager(
         loudnessController.resolveKnownDurationMs(*trackIds)
 
     internal fun handleStreamMetaResolved(resolvedTrackId: String, meta: TrackStreamMeta) {
-        if (isYouTubeTrackId(resolvedTrackId)) {
+        if (isYouTubeTrackId(resolvedTrackId) && !meta.isRemoteAudioFallback) {
             onYouTubeAvailable?.invoke()
         }
         val loudnessDb = meta.loudnessDb
@@ -733,11 +748,13 @@ class PlaybackManager(
         }
         val streamInfo = ResolvedStreamInfo(
             isExternalOverride = meta.isExternalOverride,
+            isRemoteAudioFallback = meta.isRemoteAudioFallback,
             totalSizeBytes = meta.totalSizeBytes,
             bitrate = meta.bitrate,
         )
         scope.launch {
             loudnessController.cacheStreamInfo(resolvedTrackId, streamInfo)
+            recordResolvedRemoteFallback(resolvedTrackId, meta.isRemoteAudioFallback)
 
             val isCurrentTrack = PlaybackQueueManager.isSameTrackId(trackId, resolvedTrackId)
             if (isCurrentTrack) {
@@ -790,6 +807,7 @@ class PlaybackManager(
 
     private fun applyResolvedStreamInfo(info: ResolvedStreamInfo, knownDurationMs: Long? = null) {
         isCurrentStreamOverridden = info.isExternalOverride
+        isCurrentStreamRemoteFallback = info.isRemoteAudioFallback
         if (info.totalSizeBytes > 0L) {
             currentPlayingSizeBytes = info.totalSizeBytes
         }
@@ -959,6 +977,7 @@ class PlaybackManager(
         currentPlayingSizeBytes = null
         isCurrentTrackHQ = false
         isCurrentStreamOverridden = false
+        isCurrentStreamRemoteFallback = false
         preloader.reset()
         queueManager.clearAll()
         systemMediaControls.clear()
@@ -1221,6 +1240,7 @@ class PlaybackManager(
                     currentPlayingSizeBytes = withContext(DispatcherIO) { getFileSize(existingFilePath).takeIf { it > 0 } }
                     isCurrentTrackHQ = (selectedQuality == "2") && existingFilePath.contains("HQ", ignoreCase = true)
                     isCurrentStreamOverridden = false
+                    isCurrentStreamRemoteFallback = false
                     val resolvedDur = resolveKnownDurationMs(targetTrackId)
                     positionMs = 0L
                     durationMs = resolvedDur
@@ -1454,6 +1474,7 @@ class PlaybackManager(
                     artistName = cleanArtist
                     currentPlayingFilePath = existingFilePath
                     isCurrentStreamOverridden = false
+                    isCurrentStreamRemoteFallback = false
                     positionMs = 0L
                     durationMs = knownDuration
                     authoritativeDurationMs = knownDuration
@@ -1976,6 +1997,7 @@ class PlaybackManager(
         bitrate = DownloadedAudioWriter.defaultBitrate(quality)
         isCurrentTrackHQ = (quality == "2")
         isCurrentStreamOverridden = false
+        isCurrentStreamRemoteFallback = false
         currentPlayingFilePath = null
         currentPlayingSizeBytes = null
         loudnessController.cachedStreamInfo(streamTrackId)?.let { cachedMeta ->
@@ -2109,6 +2131,8 @@ class PlaybackManager(
         bitrate = DownloadedAudioWriter.resolveBitrate(audio, durationMs) ?: DownloadedAudioWriter.defaultBitrate(quality)
         isCurrentTrackHQ = (quality == "2")
         isCurrentStreamOverridden = audio.isExternalOverride
+        isCurrentStreamRemoteFallback = audio.isRemoteAudioFallback
+        recordResolvedRemoteFallback(forTrackId, audio.isRemoteAudioFallback)
     }
 
     internal fun effectiveCrossfadeMs(totalDurationMs: Long): Long {
