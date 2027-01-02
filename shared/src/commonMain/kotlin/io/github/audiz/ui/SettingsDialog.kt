@@ -415,11 +415,12 @@ private enum class SettingsSection(
             tags.joinToString(" · ")
         }
         MyWave -> buildList {
-            if (state.remoteWaveState.isConnected && state.remoteWaveState.isEnabled) {
+            val remoteActive = state.remoteWaveState.isConnected && state.remoteWaveState.isEnabled
+            if (remoteActive) {
                 add(if (state.remoteWaveState.abTestEnabled) "ИИ+ (A/B)" else "ИИ+")
-            }
-            if (state.waveDiversityMode != io.github.audiz.wave.WaveDiversityMode.AUTO) {
-                add(state.waveDiversityMode.title)
+                if (state.waveDiversityMode != io.github.audiz.wave.WaveDiversityMode.AUTO) {
+                    add(state.waveDiversityMode.title)
+                }
             }
             if (state.waveLoopProtectionEnabled) add("Анти-повтор")
         }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "Защита от повторов и настройки волны"

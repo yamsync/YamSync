@@ -130,13 +130,40 @@ internal enum class SettingsBlock {
 
 @Composable
 private fun WaveDiversitySettings(state: SettingsState, actions: SettingsActions) {
+    val isRemoteWaveActive = state.remoteWaveState.isConnected && state.remoteWaveState.isEnabled
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Разнообразие волны", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "Разнообразие (Наша Волна)",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            ) {
+                Text(
+                    text = "Только ИИ+",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+        }
         Text(
-            text = state.waveDiversityMode.description,
+            text = "${state.waveDiversityMode.description} Не влияет на стандартную Мою Волну Яндекса.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -165,6 +192,13 @@ private fun WaveDiversitySettings(state: SettingsState, actions: SettingsActions
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                 )
             }
+        }
+        if (!isRemoteWaveActive) {
+            Text(
+                text = "Сейчас ИИ+ не активен — выбор применится после подключения сервера рекомендаций ниже.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+            )
         }
     }
 }
