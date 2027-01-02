@@ -4,4 +4,4 @@ import io.github.audiz.network.ProxySettings
 
 actual fun createPlatformAppUpdater(
     proxyProvider: () -> ProxySettings?,
-): PlatformAppUpdater = UnsupportedPlatformAppUpdater
+): PlatformAppUpdater = DesktopAppUpdater(proxyProvider = proxyProvider)

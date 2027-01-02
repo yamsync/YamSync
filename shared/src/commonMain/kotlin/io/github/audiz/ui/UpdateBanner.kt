@@ -34,7 +34,9 @@ fun UpdateBanner(
             is InAppUpdateState.Checking,
             is InAppUpdateState.Downloading,
             is InAppUpdateState.Verifying -> "Загрузка…"
+            is InAppUpdateState.Installing -> "Установка…"
             is InAppUpdateState.ReadyToInstall -> "Установить"
+            is InAppUpdateState.RestartRequired -> "Перезапустить"
             else -> "Обновить"
         }
     } else {
@@ -114,6 +116,14 @@ fun UpdateBanner(
         if (canInstallInApp && inAppUpdateState is InAppUpdateState.Downloading) {
             LinearProgressIndicator(
                 progress = { (inAppUpdateState.percent / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 8.dp)
+                    .height(3.dp),
+            )
+        } else if (canInstallInApp && inAppUpdateState is InAppUpdateState.Installing) {
+            LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)

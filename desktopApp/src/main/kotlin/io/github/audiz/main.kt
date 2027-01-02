@@ -50,9 +50,11 @@ fun main(args: Array<String>) {
     }
 
     // 2. Фоновый поток IPC-сервера для приёма ссылок от других процессов
+    val ipcServerSocket = java.util.concurrent.atomic.AtomicReference<ServerSocket?>(null)
     val serverThread = Thread {
         try {
             val serverSocket = ServerSocket(IPC_PORT, 50, InetAddress.getByName("127.0.0.1"))
+            ipcServerSocket.set(serverSocket)
             while (!Thread.currentThread().isInterrupted) {
                 val client = serverSocket.accept()
                 Thread {
@@ -147,23 +149,38 @@ fun main(args: Array<String>) {
             size = DpSize(initialWidth, initialHeight)
         )
 
+        fun performCleanExit() {
+            if (windowState.placement == WindowPlacement.Floating) {
+                val w = windowState.size.width.value
+                val h = windowState.size.height.value
+                if (w.isFinite() && h.isFinite() && w >= minWidth.value && h >= minHeight.value) {
+                    saveAppConfig(AppConfigKeys.WINDOW_WIDTH, w.toString())
+                    saveAppConfig(AppConfigKeys.WINDOW_HEIGHT, h.toString())
+                }
+            }
+            val isMax = windowState.placement == WindowPlacement.Maximized
+            saveAppConfig(AppConfigKeys.WINDOW_IS_MAXIMIZED, isMax.toString())
+            runCatching { ipcServerSocket.get()?.close() }
+
+            exitApplication()
+            exitProcess(0)
+        }
+
+        DisposableEffect(Unit) {
+            val handler: () -> Unit = {
+                javax.swing.SwingUtilities.invokeLater { performCleanExit() }
+            }
+            DesktopAppLifecycle.exitHandler = handler
+            onDispose {
+                if (DesktopAppLifecycle.exitHandler === handler) {
+                    DesktopAppLifecycle.exitHandler = null
+                }
+            }
+        }
+
         Window(
             state = windowState,
-            onCloseRequest = {
-                if (windowState.placement == WindowPlacement.Floating) {
-                    val w = windowState.size.width.value
-                    val h = windowState.size.height.value
-                    if (w.isFinite() && h.isFinite() && w >= minWidth.value && h >= minHeight.value) {
-                        saveAppConfig(AppConfigKeys.WINDOW_WIDTH, w.toString())
-                        saveAppConfig(AppConfigKeys.WINDOW_HEIGHT, h.toString())
-                    }
-                }
-                val isMax = windowState.placement == WindowPlacement.Maximized
-                saveAppConfig(AppConfigKeys.WINDOW_IS_MAXIMIZED, isMax.toString())
-
-                exitApplication()
-                exitProcess(0)
-            },
+            onCloseRequest = ::performCleanExit,
             title = "YamSync",
             icon = painterResource("icon.png"),
             onKeyEvent = { event ->

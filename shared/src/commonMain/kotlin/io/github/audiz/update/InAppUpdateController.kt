@@ -21,6 +21,7 @@ class InAppUpdateController(
     private var activeJob: Job? = null
     private var activeRunId: Long = 0L
     private var verifiedUpdate: DownloadedUpdate? = null
+    private var installedVersionPendingRestart: String? = null
 
     val isSupported: Boolean
         get() = installer.isInAppUpdateSupported
@@ -36,10 +37,17 @@ class InAppUpdateController(
         if (activeJob?.isActive == true) return
 
         val knownVersion = updateManager.latestUpdate?.version ?: updateManager.availableUpdate?.version
+        val pendingRestart = installedVersionPendingRestart
+        if (pendingRestart != null && (knownVersion == null || pendingRestart == knownVersion)) {
+            targetVersion = pendingRestart
+            state = InAppUpdateState.RestartRequired(pendingRestart)
+            return
+        }
+
         val ready = verifiedUpdate
         if (ready != null && (knownVersion == null || ready.version == knownVersion)) {
             targetVersion = ready.version
-            proceedToInstall(ready)
+            launchInstall(ready)
             return
         }
 
@@ -50,11 +58,11 @@ class InAppUpdateController(
         // CoroutineStart.LAZY ensures activeJob is assigned before an immediate/unconfined body can finish.
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val result = installer.downloadAndVerifyApk(
+                val result = installer.downloadAndVerifyPackage(
                     releaseApiUrl = UpdateManager.LATEST_RELEASE_API,
                     currentVersion = currentVersion,
                     onStage = { stage ->
-                        if (activeRunId != runId) return@downloadAndVerifyApk
+                        if (activeRunId != runId) return@downloadAndVerifyPackage
                         state = when (stage) {
                             UpdateDownloadProgress.Checking -> InAppUpdateState.Checking
                             is UpdateDownloadProgress.Downloading -> {
@@ -77,7 +85,7 @@ class InAppUpdateController(
                     onSuccess = { downloaded ->
                         verifiedUpdate = downloaded
                         targetVersion = downloaded.version
-                        proceedToInstall(downloaded)
+                        executeInstall(downloaded, runId)
                     },
                     onFailure = { error ->
                         if (error is CancellationException) throw error
@@ -118,11 +126,33 @@ class InAppUpdateController(
 
     fun installReady() {
         if (!installer.isInAppUpdateSupported) return
+        if (activeJob?.isActive == true) return
         val ready = verifiedUpdate
         if (ready != null) {
-            proceedToInstall(ready)
+            launchInstall(ready)
         } else {
             startUpdate()
+        }
+    }
+
+    fun restartApplication() {
+        if (!installer.isInAppUpdateSupported) return
+        val version = (state as? InAppUpdateState.RestartRequired)?.version
+            ?: installedVersionPendingRestart
+            ?: targetVersion
+            ?: ""
+        state = InAppUpdateState.Installing(
+            version = version,
+            message = "Перезапуск приложения…",
+            cancellable = false,
+        )
+        installer.restartApplication().onFailure { error ->
+            state = InAppUpdateState.Error(
+                message = error.message?.takeIf { it.isNotBlank() }
+                    ?: "Обновление установлено, но не удалось перезапустить приложение автоматически. Перезапустите YamSync вручную.",
+                canRetry = false,
+                fallbackToBrowser = false,
+            )
         }
     }
 
@@ -131,7 +161,7 @@ class InAppUpdateController(
         if (!installer.canInstallPackages()) return
         val ready = verifiedUpdate
         if (ready != null) {
-            proceedToInstall(ready)
+            launchInstall(ready)
         } else {
             startUpdate()
         }
@@ -140,7 +170,7 @@ class InAppUpdateController(
     fun onPermissionSettingsUnavailable() {
         if (state !is InAppUpdateState.PermissionRequired) return
         state = InAppUpdateState.Error(
-            message = "Не удалось открыть системные настройки установки. Разрешите установку вручную или скачайте APK с GitHub.",
+            message = "Не удалось открыть системные настройки установки. Разрешите установку вручную или скачайте обновление с GitHub.",
             canRetry = false,
             fallbackToBrowser = true,
         )
@@ -155,6 +185,7 @@ class InAppUpdateController(
     fun dismiss() {
         if (state is InAppUpdateState.Error ||
             state is InAppUpdateState.ReadyToInstall ||
+            state is InAppUpdateState.RestartRequired ||
             state is InAppUpdateState.PermissionRequired
         ) {
             state = InAppUpdateState.Idle
@@ -176,16 +207,71 @@ class InAppUpdateController(
         }
     }
 
-    private fun proceedToInstall(downloaded: DownloadedUpdate) {
+    private fun launchInstall(downloaded: DownloadedUpdate) {
         if (!installer.canInstallPackages()) {
             state = InAppUpdateState.PermissionRequired
             return
         }
-        state = InAppUpdateState.ReadyToInstall(version = downloaded.version)
-        installer.launchInstaller(downloaded.filePath).onFailure { error ->
-            verifiedUpdate = null
-            state = error.toUpdateErrorState()
+        val runId = ++activeRunId
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                executeInstall(downloaded, runId)
+            } catch (e: CancellationException) {
+                if (activeRunId == runId) {
+                    state = InAppUpdateState.Idle
+                }
+                throw e
+            } catch (e: Exception) {
+                if (activeRunId == runId) {
+                    state = e.toUpdateErrorState()
+                }
+            } finally {
+                if (activeRunId == runId) {
+                    activeJob = null
+                }
+            }
         }
+        activeJob = job
+        job.start()
+    }
+
+    private suspend fun executeInstall(downloaded: DownloadedUpdate, runId: Long) {
+        if (!installer.canInstallPackages()) {
+            state = InAppUpdateState.PermissionRequired
+            return
+        }
+        state = InAppUpdateState.Installing(
+            version = downloaded.version,
+            message = installer.installingHint,
+            cancellable = installer.isInstallCancellable,
+        )
+        val result = installer.installPackage(downloaded)
+        if (activeRunId != runId) return
+        result.fold(
+            onSuccess = { outcome ->
+                state = when (outcome) {
+                    UpdateInstallResult.LaunchedExternalInstaller,
+                    UpdateInstallResult.CancelledByUser -> InAppUpdateState.ReadyToInstall(downloaded.version)
+                    UpdateInstallResult.RestartRequired -> {
+                        installedVersionPendingRestart = downloaded.version
+                        InAppUpdateState.RestartRequired(downloaded.version)
+                    }
+                    UpdateInstallResult.ExitingForUpdate -> InAppUpdateState.Installing(
+                        version = downloaded.version,
+                        message = "Запуск установщика… Приложение закроется автоматически.",
+                        cancellable = false,
+                    )
+                }
+            },
+            onFailure = { error ->
+                if (error is CancellationException) throw error
+                val typed = error as? InAppUpdateException
+                if (typed == null || typed.canRetry) {
+                    verifiedUpdate = null
+                }
+                state = error.toUpdateErrorState()
+            },
+        )
     }
 
     private fun Throwable.toUpdateErrorState(): InAppUpdateState.Error {

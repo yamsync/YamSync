@@ -18,19 +18,25 @@ class InAppUpdateControllerTest {
 
     private class FakePlatformAppUpdater(
         override val isInAppUpdateSupported: Boolean = true,
+        override val installingHint: String? = null,
+        override val isInstallCancellable: Boolean = false,
         var installPermissionGranted: Boolean = true,
         var downloadBlock: suspend (onStage: (UpdateDownloadProgress) -> Unit) -> Result<DownloadedUpdate> = {
             Result.success(DownloadedUpdate("1.2.10", "/cache/updates/yamsync-1.2.10.apk", 13_000_000L))
         },
-        var launchResult: Result<Unit> = Result.success(Unit),
+        var installBlock: suspend (DownloadedUpdate) -> Result<UpdateInstallResult> = {
+            Result.success(UpdateInstallResult.LaunchedExternalInstaller)
+        },
+        var restartResult: Result<Unit> = Result.success(Unit),
     ) : PlatformAppUpdater {
         var downloadCalls = 0
         val launchedPaths = mutableListOf<String>()
+        var restartCalls = 0
         var cleanupCalls = 0
 
         override fun canInstallPackages(): Boolean = installPermissionGranted
 
-        override suspend fun downloadAndVerifyApk(
+        override suspend fun downloadAndVerifyPackage(
             releaseApiUrl: String,
             currentVersion: String,
             onStage: (UpdateDownloadProgress) -> Unit,
@@ -39,9 +45,14 @@ class InAppUpdateControllerTest {
             return downloadBlock(onStage)
         }
 
-        override fun launchInstaller(filePath: String): Result<Unit> {
-            launchedPaths.add(filePath)
-            return launchResult
+        override suspend fun installPackage(update: DownloadedUpdate): Result<UpdateInstallResult> {
+            launchedPaths.add(update.filePath)
+            return installBlock(update)
+        }
+
+        override fun restartApplication(): Result<Unit> {
+            restartCalls++
+            return restartResult
         }
 
         override fun cleanupStaleUpdates(keepVersion: String?) {
@@ -99,6 +110,8 @@ class InAppUpdateControllerTest {
 
         // Repeated start for the same verified version reuses cache without re-downloading.
         controller.startUpdate()
+        yield()
+        yield()
         assertEquals(1, updater.downloadCalls)
         assertEquals(2, updater.launchedPaths.size)
     }
@@ -122,12 +135,93 @@ class InAppUpdateControllerTest {
         assertEquals(InAppUpdateState.PermissionRequired, controller.state)
         assertTrue(updater.launchedPaths.isEmpty())
 
-        // Permission granted: installs cached APK immediately without downloading again.
+        // Permission granted: installs cached package immediately without downloading again.
         updater.installPermissionGranted = true
         controller.onInstallPermissionResult()
+        yield()
+        yield()
         assertEquals(InAppUpdateState.ReadyToInstall("1.2.10"), controller.state)
         assertEquals(1, updater.downloadCalls)
         assertEquals(listOf("/cache/updates/yamsync-1.2.10.apk"), updater.launchedPaths)
+    }
+
+    @Test
+    fun linuxDebInstallTransitionsToRestartRequiredAndRestartsApp(): Unit = runBlocking {
+        val updater = FakePlatformAppUpdater(
+            installingHint = "Подтвердите установку…",
+            isInstallCancellable = true,
+            downloadBlock = {
+                Result.success(DownloadedUpdate("1.4.2", "/cache/updates/yamsync_1.4.2_amd64.deb", 74_000_000L))
+            },
+            installBlock = { Result.success(UpdateInstallResult.RestartRequired) },
+        )
+        val manager = createUpdateManager("1.4.2")
+        manager.checkForUpdates()
+        val controller = InAppUpdateController(manager, updater, this, currentVersion = "1.4.1")
+
+        controller.startUpdate()
+        yield()
+        yield()
+        assertEquals(InAppUpdateState.RestartRequired("1.4.2"), controller.state)
+
+        // Dismissing with "Позже" and clicking update again reopens RestartRequired without re-downloading.
+        controller.dismiss()
+        assertEquals(InAppUpdateState.Idle, controller.state)
+        controller.startUpdate()
+        assertEquals(InAppUpdateState.RestartRequired("1.4.2"), controller.state)
+        assertEquals(1, updater.downloadCalls)
+
+        controller.restartApplication()
+        assertEquals(1, updater.restartCalls)
+        val installing = assertIs<InAppUpdateState.Installing>(controller.state)
+        assertFalse(installing.cancellable)
+    }
+
+    @Test
+    fun polkitCancelReturnsToReadyToInstallAndAllowsRetryWithoutRedownload(): Unit = runBlocking {
+        val updater = FakePlatformAppUpdater(
+            downloadBlock = {
+                Result.success(DownloadedUpdate("1.4.2", "/cache/updates/yamsync_1.4.2_amd64.deb", 74_000_000L))
+            },
+            installBlock = { Result.success(UpdateInstallResult.CancelledByUser) },
+        )
+        val manager = createUpdateManager("1.4.2")
+        manager.checkForUpdates()
+        val controller = InAppUpdateController(manager, updater, this, currentVersion = "1.4.1")
+
+        controller.startUpdate()
+        yield()
+        yield()
+        assertEquals(InAppUpdateState.ReadyToInstall("1.4.2"), controller.state)
+        assertEquals(1, updater.downloadCalls)
+
+        updater.installBlock = { Result.success(UpdateInstallResult.RestartRequired) }
+        controller.installReady()
+        yield()
+        yield()
+        assertEquals(InAppUpdateState.RestartRequired("1.4.2"), controller.state)
+        assertEquals(1, updater.downloadCalls)
+        assertEquals(2, updater.launchedPaths.size)
+    }
+
+    @Test
+    fun windowsAndMacExitForUpdateShowsNonCancellableInstallingState(): Unit = runBlocking {
+        val updater = FakePlatformAppUpdater(
+            downloadBlock = {
+                Result.success(DownloadedUpdate("1.4.2", "/cache/updates/yamsync-1.4.2.msi", 81_000_000L))
+            },
+            installBlock = { Result.success(UpdateInstallResult.ExitingForUpdate) },
+        )
+        val manager = createUpdateManager("1.4.2")
+        manager.checkForUpdates()
+        val controller = InAppUpdateController(manager, updater, this, currentVersion = "1.4.1")
+
+        controller.startUpdate()
+        yield()
+        yield()
+
+        val installing = assertIs<InAppUpdateState.Installing>(controller.state)
+        assertFalse(installing.cancellable)
     }
 
     @Test

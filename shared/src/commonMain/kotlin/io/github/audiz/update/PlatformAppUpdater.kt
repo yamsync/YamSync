@@ -19,6 +19,13 @@ sealed interface UpdateDownloadProgress {
     data class Verifying(val version: String) : UpdateDownloadProgress
 }
 
+sealed interface UpdateInstallResult {
+    data object LaunchedExternalInstaller : UpdateInstallResult
+    data object RestartRequired : UpdateInstallResult
+    data object ExitingForUpdate : UpdateInstallResult
+    data object CancelledByUser : UpdateInstallResult
+}
+
 class InAppUpdateException(
     override val message: String,
     val canRetry: Boolean = true,
@@ -29,15 +36,29 @@ class InAppUpdateException(
 interface PlatformAppUpdater {
     val isInAppUpdateSupported: Boolean
 
+    val installingHint: String?
+        get() = null
+
+    val isInstallCancellable: Boolean
+        get() = false
+
     fun canInstallPackages(): Boolean
 
-    suspend fun downloadAndVerifyApk(
+    suspend fun downloadAndVerifyPackage(
         releaseApiUrl: String,
         currentVersion: String,
         onStage: (UpdateDownloadProgress) -> Unit,
     ): Result<DownloadedUpdate>
 
-    fun launchInstaller(filePath: String): Result<Unit>
+    suspend fun installPackage(update: DownloadedUpdate): Result<UpdateInstallResult>
+
+    fun restartApplication(): Result<Unit> = Result.failure(
+        InAppUpdateException(
+            message = "Перезапуск не поддерживается на этой платформе.",
+            canRetry = false,
+            fallbackToBrowser = false,
+        )
+    )
 
     fun cleanupStaleUpdates(keepVersion: String? = null)
 }
@@ -51,7 +72,7 @@ internal object UnsupportedPlatformAppUpdater : PlatformAppUpdater {
 
     override fun canInstallPackages(): Boolean = false
 
-    override suspend fun downloadAndVerifyApk(
+    override suspend fun downloadAndVerifyPackage(
         releaseApiUrl: String,
         currentVersion: String,
         onStage: (UpdateDownloadProgress) -> Unit,
@@ -63,7 +84,7 @@ internal object UnsupportedPlatformAppUpdater : PlatformAppUpdater {
         )
     )
 
-    override fun launchInstaller(filePath: String): Result<Unit> = Result.failure(
+    override suspend fun installPackage(update: DownloadedUpdate): Result<UpdateInstallResult> = Result.failure(
         InAppUpdateException(
             message = "Обновление внутри приложения не поддерживается на этой платформе.",
             canRetry = false,

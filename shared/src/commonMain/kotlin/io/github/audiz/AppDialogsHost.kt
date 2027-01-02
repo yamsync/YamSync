@@ -576,6 +576,7 @@ internal fun AppDialogsHost(
         onCancel = inAppUpdateController::cancel,
         onRetry = inAppUpdateController::retry,
         onInstallReady = inAppUpdateController::installReady,
+        onRestartApp = inAppUpdateController::restartApplication,
         onRequestInstallPermission = onRequestInstallPermission,
         onOpenReleasePage = {
             val url = updateManager.latestUpdate?.url

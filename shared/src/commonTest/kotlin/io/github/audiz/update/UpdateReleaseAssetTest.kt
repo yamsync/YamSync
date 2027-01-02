@@ -10,18 +10,18 @@ class UpdateReleaseAssetTest {
     private val validSha = "a".repeat(64)
     private val otherSha = "0123456789abcdef".repeat(4)
 
-    private fun trustedUrl(name: String) =
-        "${ALLOWED_DOWNLOAD_URL_PREFIX}v1.2.10/$name"
+    private fun trustedUrl(name: String, tag: String = "v1.4.2") =
+        "$ALLOWED_DOWNLOAD_URL_PREFIX$tag/$name"
 
     @Test
     fun selectsUniversalApkAndIgnoresOtherPlatformAssets() {
         val assets = listOf(
-            UpdateAssetInfo("yamsync-1.2.10.exe", trustedUrl("yamsync-1.2.10.exe"), 45_000_000L, validSha),
-            UpdateAssetInfo("yamsync-1.2.10.deb", trustedUrl("yamsync-1.2.10.deb"), 40_000_000L, validSha),
-            UpdateAssetInfo("yamsync-1.2.10.ipa", trustedUrl("yamsync-1.2.10.ipa"), 20_000_000L, validSha),
-            UpdateAssetInfo("yamsync-1.2.10.zip", trustedUrl("yamsync-1.2.10.zip"), 30_000_000L, validSha),
-            UpdateAssetInfo("yamsync-1.2.10-debug.apk", trustedUrl("yamsync-1.2.10-debug.apk"), 15_000_000L, validSha),
-            UpdateAssetInfo("yamsync-1.2.10.apk", trustedUrl("yamsync-1.2.10.apk"), 13_400_000L, validSha),
+            UpdateAssetInfo("yamsync-1.2.10.exe", trustedUrl("yamsync-1.2.10.exe", "v1.2.10"), 45_000_000L, validSha),
+            UpdateAssetInfo("yamsync-1.2.10.deb", trustedUrl("yamsync-1.2.10.deb", "v1.2.10"), 40_000_000L, validSha),
+            UpdateAssetInfo("yamsync-1.2.10.ipa", trustedUrl("yamsync-1.2.10.ipa", "v1.2.10"), 20_000_000L, validSha),
+            UpdateAssetInfo("yamsync-1.2.10.zip", trustedUrl("yamsync-1.2.10.zip", "v1.2.10"), 30_000_000L, validSha),
+            UpdateAssetInfo("yamsync-1.2.10-debug.apk", trustedUrl("yamsync-1.2.10-debug.apk", "v1.2.10"), 15_000_000L, validSha),
+            UpdateAssetInfo("yamsync-1.2.10.apk", trustedUrl("yamsync-1.2.10.apk", "v1.2.10"), 13_400_000L, validSha),
         )
 
         val selected = selectAndroidApkAsset(assets, supportedAbis = listOf("arm64-v8a", "armeabi-v7a"))
@@ -70,6 +70,50 @@ class UpdateReleaseAssetTest {
     }
 
     @Test
+    fun selectsDesktopAssetsFromRealReleaseLayout() {
+        val assets = listOf(
+            UpdateAssetInfo("yamsync-1.4.2-mac-aarch64.zip", trustedUrl("yamsync-1.4.2-mac-aarch64.zip"), 91_066_210L, validSha),
+            UpdateAssetInfo("yamsync-1.4.2-mac-amd64.zip", trustedUrl("yamsync-1.4.2-mac-amd64.zip"), 92_374_233L, otherSha),
+            UpdateAssetInfo("yamsync-1.4.2.apk", trustedUrl("yamsync-1.4.2.apk"), 12_399_469L, validSha),
+            UpdateAssetInfo("yamsync-1.4.2.exe", trustedUrl("yamsync-1.4.2.exe"), 81_690_624L, validSha),
+            UpdateAssetInfo("yamsync-1.4.2.ipa", trustedUrl("yamsync-1.4.2.ipa"), 26_844_364L, validSha),
+            UpdateAssetInfo("yamsync-1.4.2.msi", trustedUrl("yamsync-1.4.2.msi"), 81_006_194L, otherSha),
+            UpdateAssetInfo("yamsync_1.4.2_amd64.deb", trustedUrl("yamsync_1.4.2_amd64.deb"), 74_327_040L, validSha),
+        )
+
+        // Windows prefers MSI over EXE.
+        assertEquals("yamsync-1.4.2.msi", selectDesktopPackageAsset(assets, DesktopOs.WINDOWS, DesktopArch.X64)?.name)
+        // Windows falls back to EXE when MSI is absent.
+        assertEquals(
+            "yamsync-1.4.2.exe",
+            selectDesktopPackageAsset(assets.filterNot { it.name.endsWith(".msi") }, DesktopOs.WINDOWS, DesktopArch.X64)?.name,
+        )
+        // macOS matches exact architecture.
+        assertEquals("yamsync-1.4.2-mac-aarch64.zip", selectDesktopPackageAsset(assets, DesktopOs.MACOS, DesktopArch.ARM64)?.name)
+        assertEquals("yamsync-1.4.2-mac-amd64.zip", selectDesktopPackageAsset(assets, DesktopOs.MACOS, DesktopArch.X64)?.name)
+        // Linux matches exact architecture and rejects wrong arch.
+        assertEquals("yamsync_1.4.2_amd64.deb", selectDesktopPackageAsset(assets, DesktopOs.LINUX, DesktopArch.X64)?.name)
+        assertNull(selectDesktopPackageAsset(assets, DesktopOs.LINUX, DesktopArch.ARM64))
+    }
+
+    @Test
+    fun rejectsNonMacZipsWrongArchAndInvalidDesktopPackages() {
+        val assets = listOf(
+            UpdateAssetInfo("yamsync-1.4.2-windows-x64.zip", trustedUrl("yamsync-1.4.2-windows-x64.zip"), 80_000_000L, validSha),
+            UpdateAssetInfo("yamsync-1.4.2-linux-amd64.zip", trustedUrl("yamsync-1.4.2-linux-amd64.zip"), 80_000_000L, validSha),
+            UpdateAssetInfo("yamsync-1.4.2-mac-amd64.zip", "https://evil.example/yamsync.zip", 80_000_000L, validSha),
+            UpdateAssetInfo("yamsync-1.4.2.msi", trustedUrl("yamsync-1.4.2.msi"), MAX_DESKTOP_PACKAGE_SIZE_BYTES + 1L, validSha),
+            UpdateAssetInfo("yamsync-1.4.2-debug.exe", trustedUrl("yamsync-1.4.2-debug.exe"), 80_000_000L, validSha),
+            UpdateAssetInfo("yamsync_1.4.2_armhf.deb", trustedUrl("yamsync_1.4.2_armhf.deb"), 70_000_000L, validSha),
+        )
+
+        assertNull(selectDesktopPackageAsset(assets, DesktopOs.MACOS, DesktopArch.X64))
+        assertNull(selectDesktopPackageAsset(assets, DesktopOs.MACOS, DesktopArch.ARM64))
+        assertNull(selectDesktopPackageAsset(assets, DesktopOs.WINDOWS, DesktopArch.X64))
+        assertNull(selectDesktopPackageAsset(assets, DesktopOs.LINUX, DesktopArch.ARM64))
+    }
+
+    @Test
     fun parsesGitHubReleaseJsonIncludingNullAndValidDigests() {
         val raw = """
             {
@@ -78,13 +122,13 @@ class UpdateReleaseAssetTest {
               "assets": [
                 {
                   "name": "yamsync-1.2.10.exe",
-                  "browser_download_url": "${trustedUrl("yamsync-1.2.10.exe")}",
+                  "browser_download_url": "${trustedUrl("yamsync-1.2.10.exe", "v1.2.10")}",
                   "size": 50000000,
                   "digest": null
                 },
                 {
                   "name": "yamsync-1.2.10.apk",
-                  "browser_download_url": "${trustedUrl("yamsync-1.2.10.apk")}",
+                  "browser_download_url": "${trustedUrl("yamsync-1.2.10.apk", "v1.2.10")}",
                   "size": 13526630,
                   "digest": "sha256:$otherSha"
                 }
@@ -101,6 +145,15 @@ class UpdateReleaseAssetTest {
 
         val selected = selectAndroidApkAsset(details!!.assets, supportedAbis = listOf("arm64-v8a"))
         assertEquals("yamsync-1.2.10.apk", selected?.name)
+    }
+
+    @Test
+    fun extractsVersionFromDesktopPackageFileNames() {
+        assertEquals("1.4.2", extractVersionFromPackageName("yamsync-1.4.2.msi"))
+        assertEquals("1.4.2", extractVersionFromPackageName("yamsync_1.4.2_amd64.deb"))
+        assertEquals("1.4.2", extractVersionFromPackageName("yamsync-1.4.2-mac-aarch64.zip"))
+        assertEquals("2.0", extractVersionFromPackageName("yamsync-2.0.exe"))
+        assertNull(extractVersionFromPackageName("README.md"))
     }
 
     @Test

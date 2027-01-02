@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdateAlt
@@ -34,6 +35,7 @@ internal fun InAppUpdateDialog(
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onInstallReady: () -> Unit,
+    onRestartApp: () -> Unit,
     onRequestInstallPermission: () -> Unit,
     onOpenReleasePage: () -> Unit,
     onDismiss: () -> Unit,
@@ -43,7 +45,8 @@ internal fun InAppUpdateDialog(
     val versionSuffix = targetVersion?.takeIf { it.isNotBlank() }?.let { " до v$it" }.orEmpty()
     val isInProgress = state is InAppUpdateState.Checking ||
         state is InAppUpdateState.Downloading ||
-        state is InAppUpdateState.Verifying
+        state is InAppUpdateState.Verifying ||
+        state is InAppUpdateState.Installing
 
     AlertDialog(
         onDismissRequest = { if (!isInProgress) onDismiss() },
@@ -51,6 +54,7 @@ internal fun InAppUpdateDialog(
             val (icon, tint) = when (state) {
                 is InAppUpdateState.Error -> Icons.Filled.ErrorOutline to MaterialTheme.colorScheme.error
                 is InAppUpdateState.PermissionRequired -> Icons.Filled.Security to MaterialTheme.colorScheme.primary
+                is InAppUpdateState.RestartRequired -> Icons.Filled.CheckCircleOutline to MaterialTheme.colorScheme.primary
                 else -> Icons.Filled.SystemUpdateAlt to MaterialTheme.colorScheme.primary
             }
             Icon(imageVector = icon, contentDescription = null, tint = tint)
@@ -58,6 +62,7 @@ internal fun InAppUpdateDialog(
         title = {
             val titleText = when (state) {
                 is InAppUpdateState.ReadyToInstall -> "Обновление v${state.version} готово"
+                is InAppUpdateState.RestartRequired -> "Обновление v${state.version} установлено"
                 is InAppUpdateState.PermissionRequired -> "Разрешение на установку"
                 is InAppUpdateState.Error -> "Не удалось обновить"
                 else -> "Обновление$versionSuffix"
@@ -99,9 +104,22 @@ internal fun InAppUpdateDialog(
                         )
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
+                    is InAppUpdateState.Installing -> {
+                        Text(
+                            text = state.message ?: "Установка обновления…",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                     is InAppUpdateState.ReadyToInstall -> {
                         Text(
-                            text = "Файл проверен. Нажмите «Установить», если окно системного установщика не открылось автоматически.",
+                            text = "Файл проверен. Нажмите «Установить», если окно установщика не открылось автоматически.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    is InAppUpdateState.RestartRequired -> {
+                        Text(
+                            text = "Перезапустите YamSync, чтобы начать использовать версию v${state.version}.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -138,6 +156,16 @@ internal fun InAppUpdateDialog(
                             Text("Отмена", maxLines = 1, softWrap = false)
                         }
                     }
+                    is InAppUpdateState.Installing -> {
+                        if (state.cancellable) {
+                            TextButton(
+                                onClick = onCancel,
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Text("Отмена", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
                     is InAppUpdateState.ReadyToInstall -> {
                         TextButton(
                             onClick = onDismiss,
@@ -150,6 +178,20 @@ internal fun InAppUpdateDialog(
                             modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                         ) {
                             Text("Установить", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    is InAppUpdateState.RestartRequired -> {
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Text("Позже", maxLines = 1, softWrap = false)
+                        }
+                        Button(
+                            onClick = onRestartApp,
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Text("Перезапустить", maxLines = 1, softWrap = false)
                         }
                     }
                     is InAppUpdateState.PermissionRequired -> {
